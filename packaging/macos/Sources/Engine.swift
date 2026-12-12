@@ -21,6 +21,12 @@ struct SetupReport: Decodable, Equatable {
     let steps: [Step]
     let urls: [String]
     let next: String?
+    /// The line a host sends a co-dev, once the game is known (absent from an older ggd).
+    let joinLine: String?
+
+    init(mode: String?, complete: Bool, steps: [Step], urls: [String], next: String?, joinLine: String? = nil) {
+        self.mode = mode; self.complete = complete; self.steps = steps; self.urls = urls; self.next = next; self.joinLine = joinLine
+    }
 }
 
 enum Env {

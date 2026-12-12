@@ -417,8 +417,9 @@ final class SetupModel {
 
     // MARK: The end
 
-    /// The line each co-dev runs: the one setup printed (it knows the studio's name), else built the way it does.
+    /// The line each co-dev runs: the report's joinLine, else the one setup printed, else built from parts (an older ggd).
     var joinLineToSend: String {
+        if let l = report?.joinLine, !l.isEmpty { return l }
         if let l = a.hostLine, !l.isEmpty { return l }
         let repo = a.gameKind == "github" ? a.github : "studio:\(localFolder)"
         return SetupLines.buildJoinLine(repo: repo)
@@ -442,6 +443,8 @@ final class SetupModel {
             return
         }
         inviteNote = "Added \(login) as \(role). Send them this line:"
+        // The CLI's own line: the last report's, else a fresh read; the built one only for an older ggd.
+        if report?.joinLine?.isEmpty != false, let fresh = try? await Engine.status(answerFlags) { report = fresh }
         inviteLine = joinLineToSend
         inviteLogin = ""
     }

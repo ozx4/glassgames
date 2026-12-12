@@ -55,11 +55,12 @@ done
 # container on its network could still try; that, and anything not from tailscale0, is refused.
 # Not over loopback either: a connection to the machine's own tailnet address arrives on lo, and nothing here has a reason
 # to open the door to itself (found in review: the builder could have, as the machine's owner). At most 16 connections at
-# once from one address (where the kernel has connlimit).
+# once from one address (new ones refused; where the kernel has connlimit). The logs are appended to, so the cap below
+# can empty them in place.
 iptables -F INPUT
 iptables -A INPUT -i lo -p tcp --dport 22 -j REJECT
 iptables -A INPUT -i lo -j ACCEPT
-iptables -A INPUT -p tcp --dport 22 -i tailscale0 -m connlimit --connlimit-above 16 --connlimit-mask 32 -j REJECT || echo "No connlimit in this kernel: the door has no per-address limit." >&2
+iptables -A INPUT -p tcp --dport 22 -i tailscale0 -m conntrack --ctstate NEW -m connlimit --connlimit-above 16 --connlimit-mask 32 -j REJECT || echo "No connlimit in this kernel: the door has no per-address limit." >&2
 iptables -A INPUT -p tcp --dport 22 -i tailscale0 -j ACCEPT
 iptables -A INPUT -p tcp --dport 22 -j REJECT
 if ! ip6tables -L OUTPUT >/dev/null 2>&1; then
@@ -83,7 +84,7 @@ else
   ip6tables -F INPUT
   ip6tables -A INPUT -i lo -p tcp --dport 22 -j REJECT
   ip6tables -A INPUT -i lo -j ACCEPT
-  ip6tables -A INPUT -p tcp --dport 22 -i tailscale0 -m connlimit --connlimit-above 16 --connlimit-mask 128 -j REJECT || echo "No connlimit in this kernel (IPv6): the door has no per-address limit." >&2
+  ip6tables -A INPUT -p tcp --dport 22 -i tailscale0 -m conntrack --ctstate NEW -m connlimit --connlimit-above 16 --connlimit-mask 128 -j REJECT || echo "No connlimit in this kernel (IPv6): the door has no per-address limit." >&2
   ip6tables -A INPUT -p tcp --dport 22 -i tailscale0 -j ACCEPT
   ip6tables -A INPUT -p tcp --dport 22 -j REJECT
 fi
@@ -137,7 +138,7 @@ if [ "${HUB_TAILSCALE:-1}" = 1 ]; then
   fi
   # Its state in its own volume, root's alone.
   install -d -o root -g root -m 700 /var/lib/tailscale
-  tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >/var/log/hub/tailscaled.log 2>&1 &
+  tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock >>/var/log/hub/tailscaled.log 2>&1 &
   for _ in $(seq 1 50); do [ -S /var/run/tailscale/tailscaled.sock ] && break; sleep 0.2; done
   # The door asks it who is connecting: the studio user may use its socket; the builder may not.
   chgrp studio /var/run/tailscale/tailscaled.sock

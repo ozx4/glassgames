@@ -269,8 +269,6 @@ export function createHub({ cfg, identify, sources, work, features, log = (l) =>
   return server;
 }
 
-/** This machine's own tailnet addresses, so programs here can't pass as the machine's owner. */
-
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const flag = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);

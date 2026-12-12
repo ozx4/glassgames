@@ -1,7 +1,7 @@
 # Hosting a shared studio
 
 A shared studio is one GlassGames terminal studio that everyone on your team uses at once. It runs in a Docker
-container that is its own Tailscale machine. Co-devs join with `ssh studio@glassgames` and see the same tasks, ideas,
+container that is its own Tailscale machine, with its own SSH door. Co-devs join with `ssh studio@glassgames` and see the same tasks, ideas,
 bugs, art and live game, with a line at the top saying who else is in.
 
 This page is for the host (the studio's owner). Co-devs read [joining.md](joining.md). Before you host, read the
@@ -22,10 +22,11 @@ unprivileged user (the **builder**).
 
 ```
  co-dev's computer                      your computer (the host)
- ┌───────────────┐   Tailscale SSH      ┌──────────────────────────────┐
- │ ssh studio@   ├───────────────────►  │ Docker container "glassgames"│
- │   glassgames  │                      │  - tailscaled + its SSH      │
- └───────────────┘                      │  - studio sessions (user     │
+ ┌───────────────┐   SSH over the       ┌──────────────────────────────┐
+ │ ssh studio@   ├─► tailnet ────────►  │ Docker container "glassgames"│
+ │   glassgames  │                      │  - tailscaled + sshd (the    │
+ └───────────────┘                      │    studio's own door)        │
+                                        │  - studio sessions (user     │
                                         │    "studio", login shell =   │
                                         │    the studio, nothing else) │
                                         │  - runner (root) ─► builder  │
@@ -39,7 +40,8 @@ unprivileged user (the **builder**).
                                         └──────────────────────────────┘
 ```
 
-- The container is the only thing you share on your tailnet. Your own computer is never shared.
+- The container is the only thing of yours a co-dev reaches on your tailnet. Your own computer is never shared.
+- The door is OpenSSH inside the container, not Tailscale SSH: see [How people get in](#how-people-get-in).
 - The bridge is the only way the container reaches what lives on your computer: your tasks, your GitHub sign-in,
   the game repo, and, if you use it, BuildTime estimates (see Optional integrations, below). It listens on loopback only (or a socket only you can open, on Linux) and wants a
   token that only the container holds.
@@ -49,8 +51,8 @@ unprivileged user (the **builder**).
 ## What you need
 
 - A computer that stays on while the team works, a Mac or Linux, with Docker (Docker Desktop on a Mac).
-- A Tailscale account and a tailnet whose policy you can edit (an admin). An auth key is optional: the studio's machine
-  can sign in with a link instead.
+- A Tailscale account. The studio's machine signs in with a link you approve in your browser; an auth key is optional.
+  You need no admin rights and no changes to your tailnet's policy.
 - git. (Node 24 or newer only if you run GlassGames from a source checkout; the installer's `ggd` carries its own.)
 - `gh`, signed in, if you want GitHub bugs and pull requests in the studio, and a game repo on GitHub. Both are
   optional: see [Without GitHub](#without-github).
@@ -66,31 +68,59 @@ Run the setup. It is interactive in a terminal and resumable (its progress is in
 ggd setup --host
 ```
 
-It finds the game's repo (the current folder if it is a git checkout, or `--repo PATH`), writes `hub.json` (the studio's
-machine tagged `tag:glassgames`), and installs the background service. You become the studio's owner: setup reads your
-login from this computer's Tailscale, and asks who else may join (`--people login=role,...`). If this computer is tagged
-on your tailnet, setup offers to claim it for you (see Tagged devices; an agent passes `--claim-devices` after asking
-you), so you can join from it. If nobody will join from this computer (a tagged server, say), answer no, or pass
-`--done devices`: it then counts as nobody and the policy never names its tag. `ggd setup --claim-devices` claims it
-later.
+It asks one thing about the game: a local game by name, or a GitHub repo.
 
-Then the tailnet policy, before the studio signs in (Tailscale refuses a tagged machine's sign-in until the policy names
-an owner for its tag): setup prints the lines, copies them to your clipboard and opens the admin console's policy page;
-or, with `--tailscale-api-key-file PATH`, merges them into the policy for you (it adds only what is missing, never
-removes anything, has Tailscale validate the result, shows the diff, and writes it only after your yes). A policy
-with comments (Tailscale's default file has them) keeps every byte: the lines are inserted as text, each after a
-`// GlassGames shared studio` comment. A policy of `acls` gets an acl, one with `grants` gets a grant, and a `tests`
-array gets a test per person. If setup can't do that safely it prints the lines instead. Then it runs `ggd host up`
-and the studio signs in. For each co-dev it offers a GitHub invite to the game's repo (`gh`, push for a dev, pull for a
-viewer: a yes or no each) and says how to share the machine on Tailscale; owners need neither, so a studio of one is
-done here. It ends with `ggd host status` and the one line to send each co-dev (the installer one-liner with `--join`
-and `--repo`).
+- **A local game:** `ggd setup --host --new-workspace --name NAME` makes `~/GlassGames/NAME` (see
+  [Without GitHub](#without-github)).
+- **A GitHub repo:** `ggd setup --host --github OWNER/NAME` clones it to `~/GlassGames/NAME` (with `gh` if you are
+  signed in, else with git over https).
+- **Run in a game's git folder,** setup offers that folder. `--repo PATH` names a checkout you already have.
 
-A coding agent drives the same thing with flags and no prompts: `ggd setup --yes --host --repo PATH --people ...`.
-Anything that reaches outside this computer runs only with its own flag (`--invite-github`,
-`--apply-tailscale-policy`, `--add-claude-mcp`). `ggd setup status --json` lists each step (done, needed, blocked) and the
-exact command that does it; `ggd skill show` prints the agent's guide. Keys are only ever files (`--tailscale-api-key-file`,
-`--auth-key-file`), never a flag's value.
+Setup asks nothing about tasks, art or people: tasks live in the built-in list, the studio opens with no art unless you
+pass `--asset-command`, and you are the studio's owner (setup reads your login from this computer's Tailscale). Add
+co-devs later with `ggd host people add LOGIN ROLE`, or with Invite in the Mac app. If this computer is tagged on your
+tailnet, setup offers to claim it for you (see Tagged devices; an agent passes `--claim-devices` after asking you), so
+you can join from it. If nobody will join from this computer (a tagged server, say), answer no, or pass
+`--done devices`. `ggd setup --claim-devices` claims it later.
+
+Setup then installs the background service and runs `ggd host up`. The studio's machine joins your tailnet as an
+ordinary machine of whoever approves its sign-in: setup shows the sign-in link and opens it, and approving it in your
+browser is the only Tailscale step. There is no tag, no tailnet policy to edit and no API key. For each co-dev it
+can offer a GitHub invite to the game's repo (`gh`, push for a dev, pull for a viewer: a yes or no each) and an
+invite link for the studio's machine (see Invite a co-dev, below); owners need neither, so a studio of one is done at
+the sign-in. Setup ends with `ggd host status` and the one line to send each co-dev (the installer one-liner with
+`--join`, and `--repo` for the game). `ggd setup status --json` carries that line as `joinLine`.
+
+A coding agent drives the same thing with flags and no prompts: `ggd setup --yes --host --new-workspace --name NAME`
+(or `--github OWNER/NAME`, or `--repo PATH`). Anything that reaches outside this computer runs only with its own flag
+(`--invite-github`, `--add-claude-mcp`). `ggd setup status --json` lists each step (done, needed, blocked) and the
+exact command that does it; `ggd skill show` prints the agent's guide. Keys are only ever files
+(`--tailscale-api-key-file`, `--auth-key-file`), never a flag's value.
+
+## How people get in
+
+**The door.** Co-devs reach the studio through its own SSH server, OpenSSH in the container (`docker/sshd_config`),
+not Tailscale SSH. It is limited on purpose:
+
+- Reachable only over the tailnet. The container's firewall refuses port 22 on every other interface, and refuses it
+  on loopback too, so nothing on the studio's machine can open the door to itself.
+- Only the `studio` user. Its password is locked, and its login shell starts the studio, one view of it
+  (`ssh studio@glassgames pane VIEW`), or git for the shared repo, and nothing else.
+- No forwarding of any kind, no subsystems such as sftp, no environment from the client, no user rc files.
+- At most 16 connections at once from one address (where the kernel supports it).
+
+**Who is connecting.** The door asks Tailscale whose address the connection came from (`tailscale whois`) and looks
+that login up in the studio's people. Anyone not in the people is turned away. The studio machine's own tailnet
+addresses are never anyone: the machine belongs to whoever signed it in, so a program running there would otherwise
+look like its owner. See the [threat model](../SECURITY.md#threat-model-of-the-shared-studio).
+
+**What the studio reaches.** The studio opens no connection to the tailnet's other machines, except the ports of live
+game streams on other machines that you list in `hub.json` `shared.live`. Its SSH host keys are kept with the
+machine's Tailscale state, so they survive restarts and rebuilds.
+
+**Who can reach the machine.** The studio's machine is an ordinary machine of the person who approved its sign-in, so
+a co-dev on the same tailnet reaches it directly. A co-dev on another tailnet needs the machine shared with them in Tailscale (the invite
+link below does that).
 
 ### By hand
 
@@ -123,9 +153,9 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
    - builds the image (`docker build`), and runs the container (`docker run`, with the flags
      `docker-compose.yml` has). When the image or the settings change, it makes the container again; the volumes stay;
    - watches the container's log for Tailscale's sign-in link, prints it, and opens it if you are at a terminal.
-     Sign the machine in. Or give it an auth key instead: `--auth-key-file PATH` (it keeps a copy, mode 600, never
-     prints it, and mounts it as a file only root in the container can read);
-   - prints `ggd host status`, and the Tailscale policy lines you still have to add (below).
+     Approve the machine in your browser. Or give it an auth key instead: `--auth-key-file PATH` (it keeps a copy,
+     mode 600, never prints it, and mounts it as a file only root in the container can read);
+   - prints `ggd host status`.
 
    The build context is the source tree, or, for a packaged `ggd`, the files the Dockerfile needs, which are embedded in
    the executable and extracted to `~/.cache/glassgames/context/<hash>` (`$XDG_CACHE_HOME` when set; mode 700). So a
@@ -134,19 +164,7 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
    runs older GlassGames code: ggd host up updates it", and so does `ggd setup` (its `host-up` step is needed again):
    re-running setup, or the installer, updates the studio.
 
-3. **Set the tailnet policy.** `ggd host up` prints the lines for your machine and your people; it never changes your
-   tailnet. Add them in the admin console, or let `ggd setup` merge them with a Tailscale API key file (it shows the
-   diff and writes only with your yes, or `--apply-tailscale-policy`):
-   - a grant from the people you trust to the machine's tag on port 22, and
-   - an SSH rule that lets them in as the user `studio` and no other user.
-
-   Tag the machine so the rule can name it: `"hosting": { "tags": ["tag:glassgames"] }` in `hub.json` (or
-   `--tags tag:glassgames`), and let yourself own the tag (`tagOwners`) before the first sign-in. Then share the
-   machine with each co-dev (Tailscale's "Share"). Tailscale doesn't accept `autogroup:shared` as an SSH source; its
-   docs say a rule for `autogroup:member` reaches invited users of a shared machine. Check your rule in the policy's
-   tester. Never add `acceptEnv` for this machine: client-sent environment variables must not reach the studio.
-
-4. **Invite co-devs** with `ggd host invite` (see Invite a co-dev, below), or to the game repo on GitHub and send them [joining.md](joining.md).
+3. **Invite co-devs** with `ggd host invite` (see Invite a co-dev, below), or to the game repo on GitHub and send them [joining.md](joining.md).
 
 ### In the background
 
@@ -172,7 +190,8 @@ On a Mac, the studio comes back after a restart if Docker Desktop starts at sign
 
 ### Without `ggd host up`
 
-`ggd host up` does what these steps do. Use them if you want Docker Compose to own the container instead.
+`ggd host up` does what these steps do. Use them if you want Docker Compose to own the container instead. The people in
+`docker/hub.json` decide who is let in, as above; no tailnet policy is involved.
 
 1. `ggd bridge install` (a launchd or systemd user service; makes `data/bridge.token`). On Linux the bridge listens on
    `$XDG_RUNTIME_DIR/glassgames/bridge.sock`; run `loginctl enable-linger $USER` so it outlives your login.
@@ -182,7 +201,6 @@ On a Mac, the studio comes back after a restart if Docker Desktop starts at sign
    with the link in the container's log.
 4. `docker compose up -d --build`. On Linux: `export STUDIO_UID=$(id -u)` and add
    `-f docker/compose.linux.yml` (it mounts the bridge's socket folder).
-5. Set the tailnet policy as in step 3 above.
 
 To try the container before anyone joins, run it with `HUB_TAILSCALE=0` and open a session from inside it:
 
@@ -194,17 +212,17 @@ With Tailscale off nobody can be identified, so only this local test works.
 
 ## Without GitHub
 
-A host can keep everything on its own computer. With no game repo yet, or none on GitHub, `ggd setup --host
---new-workspace` (or Enter, when setup asks for the game's folder) starts one: `~/GlassGames/workspace-ID`, a git repo
-with a README and a first commit. Setup then makes the team's shared repo beside it, `~/GlassGames/workspace-ID.git`,
-and points the folder at it. hub.json names both (the project's `repo` and `shared`) and has no `github`; the studio's
+A host can keep everything on its own computer. For a local game, `ggd setup --host --new-workspace --name NAME` (or a
+name typed when setup asks) starts one: `~/GlassGames/NAME`, a git repo with a README and a first commit. Without
+`--name` the folder is `~/GlassGames/workspace-ID`. Setup then makes the team's shared repo beside it,
+`~/GlassGames/NAME.git`, and points the folder at it. Run again, setup reuses a folder it made. hub.json names both (the project's `repo` and `shared`) and has no `github`; the studio's
 GitHub tab stays off and setup leaves the GitHub invites out.
 
 The shared repo is where everyone's work meets, the way GitHub would hold it:
 
-- **Co-devs reach it through the studio**, over the same Tailscale SSH door as the studio itself (no keys, no
-  accounts). The line setup gives you for them carries `--repo studio:workspace-ID`, so their setup clones it into
-  their own `~/GlassGames/workspace-ID`.
+- **Co-devs reach it through the studio**, over the same SSH door as the studio itself (no keys, no accounts). The
+  line setup gives you for them carries `--repo studio:NAME`, so their setup clones it into their own
+  `~/GlassGames/NAME`.
 - **Devs and owners share changes; viewers can fetch but not share.** Nothing is ever deleted or moved backward:
   every push moves a branch forward from what the pusher last had, or is refused.
 - **The studio never writes your files.** A fetch is served from a read-only copy the bridge keeps in the mirror
@@ -231,7 +249,7 @@ By hand, `docker/hub.json` is the container's. The fields the shared studio uses
 | `project` | The project: its `name`, the `refs` that mark its tasks, its `phases`, and (optional) BuildTime settings. |
 | `github` | `owner/repo`. Bugs and pull requests in the studio. Optional: without it the studio mirrors the project's `repo` folder (see Without GitHub). |
 | `shared` | `bridge` (where the container reaches the bridge: `http://host.docker.internal:8791` on a Mac, `unix:/run/bridge/bridge.sock` on Linux), `tokenFile` (absolute path), `live` (allowed `host:port` streams). |
-| `hosting` | Read only by `ggd host up`. `sources`: a source's command as the container runs it, by source id (default: the source's own, with a host path in the first word cut to its name, so `/Users/x/.dotnet/dotnet` becomes `dotnet`). `toolchains`: `["dotnet"]` adds the .NET SDK to the image. `hostname`: the machine's name on the tailnet (default `glassgames`). `tags`: Tailscale tags, like `["tag:glassgames"]`. |
+| `hosting` | Read only by `ggd host up`. `sources`: a source's command as the container runs it, by source id (default: the source's own, with a host path in the first word cut to its name, so `/Users/x/.dotnet/dotnet` becomes `dotnet`). `toolchains`: `["dotnet"]` adds the .NET SDK to the image. `hostname`: the machine's name on the tailnet (default `glassgames`). `tags`: Tailscale tags, like `["tag:glassgames"]`; none by default (see [A tagged studio](#a-tagged-studio)). |
 | `localOwner` | Must be `false` for a shared studio. The config loader refuses `shared` together with `localOwner`. |
 
 Environment settings read by the container's entrypoint: `TS_HOSTNAME` (the machine's name, default `glassgames`),
@@ -257,25 +275,43 @@ A change to the people restarts the container, which ends every session.
 ### Tagged devices
 
 Some tailnets tag their people's computers (`tag:owner-mac`, say) so that a login alone, on an untagged device, gets
-nothing. A tagged device has no login: Tailscale names it by its tags, so the policy rules for a login don't reach it,
-and the studio can't tell whose it is. Claim it for the person:
+nothing. A tagged device has no login: Tailscale names it by its tags, so the studio can't tell whose it is. Claim it
+for the person:
 
 ```sh
 ggd host devices add tag:owner-mac you@example.com
 ```
 
 If nobody joins from a tagged computer, leave it out. A tagged server the team never signs in from needs no claim:
-answer no when setup asks, or pass `--done devices`. The computer then counts as nobody, and the policy lines never name
+answer no when setup asks, or pass `--done devices`. The computer then counts as nobody, and (for a tagged studio) the policy lines never name
 its tag. `ggd setup --claim-devices` claims it later.
 
 A tagged device then gets in as a person only when every tag it carries is claimed for that same person (a device
 tagged `tag:owner-mac` and `tag:server` stays out unless both are claimed for them). A person with claimed devices is
-known only on them: their login on an untagged device is refused, as such a tailnet intends. The policy lines
-`ggd host` and `ggd setup` give then name the tag instead of the login. `ggd setup` says so when the computer it runs
+known only on them: their login on an untagged device is refused, as such a tailnet intends. A tagged studio's policy
+lines then name the tag instead of the login. `ggd setup` says so when the computer it runs
 on is tagged and unclaimed. The studio's own tag (`hosting.tags`) can't be claimed.
 
 A claim trusts the tag: whoever may put that tag on a machine (its `tagOwners` in your tailnet policy) can make a
 device that counts as that person. Claim only tags that admins alone own, like `"tag:owner-mac": ["autogroup:admin"]`.
+
+## A tagged studio
+
+By default the studio's machine is untagged. A tailnet whose policy names a tag can have a tagged studio instead:
+`"hosting": { "tags": ["tag:glassgames"] }` in `hub.json` (or `ggd host up --tags tag:glassgames`). These are the facts:
+
+- Tailscale refuses a tagged machine's sign-in until the policy has a `tagOwners` entry for its tag.
+- With a tag, `ggd host up`, `ggd host status` and `ggd setup` print policy lines, and setup's `tailscale-policy` step
+  is needed (untagged, it is skipped). The lines are the `tagOwners` entry, a grant from the people to the tag on `tcp:22`, and an SSH
+  rule for the user `studio`. The studio's door is OpenSSH, not Tailscale SSH, so the SSH rule is not needed for
+  co-devs to get in; the grant is what lets them reach port 22.
+- Setup shows the lines, copies them and opens the admin console's policy page. With `--tailscale-api-key-file PATH
+  --apply-tailscale-policy` it merges them for you: it adds only what is missing, never removes or reorders anything,
+  has Tailscale validate the result, shows the diff and writes only after your yes. A
+  policy with comments keeps every byte, and setup leaves a policy it can't merge safely to you, printing the lines.
+  `--done tailscale-policy` records lines you added by hand.
+- Co-devs still reach the studio through its own SSH door, and the door still decides who they are by whois and the
+  studio's people. A tagged device is nobody until claimed (see Tagged devices).
 
 ## Optional integrations
 
@@ -320,17 +356,17 @@ curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo
 - **If Tailscale stops knowing an invite** (a 404: revoked, deleted once accepted, or a key from another tailnet), ggd
   first looks in the studio's own invite list, and otherwise keeps the entry, says so once and shows it in `invite list`;
   `ggd host invite revoke ID` drops it. An invite accepted with no login named stays pending until one shows.
-- **The policy.** The service's log says the tailnet policy may need the new person, and `ggd host status` prints the
-  policy lines once after an invite let someone in. Your tailnet policy still has to let the new login in (the lines `ggd host invite` prints, and
-  `ggd host people add` prints for a person); invites share the machine, they don't edit your policy.
+- **No policy edit.** An invite shares the machine and adds the person; it doesn't touch your tailnet's policy. (A
+  tagged studio is different: see [A tagged studio](#a-tagged-studio).)
 - `ggd host invite revoke ID` revokes an invite that hasn't been accepted.
 
-`ggd setup --host` points its share step at this command, with the admin console as the fallback, and lists pending
+`ggd setup --host` points its share step at this command, with Tailscale's admin console (Machines, Share) as the fallback, and lists pending
 invites when it finishes.
 
 ## Day to day
 
-- Add a person: `ggd host invite ROLE --github USER` (or `ggd host people add LOGIN ROLE`, share the machine, invite them on GitHub).
+- Add a person: `ggd host invite ROLE --github USER` (or `ggd host people add LOGIN ROLE`, and, if they are on another
+  tailnet, share the machine; invite them on GitHub). The Mac app's Invite someone does the same.
 - Remove a person: `ggd host people remove LOGIN`, and unshare the machine. Their next connection is refused.
 - Is it up? `ggd host status`. Look at the container's log: `ggd host logs --follow`.
 - The bridge's log: `~/Library/Logs/glassgames-bridge.log` on a Mac, `journalctl --user -u glassgames-bridge` on Linux. It

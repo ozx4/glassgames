@@ -25,6 +25,10 @@ LIVE_PORTS="$(node -e '
     if (m && !/^(127\.|localhost$|\[?::1\]?$)/.test(m[1]) && +m[2] > 0 && +m[2] < 65536) console.log(m[2]);
   }' 2>/dev/null | sort -u || true)"
 iptables -F OUTPUT
+# Nothing here opens the door to itself: a connection to the machine's own tailnet address goes out over lo, and Tailscale
+# names that address as the machine's owner (found in review, and live: tailscaled's own INPUT chain, added later and
+# first, accepts it, so the refusal has to be on the way out, a chain tailscaled leaves alone).
+iptables -A OUTPUT -o lo -p tcp --dport 22 -j REJECT
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 # Names, from the container's own resolvers only.
@@ -71,6 +75,7 @@ if ! ip6tables -L OUTPUT >/dev/null 2>&1; then
   fi
 else
   ip6tables -F OUTPUT
+  ip6tables -A OUTPUT -o lo -p tcp --dport 22 -j REJECT
   ip6tables -A OUTPUT -o lo -j ACCEPT
   ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
   ip6tables -A OUTPUT -o tailscale0 -d fd7a:115c:a1e0::53 -p udp --dport 53 -j ACCEPT

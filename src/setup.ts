@@ -690,7 +690,10 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       say("Send each co-dev this line (it installs GlassGames and walks them through joining):");
       say(`  ${line}`);
       const none = Object.keys(hs.people).length ? "" : " (none sent yet: add people first)";
-      if (a.github) say(`They need the Tailscale share and the GitHub invite${none}. An invite link does both: ggd host invite ROLE --github GHUSER prints the line with it.`);
+      if (!tagsOf(c).length) {
+        // An ordinary studio on the tailnet: the line is all; a GitHub game also needs the person on its repo.
+        if (a.github) say(`They also need access to ${a.github} on GitHub (ggd setup --invite-github, or invite them there).`);
+      } else if (a.github) say(`They need the Tailscale share and the GitHub invite${none}. An invite link does both: ggd host invite ROLE --github GHUSER prints the line with it.`);
       else say(`They need the Tailscale share${none}; the game comes to them through the studio, with no GitHub. An invite link brings the share: ggd host invite ROLE prints the line with it.`);
       for (const i of hs.invites ?? []) say(`Pending invite: ${i.role}${i.email ? ` for ${i.email}` : ""}${i.github ? ` (GitHub ${i.github})` : ""}, sent ${i.created.slice(0, 10)} (ggd host invite list; revoke ID)`);
       if (rc === 0) st.marks.finish = "done";

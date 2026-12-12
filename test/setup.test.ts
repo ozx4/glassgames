@@ -146,19 +146,17 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
   assert.equal(steps["github-invites"].status, "skipped");
   assert.ok(!h.runs.some((r) => r.cmd === "gh" && r.args[0] === "api"), "no GitHub invite is tried");
   // Nothing asks for a GitHub invite or a GitHub name (found live on 2026-12-12: the share step and the line for co-devs did).
-  assert.match(steps["tailscale-share"].detail, /ggd host invite ROLE \(or share/);
-  assert.equal(steps["tailscale-share"].command, "ggd host invite dev --tailscale-api-key-file <path>");
-  assert.match(h.say(), /an invite link, which also learns their exact Tailscale login: ggd host invite ROLE \[--email ADDR\]/);
-  assert.doesNotMatch(h.say(), /GitHub invite|--github GHUSER/);
+  assert.equal(steps["tailscale-share"].status, "skipped", "an untagged studio: sharing is no setup step");
+  assert.doesNotMatch(h.say(), /GitHub invite|--github GHUSER|admin console|Share \(their email\)/);
 });
 
-test("the line for co-devs of a game without GitHub asks for the share alone", async () => {
+test("the line for co-devs of a game without GitHub is the line alone: no Tailscale or GitHub advice", async () => {
   let h!: Harness;
   h = harness({ run: workspaceGit(() => h) });
   await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, people: "a@github=dev", done: "tailscale-policy,tailscale-share", noAgent: true, noOpen: true }, h.deps);
   assert.match(h.say(), /Send each co-dev this line/);
-  assert.match(h.say(), /They need the Tailscale share; the game comes to them through the studio, with no GitHub\. An invite link brings the share: ggd host invite ROLE prints the line with it\./);
-  assert.doesNotMatch(h.say(), /GitHub invite|--github GHUSER/);
+  assert.match(h.say(), /Send each co-dev this line[^\n]*\n\s+curl -fsSL https:\/\/glassgames\.dev\/install\.sh \| sh -s -- --join glassgames --repo studio:workspace-/);
+  assert.doesNotMatch(h.say(), /Tailscale share|admin console|GitHub invite|--github GHUSER/);
 });
 
 test("host, in a terminal: Enter at the game's folder starts a local workspace, with the person's own git name", async () => {
@@ -868,12 +866,15 @@ const byId = (f: Partial<Facts>) => Object.fromEntries(plan(host(f)).map((s) => 
 
 test("a solo host's share step has nothing to do (owners get no share); a co-dev still needs one", () => {
   const base: Partial<Facts> = { answers: { repo: "/r", github: "o/n" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, gh: "ok", claude: true, mcpAdded: true, marks: { "tailscale-policy": "done" } };
-  const solo = byId({ ...base, hostPeople: { "me@github": "owner" } });
+  const solo = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner" } });
   assert.equal(solo["tailscale-share"].status, "done");
   assert.match(solo["tailscale-share"].detail, /owners get no share/);
   assert.equal(solo.finish.status, "needed", "nothing is left open for a solo host");
   const team = byId({ ...base, hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.equal(team["tailscale-share"].status, "needed");
+  assert.equal(team["tailscale-share"].status, "skipped", "an untagged studio is an ordinary machine on the tailnet: no share step");
+  assert.equal(team.finish.status, "needed", "and nothing about Tailscale holds setup open");
+  const tagged = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
+  assert.equal(tagged["tailscale-share"].status, "needed", "a tagged studio (a tailnet with its own policy) still shares");
 });
 
 test("a tagged studio waits for the policy before it signs in (found live: the sign-in was refused), unless an auth key signs it", () => {
@@ -1028,7 +1029,7 @@ test("the plan: with an invite an unreachable studio is a step to do (accept it)
   assert.ok(!withInvite["host-reachable"].detail.includes(INVITE), "the link isn't repeated in the plan");
   assert.equal(join({ answers: { host: "glassgames", invite: INVITE }, hostReachable: true })["host-reachable"].status, "done");
   const base: Partial<Facts> = { answers: { repo: "/r", github: "o/n" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, gh: "ok", claude: true, mcpAdded: true, marks: { "tailscale-policy": "done" } };
-  const team = byId({ ...base, hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
+  const team = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
   assert.match(team["tailscale-share"].detail, /ggd host invite ROLE --github GHUSER/);
   assert.match(team["tailscale-share"].detail, /Tailscale admin console/, "the console stays as the fallback");
   assert.match(team["tailscale-share"].command!, /^ggd host invite dev --github/);

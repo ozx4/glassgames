@@ -569,6 +569,11 @@ test("the studio's door is its own SSH server: the tailnet only, the studio user
   // Not over loopback (found in review: the machine's own tailnet address arrives on lo, and Tailscale names it as the
   // owner), and the studio opens no connection to the tailnet's other machines beyond the live streams' ports.
   for (const ipt of ["iptables", "ip6tables"]) {
+    // The refusal that holds: on the way out (live, 2026-12-12: tailscaled's own INPUT chain comes first and accepts the
+    // machine's own address on lo; it adds nothing to OUTPUT).
+    const outReject = entry.indexOf(`${ipt} -A OUTPUT -o lo -p tcp --dport 22 -j REJECT`);
+    const outAccept = entry.indexOf(`${ipt} -A OUTPUT -o lo -j ACCEPT`);
+    assert.ok(outReject > 0 && outAccept > outReject, `${ipt}: 22 refused going out over loopback before loopback is accepted`);
     const loReject = entry.indexOf(`${ipt} -A INPUT -i lo -p tcp --dport 22 -j REJECT`);
     const loAccept = entry.indexOf(`${ipt} -A INPUT -i lo -j ACCEPT`);
     assert.ok(loReject > 0 && loAccept > loReject, `${ipt}: 22 refused on loopback before loopback is accepted`);

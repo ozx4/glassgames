@@ -213,7 +213,9 @@ export function plan(f: Facts): Step[] {
     else add("github-invites", "needed", `to invite: ${todo.join(", ")} (outward: needs --invite-github, or a yes each in a terminal)`, cmd("github-invites", "--invite-github"));
 
     // A share is for people on other tailnets: co-devs. Owners, like the GitHub invites, get none.
-    if (mark("tailscale-share") === "done") add("tailscale-share", "done", "the machine is shared");
+    // An untagged studio is an ordinary machine on the tailnet: sharing it is Tailscale's business, not a setup step.
+    if (!tags.length) add("tailscale-share", "skipped", "not a setup step");
+    else if (mark("tailscale-share") === "done") add("tailscale-share", "done", "the machine is shared");
     else if (!invitees(who).length) add("tailscale-share", "done", Object.keys(who).length ? "nobody to share with (owners get no share)" : "nobody to share with yet");
     else {
       // A game without GitHub invites no one there: the invite link brings only the share.

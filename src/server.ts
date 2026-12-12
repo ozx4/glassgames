@@ -4,7 +4,6 @@
 //
 // Every request but /healthz is tied to a person (src/identity.ts) before anything else happens, and only the
 // host names in hub.json are answered.
-import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -13,7 +12,7 @@ import zlib from "node:zlib";
 import { BridgeClient, BridgeWork } from "./bridge.ts";
 import { atLeast, loadConfig, type HubConfig } from "./config.ts";
 import { defaultConfig, packaged, readAsset } from "./self.ts";
-import { makeIdentify, plainAddress, tailscaleWhois, type Identify, type Person } from "./identity.ts";
+import { makeIdentify, tailnetSelf, tailscaleWhois, type Identify, type Person } from "./identity.ts";
 import { sourceApi } from "./api.ts";
 import { RunError } from "./run.ts";
 import { Sources } from "./sources.ts";
@@ -268,16 +267,6 @@ export function createHub({ cfg, identify, sources, work, features, log = (l) =>
   server.requestTimeout = 30_000;
   server.headersTimeout = 20_000;
   return server;
-}
-
-/** This machine's own tailnet addresses, so programs here can't pass as the machine's owner. */
-function tailnetSelf(): Set<string> {
-  try {
-    const out = execFileSync(process.env.TAILSCALE_BIN ?? "tailscale", ["ip"], { timeout: 3000, encoding: "utf8" });
-    return new Set(out.split(/\s+/).map((a) => plainAddress(a)).filter((a): a is string => !!a));
-  } catch {
-    return new Set();
-  }
 }
 
 if (import.meta.main) {

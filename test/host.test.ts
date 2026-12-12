@@ -345,9 +345,9 @@ test("host up makes the config, builds, runs, signs in through the link, and is 
   assert.equal(readState(dir).enabled, true);
 });
 
-test("policyDone quiets host up's policy lines; people add (a new person may need them) still prints them", async () => {
+test("policyDone quiets a tagged studio's policy lines; people add (a new person may need them) still prints them", async () => {
   const t = setup();
-  assert.equal(await hostCommand(["up"], { config: t.configFile, policyDone: true }, t.deps), 0, t.out.join("\n"));
+  assert.equal(await hostCommand(["up"], { config: t.configFile, policyDone: true, tags: "tag:glassgames" }, t.deps), 0, t.out.join("\n"));
   assert.ok(!/Tailscale policy|Add these yourself/.test(t.out.join("\n")), "setup already recorded the policy as done");
   assert.match(t.out.join("\n"), /ok:/, "the status still prints");
   t.out.length = 0;
@@ -355,8 +355,13 @@ test("policyDone quiets host up's policy lines; people add (a new person may nee
   assert.match(t.out.join("\n"), /Add these yourself/);
   // Without it, up prints them as before.
   const u = setup();
-  await hostCommand(["up"], { config: u.configFile }, u.deps);
+  await hostCommand(["up"], { config: u.configFile, tags: "tag:glassgames" }, u.deps);
   assert.match(u.out.join("\n"), /Add these yourself/);
+  // An untagged studio (the default) is an ordinary machine on the tailnet: no policy, so nothing about one, ever.
+  const v = setup();
+  await hostCommand(["up"], { config: v.configFile }, v.deps);
+  await hostCommand(["people", "add", "new@github", "dev"], { config: v.configFile }, v.deps);
+  assert.doesNotMatch(v.out.join("\n"), /policy|Add these yourself|admin console/i);
 });
 
 test("host up keeps someone the service let in while it built (found by the independent read: up wrote the people it read minutes before)", async () => {

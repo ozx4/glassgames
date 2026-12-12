@@ -2,19 +2,21 @@
 #
 #   docker compose up -d --build        (see docker-compose.yml and docs/hosting.md: "Without ggd host up")
 #
-# Co-devs `ssh studio@glassgames` and land in the studio (the web viewers on 8790 only with HUB_WEB=1). What only the
-# host's computer has (the project's tasks, GitHub, BuildTime, the repo mirror) comes through the bridge (src/bridge.ts).
+# Co-devs `ssh studio@glassgames` and land in the studio (the web viewers on 8790 only with HUB_WEB=1). The SSH server is
+# the studio's own (docker/sshd_config), over the tailnet only. What only the host's computer has (the project's tasks,
+# GitHub, BuildTime, the repo mirror) comes through the bridge (src/bridge.ts).
 FROM node:26-slim
 
-# git for the sources, Tailscale for the tailnet (and its SSH), from Tailscale's own packages.
+# git for the sources, OpenSSH for the studio's door, Tailscale for the tailnet, from Tailscale's own packages.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git iptables iproute2 procps \
+ && apt-get install -y --no-install-recommends ca-certificates curl git iptables iproute2 procps openssh-server \
  && . /etc/os-release \
  && curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
  && curl -fsSL "https://pkgs.tailscale.com/stable/debian/${VERSION_CODENAME}.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list \
  && apt-get update \
  && apt-get install -y --no-install-recommends tailscale \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && rm -f /etc/ssh/ssh_host_*
 
 # Language toolchains for a game's asset exporter (the source's command) are opt-in build arguments, none on by default:
 #   docker compose build --build-arg DOTNET=1       adds the .NET 10 SDK
@@ -44,6 +46,7 @@ RUN if [ -n "$STUDIO_UID" ]; then \
     else \
       useradd --create-home --shell /app/bin/studio-shell studio; \
     fi \
+ && usermod --lock studio \
  && useradd --system --no-create-home --shell /usr/sbin/nologin builder \
  && mkdir -p /data /var/run/tailscale /run/hub \
  && chown studio:studio /data && chmod 750 /data
@@ -54,10 +57,13 @@ COPY src ./src
 COPY web ./web
 COPY bin ./bin
 COPY docker/entrypoint.sh /usr/local/bin/hub-entrypoint
+COPY docker/sshd_config /etc/ssh/sshd_config
+COPY docker/pam-sshd /etc/pam.d/sshd
 # The studio runs as studio, so all of /app must be readable to it. COPY keeps the context's folder modes, and a packaged
 # ggd's extracted context (or a checkout made under umask 077) has 0700 folders, which hid src/studio from it.
 RUN chmod -R a+rX,go-w /app \
- && chmod 755 /app/bin/studio-shell /app/bin/git-hooks/pre-receive /usr/local/bin/hub-entrypoint
+ && chmod 755 /app/bin/studio-shell /app/bin/git-hooks/pre-receive /usr/local/bin/hub-entrypoint \
+ && chmod 644 /etc/ssh/sshd_config /etc/pam.d/sshd && chown root:root /etc/ssh/sshd_config /etc/pam.d/sshd
 
 VOLUME /data
 EXPOSE 8790

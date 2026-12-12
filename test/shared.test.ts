@@ -14,6 +14,7 @@ import type { GitHubProvider } from "../src/project/github.ts";
 import { LocalWork } from "../src/project/local.ts";
 import { tree, Unavailable, type Ion, type State, type WorkProvider } from "../src/project/provider.ts";
 import { studioEnv, whoIsHere } from "../src/studio/session.ts";
+import type { Whois } from "../src/identity.ts";
 
 const ID = (n: number) => `ion:01M9FS${String(n).padStart(20, "0")}`;
 const ion = (n: number, refs: string[], extra: Partial<Ion> = {}): Ion => ({ id: ID(n), title: `task ${n}`, state: "ready", nextAction: "", updatedAt: "2026-12-10T00:00:00Z", holders: [], refs, files: [], cards: [], children: [], ...extra });
@@ -101,13 +102,22 @@ test("bugs and comments filed through the owner's gh say who wrote them; estimat
 test("the door lets in only the people hub.json lists, as Tailscale names them; never the container itself", async () => {
   const cfg = parseConfig({ sources: [], people: { "jordan@github": "dev", "pat@github": "viewer" }, localOwner: false }, "/tmp");
   const whois = async (addr: string) => (addr === "100.64.0.5" ? { login: "Jordan@github", name: "Jordan" } : addr === "100.64.0.6" ? { login: "eve@github", name: "Eve" } : addr === "100.64.0.7" ? { login: "jordan@github", tags: ["tag:server"] } : undefined);
-  const jordan = await whoIsHere("100.64.0.5 51234 22", cfg, whois);
+  const self = new Set(["100.64.0.99", "fd7a:115c:a1e0::99"]);
+  const jordan = await whoIsHere("100.64.0.5 51234 22", cfg, whois, self);
   assert.ok(typeof jordan !== "string" && jordan.login === "Jordan@github" && jordan.role === "dev");
-  assert.match(String(await whoIsHere("100.64.0.6 1 22", cfg, whois)), /not on this hub's list/);
-  assert.match(String(await whoIsHere("100.64.0.7 1 22", cfg, whois)), /not on this hub's list/, "a tagged machine has nobody behind it");
-  assert.match(String(await whoIsHere("127.0.0.1 1 22", cfg, whois)), /not on this hub's list/, "the container itself is nobody");
-  assert.match(String(await whoIsHere(undefined, cfg, whois)), /SSH sessions/);
-  assert.match(String(await whoIsHere("not-an-address 1 22", cfg, whois)), /SSH sessions/);
+  assert.match(String(await whoIsHere("100.64.0.6 1 22", cfg, whois, self)), /not on this hub's list/);
+  assert.match(String(await whoIsHere("100.64.0.7 1 22", cfg, whois, self)), /not on this hub's list/, "a tagged machine has nobody behind it");
+  assert.match(String(await whoIsHere("127.0.0.1 1 22", cfg, whois, self)), /not on this hub's list/, "the container itself is nobody");
+  assert.match(String(await whoIsHere(undefined, cfg, whois, self)), /SSH sessions/);
+  assert.match(String(await whoIsHere("not-an-address 1 22", cfg, whois, self)), /SSH sessions/);
+  // Found in review (2026-12-12): the untagged studio's machine is its owner's, so Tailscale names its own addresses as the
+  // owner. A program on the machine (the builder, running the game's code) connecting to them is nobody.
+  const ownerWhois: Whois = async (a) => (self.has(a) || a === "100.64.0.5" ? { login: "jordan@github", tags: [] } : undefined);
+  assert.match(String(await whoIsHere("100.64.0.99 40000 22", cfg, ownerWhois, self)), /not on this hub's list/, "its own v4 address");
+  assert.match(String(await whoIsHere("fd7a:115c:a1e0::99 40000 22", cfg, ownerWhois, self)), /not on this hub's list/, "its own v6 address");
+  assert.notEqual(typeof (await whoIsHere("100.64.0.5 40000 22", cfg, ownerWhois, self)), "string", "the owner from their own computer still comes in");
+  // Its own addresses unknown: nobody comes in, rather than anyone who passes as the owner.
+  assert.match(String(await whoIsHere("100.64.0.5 40000 22", cfg, ownerWhois, new Set())), /can't learn its own tailnet addresses/);
 });
 
 test("the studio gets a fresh environment: who is at the keys, the terminal, and nothing a client sent", () => {
@@ -520,3 +530,61 @@ test("the bridge won't start on a token file that is empty or that others can re
   }
 });
 
+
+test("the studio's door is its own SSH server: the tailnet only, the studio user only, its login shell only, nothing forwarded", () => {
+  // The no-policy design (owner, 2026-12-12): Tailscale SSH is off, so this server and the door's whois are the gate.
+  const root = path.join(import.meta.dirname, "..");
+  const conf = fs.readFileSync(path.join(root, "docker/sshd_config"), "utf8");
+  const setting = (k: string) => [...conf.matchAll(new RegExp(`^${k}\\s+(.+)$`, "gm"))].map((m) => m[1].trim());
+  assert.deepEqual(setting("AllowUsers"), ["studio"]);
+  assert.deepEqual(setting("PermitRootLogin"), ["no"]);
+  assert.deepEqual(setting("DisableForwarding"), ["yes"]);
+  assert.deepEqual(setting("PermitTunnel"), ["no"]);
+  assert.deepEqual(setting("PermitUserEnvironment"), ["no"]);
+  assert.deepEqual(setting("PermitUserRC"), ["no"]);
+  assert.deepEqual(setting("PubkeyAuthentication"), ["no"]);
+  assert.deepEqual(setting("KbdInteractiveAuthentication"), ["no"]);
+  assert.deepEqual(setting("UsePAM"), ["yes"], "PAM decides who may use the empty password: the studio user alone");
+  assert.equal(setting("Subsystem").length, 0, "no sftp");
+  assert.equal(setting("AcceptEnv").length, 0, "nothing from the client's environment");
+  assert.equal(setting("ForceCommand").length, 0);
+  assert.ok(setting("HostKey").every((k) => k.startsWith("/var/lib/tailscale/ssh/")), "host keys kept with the machine's state");
+  // PAM: the studio user, and nobody else, gets in without a password.
+  const pam = fs.readFileSync(path.join(root, "docker/pam-sshd"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
+  for (const kind of ["auth", "account"]) {
+    const rows = pam.filter((r) => r[0] === kind);
+    assert.deepEqual(rows.map((r) => r[1] === "[success=1" ? r.slice(1, 3).join(" ") + " " + r.slice(3).join(" ") : r.slice(1).join(" ")), ["[success=1 default=ignore] pam_succeed_if.so quiet user = studio", "requisite pam_deny.so", "required pam_permit.so"], kind);
+  }
+  assert.deepEqual(pam.filter((r) => r[0] === "password").map((r) => r.slice(1).join(" ")), ["requisite pam_deny.so"]);
+  assert.ok(!pam.some((r) => /pam_(env|motd|unix|loginuid|limits)\.so/.test(r.join(" "))), "nothing read from the user's files or the client");
+  // The entrypoint: Tailscale SSH off, port 22 from tailscale0 alone (v4 and v6), the door started after the sign-in.
+  const entry = fs.readFileSync(path.join(root, "docker/entrypoint.sh"), "utf8");
+  assert.doesNotMatch(entry, /--ssh\b/);
+  for (const ipt of ["iptables", "ip6tables"]) {
+    const accept = entry.indexOf(`${ipt} -A INPUT -p tcp --dport 22 -i tailscale0 -j ACCEPT`);
+    const reject = entry.indexOf(`${ipt} -A INPUT -p tcp --dport 22 -j REJECT`);
+    assert.ok(accept > 0 && reject > accept, `${ipt}: 22 from the tailnet, then refused`);
+  }
+  assert.ok(entry.indexOf("/usr/sbin/sshd -D") > entry.indexOf("tailscale up $TS_UP"), "the door opens once the machine is on the tailnet");
+  // Not over loopback (found in review: the machine's own tailnet address arrives on lo, and Tailscale names it as the
+  // owner), and the studio opens no connection to the tailnet's other machines beyond the live streams' ports.
+  for (const ipt of ["iptables", "ip6tables"]) {
+    // The refusal that holds: on the way out (live, 2026-12-12: tailscaled's own INPUT chain comes first and accepts the
+    // machine's own address on lo; it adds nothing to OUTPUT).
+    const outReject = entry.indexOf(`${ipt} -A OUTPUT -o lo -p tcp --dport 22 -j REJECT`);
+    const outAccept = entry.indexOf(`${ipt} -A OUTPUT -o lo -j ACCEPT`);
+    assert.ok(outReject > 0 && outAccept > outReject, `${ipt}: 22 refused going out over loopback before loopback is accepted`);
+    const loReject = entry.indexOf(`${ipt} -A INPUT -i lo -p tcp --dport 22 -j REJECT`);
+    const loAccept = entry.indexOf(`${ipt} -A INPUT -i lo -j ACCEPT`);
+    assert.ok(loReject > 0 && loAccept > loReject, `${ipt}: 22 refused on loopback before loopback is accepted`);
+    const studioOut = entry.indexOf(`${ipt} -A OUTPUT -o tailscale0 -m owner --uid-owner "$STUDIO" -j REJECT`);
+    const allOut = entry.indexOf(`${ipt} -A OUTPUT -o tailscale0 -j ACCEPT`);
+    assert.ok(studioOut > 0 && allOut > studioOut, `${ipt}: the studio's new connections on the tailnet refused before the rest is accepted`);
+    assert.match(entry, new RegExp(`${ipt} -A INPUT -p tcp --dport 22 -i tailscale0 -m conntrack --ctstate NEW -m connlimit`), `${ipt}: a per-address limit on new connections`);
+  }
+  // The image: the studio user's password locked (nothing inside can su to it), no host keys baked into the image.
+  const docker = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
+  assert.match(docker, /usermod --lock studio/);
+  assert.match(docker, /rm -f \/etc\/ssh\/ssh_host_\*/);
+  assert.match(docker, /COPY docker\/pam-sshd \/etc\/pam\.d\/sshd/);
+});

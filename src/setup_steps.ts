@@ -19,13 +19,13 @@ export interface StepDef {
 }
 
 export const STEPS: StepDef[] = [
-  { id: "repo", mode: "host", title: "Find the game's repo", ask: "Where is the game's git checkout? (the current folder, if it is one; or a new local workspace, for a team without GitHub)", flags: "--repo PATH [--github OWNER/NAME]   (or --new-workspace)" },
+  { id: "repo", mode: "host", title: "Find the game's repo", ask: "A local game (give it a name), or a GitHub repo (owner/name, cloned here)? The current folder is used when it is a git checkout.", flags: "--new-workspace --name NAME   (or --github OWNER/NAME, or --repo PATH)" },
   { id: "tasks", mode: "host", title: "Choose where tasks live", ask: "Keep tasks in GlassGames' built-in list (the default), or in GlassWitness (only if it is installed)?", flags: "--tasks list|glasswitness" },
   { id: "config", mode: "host", title: "Write hub.json", ask: "Does the game have a command that prints its art manifest? (optional)", flags: "[--asset-command \"CMD {repo}\"] [--config FILE]" },
   { id: "service", mode: "host", title: "Install the background service (the bridge)" },
-  { id: "people", mode: "host", title: "Choose who may join", ask: "Who else may join, and as what? Tailscale logins with roles: viewer, dev or owner. (The person running setup becomes the owner when this computer's tailnet login is known.)", flags: "[--people login=role,login=role] [--github-users login=ghuser,...]" },
+  { id: "people", mode: "host", title: "Choose who may join", ask: "Whose studio is it? (The person running setup, when this computer's Tailscale login is known; co-devs are added later.)", flags: "[--people login=role,login=role] [--github-users login=ghuser,...]" },
   { id: "devices", mode: "host", title: "Let this computer count as its owner", ask: "This computer is tagged on the tailnet, so the studio can't tell whose it is. Claim it for the owner, so they can join the studio from it? (Every machine carrying the tag would count as them; the step says how many others do. A server nobody joins from needs no claim.)", flags: "--claim-devices   (or, for a server nobody joins from: --done devices)" },
-  { id: "tailscale-policy", mode: "host", title: "Add the tailnet policy lines", ask: "Apply the policy with a Tailscale API key file, or add the printed lines in the admin console yourself?", flags: "--tailscale-api-key-file PATH --apply-tailscale-policy [--tailnet NAME]   (or, once added by hand: --done tailscale-policy)", outward: true },
+  { id: "tailscale-policy", mode: "host", title: "Add the tailnet policy lines (a tagged studio only)", ask: "Apply the policy with a Tailscale API key file, or add the printed lines in the admin console yourself?", flags: "--tailscale-api-key-file PATH --apply-tailscale-policy [--tailnet NAME]   (or, once added by hand: --done tailscale-policy)", outward: true },
   { id: "host-up", mode: "host", title: "Start the shared studio (ggd host up)", flags: "[--hostname NAME] [--tags tag:glassgames] [--auth-key-file PATH] [--no-open]" },
   { id: "github-invites", mode: "host", title: "Invite each person to the game repo on GitHub", ask: "Invite each person to the repo on GitHub (push for a dev, pull for a viewer)? One yes or no each.", flags: "--invite-github", outward: true },
   { id: "tailscale-share", mode: "host", title: "Share the studio's machine with each person", ask: "Send each co-dev an invite link (ggd host invite ROLE, with --github USER when the game is on GitHub; Tailscale's own share email is the other way: admin console, Machines, the studio's machine, Share). Have you sent them?", flags: "--done tailscale-share   (an invite link: ggd host invite dev|viewer [--github USER] --tailscale-api-key-file PATH)" },
@@ -50,7 +50,9 @@ export const FLAGS: { flag: string; text: string }[] = [
   { flag: "--repo PATH|OWNER/NAME", text: "host: the game's checkout; join: the GitHub repo to clone, or an existing clone" },
   { flag: "--invite URL", text: "join: the Tailscale invite link the host sent (https://login.tailscale.com/admin/invite/...): in a terminal setup opens it; an agent shows it to the person from \"urls\"" },
   { flag: "--dir PATH", text: "join: the folder to clone into" },
-  { flag: "--new-workspace", text: "no game repo yet, or no GitHub: start a local one in ~/GlassGames/workspace-ID (a git repo with a first commit). A host's studio then mirrors that folder, and GitHub's parts are left out" },
+  { flag: "--new-workspace", text: "a local game, with no GitHub: start one in ~/GlassGames/NAME (--name; workspace-ID without one), a git repo with a first commit. A host's studio then shares it, and GitHub's parts are left out" },
+  { flag: "--name NAME", text: "host: the new local game's name (its folder under ~/GlassGames)" },
+  { flag: "--github OWNER/NAME", text: "host: the game's GitHub repo; with no --repo, it is cloned to ~/GlassGames/NAME" },
   { flag: "--config FILE", text: "host: the hub.json to use or write" },
   { flag: "--people login=role,...", text: "host: who may join (roles viewer, dev, owner)" },
   { flag: "--github-users login=ghuser,...", text: "host: GitHub names for logins that aren't name@github" },
@@ -159,13 +161,13 @@ export function plan(f: Facts): Step[] {
 
   if (f.mode === "host") {
     if (a.repo && f.repoIsGit) add("repo", "done", `${a.repo}${a.github ? ` (GitHub ${a.github})` : " (local: no GitHub)"}`);
-    else add("repo", "needed", a.repo ? `${a.repo} isn't a git checkout` : "the game's repo isn't chosen yet", cmd("repo", "--repo <path>   (or --new-workspace)"));
+    else add("repo", "needed", a.repo ? `${a.repo} isn't a git checkout` : "the game's repo isn't chosen yet", cmd("repo", "--new-workspace --name NAME   (or --github OWNER/NAME, or --repo PATH)"));
 
     if (a.tasks === "glasswitness" && !f.glasswitness) add("tasks", "blocked", "GlassWitness was chosen but isn't installed (the built-in list needs nothing)", cmd("tasks", "--tasks list"));
     else add("tasks", "done", a.tasks === "glasswitness" ? "GlassWitness" : f.config === "ready" ? "as hub.json has it" : "the built-in task list (the default)");
 
     if (f.config === "ready") add("config", "done", "hub.json is written and valid");
-    else if (!done("repo")) add("config", "blocked", "needs the game's repo first", cmd("repo", "--repo <path>"));
+    else if (!done("repo")) add("config", "blocked", "needs the game's repo first", cmd("repo", "--new-workspace --name NAME   (or --github OWNER/NAME)"));
     else add("config", "needed", f.config === "incomplete" ? "hub.json exists but names no game (a project with its repo, or github)" : `no hub.json yet${f.githubKnown ? "" : " (local: the studio's GitHub tab stays off)"}`, cmd("config"));
 
     if (f.config !== "ready") add("service", "blocked", "needs hub.json first", cmd("config"));
@@ -192,8 +194,8 @@ export function plan(f: Facts): Step[] {
 
     // Before the studio signs in: a tagged machine's sign-in is refused until the policy names an owner for its tag.
     const tags = f.tags ?? [];
-    if (mark("tailscale-policy") === "done") add("tailscale-policy", "done", "the policy lines are in place");
-    else if (!tags.length && !Object.keys(who).length) add("tailscale-policy", "done", "nobody to allow yet");
+    if (!tags.length) add("tailscale-policy", "skipped", "not needed: the studio is an ordinary machine on your tailnet");
+    else if (mark("tailscale-policy") === "done") add("tailscale-policy", "done", "the policy lines are in place");
     else add("tailscale-policy", "needed", `the tailnet policy needs ${tags.length ? `an owner for ${tags[0]} (before the studio signs in) and ` : ""}the people's grant and SSH rule (setup prints them, copies them, opens the admin page; a Tailscale API key file applies them after your yes)`, cmd("tailscale-policy", "--tailscale-api-key-file <path> --apply-tailscale-policy"));
 
     if (f.hostEnabled && f.hostStale) add("host-up", "needed", "the studio runs older GlassGames code: ggd host up updates it", cmd("host-up"));
@@ -211,7 +213,9 @@ export function plan(f: Facts): Step[] {
     else add("github-invites", "needed", `to invite: ${todo.join(", ")} (outward: needs --invite-github, or a yes each in a terminal)`, cmd("github-invites", "--invite-github"));
 
     // A share is for people on other tailnets: co-devs. Owners, like the GitHub invites, get none.
-    if (mark("tailscale-share") === "done") add("tailscale-share", "done", "the machine is shared");
+    // An untagged studio is an ordinary machine on the tailnet: sharing it is Tailscale's business, not a setup step.
+    if (!tags.length) add("tailscale-share", "skipped", "not a setup step");
+    else if (mark("tailscale-share") === "done") add("tailscale-share", "done", "the machine is shared");
     else if (!invitees(who).length) add("tailscale-share", "done", Object.keys(who).length ? "nobody to share with (owners get no share)" : "nobody to share with yet");
     else {
       // A game without GitHub invites no one there: the invite link brings only the share.

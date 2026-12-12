@@ -9,7 +9,9 @@ struct Person: Codable, Equatable, Identifiable {
     var role = "dev"
 }
 
-/// What the person answered, kept between launches so the app can pick up where setup stands.
+/// What the person answered, kept between launches so the app can pick up where setup stands. Old saves carry fields
+/// the host flow no longer asks (repoPath, tasks, people, hostname): they stay so those saves still decode, and go
+/// unused. New fields are optional, so a save made before them decodes too.
 struct Answers: Codable, Equatable {
     var side: Side?
     var repoPath = ""
@@ -21,6 +23,11 @@ struct Answers: Codable, Equatable {
     var cloneDir = ""
     /// The host chose a new local workspace (~/GlassGames/workspace-ID) instead of a game folder: no GitHub needed.
     var newWorkspace = false
+    /// The host's game: "local" (a name, in ~/GlassGames/NAME) or "github" (OWNER/NAME in `github`).
+    var gameKind: String?
+    var localName: String?
+    /// The line setup printed for co-devs, when this window ran it.
+    var hostLine: String?
 }
 
 @MainActor @Observable
@@ -59,9 +66,15 @@ final class SetupModel {
     private var openedWhenInstalled = false
     var tools: [Tool] = []
 
-    // Host
-    var me: String?
-    var glasswitness = false
+    // Host: the GitHub choice
+    enum GitHubState { case unknown, missing, signedOut, signingIn, ready }
+    var gh: GitHubState = .unknown
+    var ghCode: String?
+    var ghRepos: [GHRepo] = []
+    var ghLoading = false
+    var ghNote: String?
+    var repoQuery = ""
+    private var ghLogin: GitHubCLI.Login?
 
     // Run
     var report: SetupReport?
@@ -71,6 +84,18 @@ final class SetupModel {
     var log: [String] = []
     var failure: String?
     var showLog = false
+    /// The studio's Tailscale sign-in link, once setup has printed it; each distinct link is opened once.
+    var signInURL: String?
+    private var openedURLs: Set<String> = []
+    /// Waiting for the person to approve the studio in the browser: setup runs again by itself until it is.
+    var approving = false
+
+    // The end: inviting someone
+    var inviteLogin = ""
+    var inviteRole = "dev"
+    var inviting = false
+    var inviteLine: String?
+    var inviteNote: String?
 
     /// No program is run in a snapshot (GG_FAKE=1): the state is set by Snapshot.seed.
     let fake = Env.process["GG_FAKE"] == "1"
@@ -80,7 +105,13 @@ final class SetupModel {
         installedVersion == nil || (!keepInstalled && bundledVersion != nil && installedVersion != bundledVersion)
     }
 
-    var flow: [Step] { [.welcome, .install, .side, a.side == .join ? .invite : .game, .run, .done] }
+    /// The install step is there only when something is missing: ggd, or a program the chosen side needs.
+    var showsInstall: Bool {
+        if step == .install || installedVersion == nil || needsInstall { return true }
+        return tools.contains { !$0.found && ($0.need == .required || ($0.need == .host && a.side != .join)) }
+    }
+
+    var flow: [Step] { [.welcome] + (showsInstall ? [.install] : []) + [.side, a.side == .join ? .invite : .game, .run, .done] }
     var at: Int { flow.firstIndex(of: step) ?? 0 }
 
     var join: JoinLine? { JoinLine.parse(a.joinLine) }
@@ -102,6 +133,8 @@ final class SetupModel {
 
     func go(_ to: Step) {
         failure = nil
+        approving = false
+        if to != .game { stopGitHubSignIn() }
         withAnimation(.smooth(duration: 0.35)) { step = to }
         Task { await arrive() }
     }
@@ -121,12 +154,96 @@ final class SetupModel {
 
     func back() { go(flow[max(at - 1, 0)]) }
 
+    // MARK: The host's game
+
+    var localFolder: String { GameName.folder(a.localName ?? "") }
+    var localNameText: String {
+        get { a.localName ?? "" }
+        set { a.localName = newValue }
+    }
+
+    var gameOK: Bool {
+        if fake { return true }
+        switch a.gameKind {
+        case "local": return !localFolder.isEmpty
+        case "github": return GameName.isRepo(a.github)
+        default: return false
+        }
+    }
+
+    func chooseGame(_ kind: String) {
+        a.hostLine = nil
+        withAnimation(.smooth(duration: 0.25)) { a.gameKind = kind }
+        if kind == "github" { Task { await checkGitHub() } }
+    }
+
+    /// Looks at the GitHub CLI: installed, signed in, and then the person's repos.
+    func checkGitHub() async {
+        guard !fake, gh != .signingIn else { return }
+        guard GitHubCLI.path != nil else { gh = .missing; return }
+        if await GitHubCLI.signedIn() {
+            gh = .ready
+            if ghRepos.isEmpty { await loadRepos() }
+        } else {
+            gh = .signedOut
+        }
+    }
+
+    func loadRepos() async {
+        ghLoading = true
+        defer { ghLoading = false }
+        ghRepos = await GitHubCLI.repos()
+        ghNote = ghRepos.isEmpty ? "No repos listed. Type owner/name below." : nil
+    }
+
+    func pickRepo(_ r: GHRepo) { a.hostLine = nil; a.github = r.nameWithOwner }
+
+    /// `gh auth login --web`, its one-time code shown here; `gh auth status` is polled until it says signed in.
+    func signInToGitHub() {
+        guard !fake, gh != .signingIn, let g = GitHubCLI.path else { return }
+        gh = .signingIn
+        ghCode = nil
+        ghNote = nil
+        let login = GitHubCLI.Login()
+        ghLogin = login
+        login.start(g) { [weak self] code in self?.ghCode = code }
+        Task { [weak self] in
+            var endedAt: Date?
+            while let self, self.gh == .signingIn, self.ghLogin === login {
+                try? await Task.sleep(for: .seconds(2))
+                if await GitHubCLI.signedIn() {
+                    login.stop()
+                    self.ghLogin = nil
+                    self.ghCode = nil
+                    self.gh = .ready
+                    await self.loadRepos()
+                    return
+                }
+                // gh ended without a sign-in (cancelled in the browser, or it failed): one more look, then say so.
+                if !login.running {
+                    if endedAt == nil { endedAt = Date() } else if Date().timeIntervalSince(endedAt!) > 4 {
+                        self.gh = .signedOut
+                        self.ghCode = nil
+                        self.ghNote = "GitHub sign-in didn't finish. Try again."
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func stopGitHubSignIn() {
+        ghLogin?.stop()
+        ghLogin = nil
+        if gh == .signingIn { gh = .signedOut; ghCode = nil }
+    }
+
     var canContinue: Bool {
-        if running != nil || installing { return false }
+        if running != nil || installing || approving { return false }
         switch step {
         case .install: return bundledVersion != nil || installedVersion != nil
         case .side: return a.side != nil
-        case .game: return (fake || a.newWorkspace || Checkout.isGit(URL(fileURLWithPath: a.repoPath))) && peopleOK
+        case .game: return gameOK
         case .invite:
             guard let j = join, j.inviteOK else { return false }
             return j.newWorkspace || j.fromStudio != nil || (j.repoOK && !a.cloneDir.isEmpty)
@@ -149,7 +266,8 @@ final class SetupModel {
         if fake { return }
         bundledVersion = await Installer.bundledVersion()
         installedVersion = await Engine.version()
-        guard installedVersion != nil, a.side != nil, let r = try? await Engine.status(answerFlags) else { return }
+        tools = Tool.look(side: a.side)
+        guard installedVersion != nil, a.side != nil, a.side == .join || gameOK, let r = try? await Engine.status(answerFlags) else { return }
         report = r
         if r.complete { step = .done }
     }
@@ -162,11 +280,10 @@ final class SetupModel {
             tools = Tool.look(side: a.side)
             if bundledVersion == nil { bundledVersion = await Installer.bundledVersion() }
             installedVersion = await Engine.version()
-        case .side:
+        case .side, .welcome:
             tools = Tool.look(side: a.side)
         case .game:
-            glasswitness = Env.which("glasswitness") != nil
-            if me == nil { me = await TailnetSelf.login() }
+            if a.gameKind == "github" { await checkGitHub() }
         case .run:
             await refresh()
         default: break
@@ -191,28 +308,17 @@ final class SetupModel {
 
     // MARK: The answers, as ggd setup's flags
 
-    /// Takes a person off the list. The caller passes the id it read first: a row's binding must not be read while the
-    /// list is being changed (Swift aborts on the overlapping access; found live on 2026-12-12, the X on a row).
-    func removePerson(_ id: Person.ID) { a.people.removeAll { $0.id == id } }
-
-    var peopleOK: Bool {
-        a.people.allSatisfy { $0.login.isEmpty || $0.login.range(of: "^[^\\s=,]+@[^\\s=,]+$", options: .regularExpression) != nil }
-    }
-
-    /// hub.json's people: this Mac's own login as the owner, and everyone added.
-    var peopleFlag: String? {
-        var list: [(String, String)] = []
-        if let me { list.append((me, "owner")) }
-        for p in a.people where !p.login.isEmpty && p.login != me { list.append((p.login, p.role)) }
-        return list.isEmpty ? nil : list.map { "\($0.0)=\($0.1)" }.joined(separator: ",")
-    }
-
     var answerFlags: [String] {
         switch a.side {
         case .host:
-            var f = ["--host"] + (a.newWorkspace ? ["--new-workspace"] : ["--repo", a.repoPath]) + ["--tasks", a.tasks, "--hostname", a.hostname, "--no-open"]
-            if !a.github.isEmpty && !a.newWorkspace { f += ["--github", a.github] }
-            if let p = peopleFlag { f += ["--people", p] }
+            // Only the game, and whether the agent is added: the rest of setup has its defaults.
+            var f = ["--host", "--no-open"]
+            switch a.gameKind {
+            case "local": f += ["--new-workspace", "--name", localFolder]
+            case "github": f += ["--github", a.github]
+            default: break
+            }
+            f += [Tool.claudeInstalled || (fake && tools.contains { $0.id == "claude" && $0.found }) ? "--add-claude-mcp" : "--no-agent"]
             return f
         case .join:
             guard let j = join else { return [] }
@@ -239,7 +345,44 @@ final class SetupModel {
         do { report = try await Engine.status(answerFlags) } catch { failure = error.localizedDescription }
     }
 
-    func runAll() async { await perform("all", []) }
+    func runAll() async {
+        await perform("all", [])
+        await waitForApproval()
+    }
+
+    /// The studio's machine signs in to Tailscale by a browser approval. When setup stopped only for that (the studio
+    /// isn't up or checked yet, and its link was shown), it runs again every 10 seconds, for up to 15 minutes.
+    private func waitForApproval() async {
+        guard !fake, a.side == .host, signInURL != nil, stoppedForSignIn else { return }
+        approving = true
+        defer { approving = false }
+        let deadline = Date().addingTimeInterval(15 * 60)
+        while approving, stoppedForSignIn, Date() < deadline {
+            try? await Task.sleep(for: .seconds(10))
+            guard approving, step == .run else { return }
+            await perform("all", [])
+        }
+    }
+
+    /// The run ended without failing and left only the studio's start and check undone.
+    private var stoppedForSignIn: Bool {
+        guard failure == nil, let r = report, !r.complete else { return false }
+        return r.steps.contains { ($0.id == "host-up" || $0.id == "finish") && $0.status != "done" && $0.status != "skipped" }
+    }
+
+    /// A line setup printed on stderr: the studio's sign-in link (opened once each), and the line for co-devs.
+    private func watch(_ line: String) {
+        if let u = SetupLines.signInURL(line) {
+            signInURL = u
+            if openedURLs.insert(u).inserted, let url = URL(string: u) { NSWorkspace.shared.open(url) }
+        } else if let l = SetupLines.joinLine(line) {
+            a.hostLine = l
+        }
+    }
+
+    func openSignInAgain() {
+        if let u = signInURL, let url = URL(string: u) { NSWorkspace.shared.open(url) }
+    }
 
     /// One step's own key: `--only STEP` with the flag that lets it reach outside this Mac.
     func perform(_ id: String, _ flags: [String]) async {
@@ -256,6 +399,7 @@ final class SetupModel {
             report = try await Engine.run(answerFlags + only + flags) { [weak self] line in
                 guard let self else { return }
                 self.log.append(line)
+                self.watch(line)
                 if line.hasPrefix("== "), let s = self.report?.steps.first(where: { $0.title == String(line.dropFirst(3)) }) { self.current = s.id }
             }
         } catch {
@@ -271,34 +415,38 @@ final class SetupModel {
         }
     }
 
-    func chooseKeyFileThenApply() {
-        let panel = NSOpenPanel()
-        panel.message = "Choose the file that holds a Tailscale API key. GlassGames reads it to write the policy, and never shows or stores the key."
-        panel.prompt = "Use This Key"
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        guard panel.runModal() == .OK, let u = panel.url else { return }
-        Task { await perform("tailscale-policy", ["--tailscale-api-key-file", u.path, "--apply-tailscale-policy"]) }
-    }
-
     // MARK: The end
 
-    /// The line each co-dev runs (src/host_core.ts, joinLines).
+    /// The line each co-dev runs: the report's joinLine, else the one setup printed, else built from parts (an older ggd).
     var joinLineToSend: String {
-        let from: String
-        if !a.github.isEmpty && !a.newWorkspace { from = " --repo \(a.github)" }
-        else if let name = localGameName { from = " --repo studio:\(name)" }
-        else { from = " --new-workspace" }
-        return "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join \(a.hostname)\(from)"
+        if let l = report?.joinLine, !l.isEmpty { return l }
+        if let l = a.hostLine, !l.isEmpty { return l }
+        let repo = a.gameKind == "github" ? a.github : "studio:\(localFolder)"
+        return SetupLines.buildJoinLine(repo: repo)
     }
 
-    /// A host without GitHub: the game's folder name (its shared repo is NAME.git), from setup's repo step.
-    var localGameName: String? {
-        guard let detail = report?.steps.first(where: { $0.id == "repo" && $0.status == "done" })?.detail, detail.hasSuffix("(local: no GitHub)") else { return nil }
-        let folder = String(detail.dropLast(" (local: no GitHub)".count))
-        let name = (folder as NSString).lastPathComponent.replacingOccurrences(of: "[^A-Za-z0-9_.-]+", with: "-", options: .regularExpression)
-        return name.isEmpty ? nil : name
+    var inviteOK: Bool { inviteLogin.range(of: "^[^\\s=,]+@[^\\s=,]+$", options: .regularExpression) != nil }
+
+    /// `ggd host people add LOGIN ROLE`, then the line to send them.
+    func invite() async {
+        guard inviteOK, !inviting else { return }
+        let login = inviteLogin, role = inviteRole
+        inviting = true
+        inviteNote = nil
+        inviteLine = nil
+        defer { inviting = false }
+        if fake { inviteLine = joinLineToSend; inviteNote = "\(login) can join as \(role)."; return }
+        let r = await Runner.run(Engine.ggd, ["host", "people", "add", login, role])
+        guard r.code == 0 else {
+            let why = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? "ggd couldn't add them."
+            inviteNote = why.replacingOccurrences(of: "error: ", with: "")
+            return
+        }
+        inviteNote = "Added \(login) as \(role). Send them this line:"
+        // The CLI's own line: the last report's, else a fresh read; the built one only for an older ggd.
+        if report?.joinLine?.isEmpty != false, let fresh = try? await Engine.status(answerFlags) { report = fresh }
+        inviteLine = joinLineToSend
+        inviteLogin = ""
     }
 
     /// `ggd open` in a Terminal window: setup's own record says which studio (the joiner's workspace on the shared
@@ -317,12 +465,5 @@ final class SetupModel {
         panel.allowsMultipleSelection = false
         if !start.isEmpty { panel.directoryURL = URL(fileURLWithPath: start) }
         return panel.runModal() == .OK ? panel.url?.path : nil
-    }
-
-    func pickRepo() {
-        guard let p = chooseFolder("Choose your game's folder: the git checkout the team works in.", start: a.repoPath) else { return }
-        a.newWorkspace = false
-        a.repoPath = p
-        a.github = Checkout.github(URL(fileURLWithPath: p)) ?? ""
     }
 }

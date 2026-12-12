@@ -24,7 +24,10 @@ other people connect to your machine, so it is where the care went. Files are na
 ### What it is
 
 A Docker container (`Dockerfile`, `docker-compose.yml`, `docker/entrypoint.sh`) that is its own Tailscale machine.
-Co-devs connect with Tailscale SSH as the user `studio` and land in the terminal studio. What lives only on the
+Co-devs connect over the tailnet to the studio's own SSH server (OpenSSH in the container, `docker/sshd_config`) as
+the user `studio`, and land in the terminal studio. It is not Tailscale SSH, and it needs no tailnet policy. The
+studio's machine joins the tailnet as an ordinary machine of whoever approved its sign-in, with no tag and no API key.
+What lives only on the
 host (tasks, GitHub sign-in, the repo, and optionally BuildTime) comes through a small HTTP service, the bridge (`src/bridge.ts`),
 on the host's loopback. Setup is in [docs/hosting.md](docs/hosting.md).
 The image is built locally, never pulled: from the source tree, or, for a packaged `ggd`, from the build context embedded in
@@ -41,9 +44,25 @@ the signed executable (`src/host_context.ts`), extracted to a user-only cache fo
   an untagged device signed in as them. Only the host's owner writes `devices`. A claim trusts whoever may apply the
   tag (the tailnet policy's `tagOwners`), so claim only tags that admins alone own. A connection from the
   container's own loopback is refused in a shared studio (`localOwner` must be off). If `whois` fails, nobody gets in.
+- The studio machine's own tailnet addresses (`tailscale ip`) are never anyone. The machine belongs to whoever signed
+  it in, so Tailscale would name its own addresses as that person, and a program running there (the builder, say)
+  could otherwise pass as the owner. If the machine's addresses can't be learned, nobody gets in.
 - The studio is told who is at the keys through `STUDIO_PERSON`, `STUDIO_NAME` and `STUDIO_ROLE`, set by the door.
   No argument or key in the studio can change them. The display name is cut to characters that can't carry terminal
   escapes.
+
+**The door: OpenSSH in the container** (`docker/sshd_config`, `docker/pam-sshd`, `docker/entrypoint.sh`).
+- Tailnet only. The firewall's input rules accept port 22 on `tailscale0` and refuse it on every other interface,
+  including loopback (a connection to the machine's own tailnet address arrives on loopback, and nothing there has a
+  reason to open the door to itself). At most 16 connections at once from one address, where the kernel supports it.
+- Only the `studio` user (`AllowUsers studio`, no root login). Its password is locked, and the PAM stack lets that one
+  user through with no password and refuses everyone else, so nothing inside the machine can `su` to it. SSH itself
+  asks nothing: who is connecting is decided by the identity check above, for every connection.
+- No forwarding of any kind (`DisableForwarding`, no tunnels), no subsystems such as sftp, no environment from the
+  client (`PermitUserEnvironment no`), no user rc files, two authentication tries, four sessions per connection, and
+  a 20-second login grace time.
+- The host keys are made once and kept with the machine's Tailscale state (root's alone), so they survive restarts and
+  rebuilds.
 
 **The login-shell whitelist** (`bin/studio-shell`).
 - The `studio` user's login shell is `bin/studio-shell`. Whatever the client asks for (a shell, a command, file
@@ -54,7 +73,7 @@ the signed executable (`src/host_context.ts`), extracted to a user-only cache fo
   the terminal's type, `SSH_CLIENT`, the chosen view and two fixed paths. So `NODE_OPTIONS`, `LD_PRELOAD` or a made-up
   `STUDIO_PERSON` sent by a client never reach the studio. `session.ts` filters the environment a second time.
 - The studio itself has no shell, no editor, no way to type a file path, and can only watch the game streams listed in
-  `shared.live`. Do not add `acceptEnv` for this machine in the tailnet policy.
+  `shared.live`. The door takes no environment from the client at all.
 
 **Roles** (`src/config.ts`, `src/studio/app.ts`).
 - Three roles, in order: viewer, dev, owner. A person with the dev role can claim, release and move tasks, add tasks
@@ -111,6 +130,10 @@ the signed executable (`src/host_context.ts`), extracted to a user-only cache fo
   socket, on a Linux host, isn't network traffic: there the socket's mode and owner do this job.)
 - The `builder` user may not use the tailnet, the host, or private ranges (10/8, 172.16/12, 192.168/16, 169.254/16,
   100.64/10). It may reach the public internet, because builds fetch packages.
+- The studio opens no connection to the tailnet's other machines. The `studio` user may use Tailscale's name server and,
+  for a live stream on another machine named in `shared.live`, that stream's port; everything else of its to the
+  tailnet is rejected. The reason: the studio's machine belongs to its owner, and in an ordinary tailnet every other
+  machine of that owner is reachable from it. Replies to the door's own sessions are allowed.
 - Names resolve through the container's own resolvers only. `tailscaled` (root) may send its encrypted traffic to
   peers; nothing else goes to local networks.
 - Docker Compose gives the container `NET_ADMIN` and `/dev/net/tun` and turns IPv6 off. `ggd host up` (`src/host_core.ts`,
@@ -139,9 +162,12 @@ Read this part before you host.
 - **The hub owner and their machine are trusted.** The bridge runs as you, with your `gh` sign-in and your task
   data. Anyone who controls the host can do anything the bridge can, and more. The Docker host, the kernel and Docker
   itself are trusted too. A container escape is out of scope.
-- **Your tailnet and Tailscale are trusted.** Identity is whatever `tailscaled` says about the address. If your
-  tailnet policy lets the wrong people reach the machine, or someone takes over a co-dev's Tailscale account, they are
-  that co-dev. Use Tailscale's own controls (device approval, SSH rules, key expiry, MFA at your identity provider).
+- **Your tailnet and Tailscale are trusted.** Identity is whatever `tailscaled` says about the address. If someone
+  takes over a co-dev's Tailscale account, they are that co-dev. Whoever on your tailnet can reach the machine can
+  reach the door, which then turns away anyone not in the people; the people list, not the tailnet's rules, decides who
+  gets in.
+- **The studio's machine belongs to whoever signed it in** (untagged, the default). That person owns it on the tailnet
+  like their other machines; the studio opens no connection to those, as above.
 - **Builds run the game repo's code.** The art exporter is code from a repo that collaborators push to. It runs as
   `builder` with a bare environment, a time limit, an output cap and no capabilities. It can still read anything the
   builder can read (code in `/app` and its checkout; the config, which lists your people's logins, and the studio's
@@ -188,10 +214,11 @@ only work against a local address with a key you name, and say so loudly. The si
 so a server could offer an older signed release: install from the official location.
 
 **Setup** (`ggd setup`) changes this computer (the background service; Docker, the studio's container and its
-Tailscale machine), and does three outward things only with a yes in a terminal, or each one's own flag for an agent:
-GitHub collaborator invites, Tailscale policy writes, and adding the MCP server to Claude Code. A Tailscale API key is
-only ever a file you name (`--tailscale-api-key-file`); it goes only to api.tailscale.com, and is never printed or
-stored. A policy write adds entries and never removes or reorders yours, and keeps every byte of a policy with comments
+Tailscale machine), and does a few outward things only with a yes in a terminal, or each one's own flag for an agent:
+GitHub collaborator invites, Tailscale invites and policy writes (a policy write only for a tagged studio), and adding the MCP server to Claude Code.
+Approving the studio's sign-in is done by you in a browser and needs no key. A Tailscale API key, used only for invites
+and policy writes, is only ever a file you name (`--tailscale-api-key-file`); it goes only to api.tailscale.com, and is
+never printed or stored. A policy write adds entries and never removes or reorders yours, and keeps every byte of a policy with comments
 (setup checks the merged text before sending it); it is validated by Tailscale and shown to you before anything is
 written. A policy with no acls or grants yet (Tailscale then allows everything, and a first rule would deny the rest)
 is left to you, and so is any policy setup can't merge safely: it prints the lines instead. Links
@@ -201,6 +228,6 @@ permission too.
 
 ## Using GlassGames safely
 
-- Keep the container's auth key tagged and expiring. Keep `docker/secrets/` private.
+- Keep `docker/secrets/` private.
 - Give people the lowest role they need.
 - Keep your own sign-ins (`gh`, any task tool) scoped to the one repo.

@@ -1,0 +1,11 @@
+# sshd's PAM stack in the studio's machine (docker/sshd_config). The studio user gets in with no password: who it is
+# is the door's question (src/studio/session.ts), asked of Tailscale for every connection. Anyone else is refused.
+# Nothing is read from the user's files or the client: no environment, no motd, no limits, no login records.
+auth     [success=1 default=ignore] pam_succeed_if.so quiet user = studio
+auth     requisite                  pam_deny.so
+auth     required                   pam_permit.so
+account  [success=1 default=ignore] pam_succeed_if.so quiet user = studio
+account  requisite                  pam_deny.so
+account  required                   pam_permit.so
+password requisite                  pam_deny.so
+session  required                   pam_permit.so

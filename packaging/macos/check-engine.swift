@@ -35,6 +35,17 @@ struct CheckEngine {
         check(JoinLine.parse("hello there") == nil, "words that aren't a line")
         check(JoinLine.parse("--join glassgames --invite https://evil.example/x")?.inviteOK == false, "an invite that isn't Tailscale's is refused")
 
+        // The host's two choices: a folder name from what was typed, a repo as owner/name.
+        check(GameName.folder("  My Game! ") == "My-Game", "a game's folder name from what was typed")
+        check(GameName.folder("my-game") == "my-game" && GameName.folder("!!!") == "" && GameName.folder("..a..") == "a", "a folder name keeps letters, digits, dots, dashes; empty stays empty")
+        check(GameName.isRepo("example/my-game") && !GameName.isRepo("my-game") && !GameName.isRepo("a/b/c"), "owner/name is a repo")
+
+        // What setup prints that the window acts on: the studio's sign-in link (Tailscale's own address only) and the line to send.
+        check(SetupLines.signInURL("Sign the studio's machine in to your tailnet: https://login.tailscale.com/a/abc123") == "https://login.tailscale.com/a/abc123", "the studio's sign-in link is read")
+        check(SetupLines.signInURL("Sign the studio's machine in to your tailnet: https://evil.example/a/abc") == nil, "a sign-in link that isn't Tailscale's is refused")
+        check(SetupLines.joinLine("  curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game") != nil, "the line to send is read from setup's output")
+        check(GitHubCLI.Login.code(in: "! First copy your one-time code: AB12-CD34\nPress Enter to open github.com") == "AB12-CD34", "gh's one-time code is read")
+
         // The game's GitHub repo, from its git config, without git.
         let game = tmp.appendingPathComponent("my-game")
         try! FileManager.default.createDirectory(at: game.appendingPathComponent(".git"), withIntermediateDirectories: true)
@@ -59,7 +70,7 @@ struct CheckEngine {
 
         // setup status, with the answers the window passes for a host and for a joiner.
         do {
-            let r = try await Engine.status(["--host", "--repo", game.path, "--tasks", "list", "--hostname", "glassgames", "--no-open", "--github", "example/my-game"])
+            let r = try await Engine.status(["--host", "--no-open", "--no-agent", "--repo", game.path, "--github", "example/my-game"])
             check(r.mode == "host" && r.steps.first?.id == "repo", "host: setup status reads (\(r.steps.count) steps, first \(r.steps.first?.id ?? "-"): \(r.steps.first?.status ?? "-"))")
             check(r.steps.contains { $0.id == "github-invites" && $0.outward }, "host: the GitHub invites step is marked as reaching outside")
         } catch { check(false, "host status: \(error.localizedDescription)") }

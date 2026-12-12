@@ -8,8 +8,9 @@ If you want to host the studio instead, read [hosting.md](hosting.md).
 
 ## What you need
 
-- **Tailscale**, signed in. The host shares the studio's machine (`glassgames`) with you. Accept the share when the
-  invitation arrives.
+- **Tailscale**, signed in, with the studio's machine (`glassgames`) reachable on your tailnet. That is the case when
+  you are on the same tailnet as the studio, or when the host shares the machine with you in Tailscale (accept the
+  share when the invitation arrives).
 - **GitHub access** to the game's repo, if the game is on GitHub: accept the invitation the host sends. You don't need
   it when the host's line says `--repo studio:NAME`; the game is then shared through the studio.
 - A terminal. Any terminal reaches the studio (`ssh studio@glassgames`); where it can't draw pictures, the art is
@@ -46,12 +47,11 @@ In Claude Code, `/glassgames:setup` does it with you; `ggd skill show` is the gu
 
 Setup checks that Tailscale is installed and signed in, that the studio's machine is on your tailnet (if it isn't, accept
 the share the host sent), clones the game's repo with `gh` if you don't have it, saves the workspace settings for the shared
-studio, and checks that `ssh studio@HOST` reaches it. Tailscale SSH may ask for a one-time check in your browser: that is
-not a failure, setup shows the link. It ends by offering `ggd workspace open --remote studio@HOST --repo PATH`. Run it
+studio, and checks that `ssh studio@HOST` reaches it. It ends by offering `ggd workspace open --remote studio@HOST --repo PATH`. Run it
 again any time: it skips what is done.
 
 A game without GitHub: your host's line says `--repo studio:NAME`. Setup clones the game from the studio itself
-(over the same Tailscale SSH, no keys) into `~/GlassGames/NAME`. From then on, `ggd sync` in that folder brings in
+(over the same SSH door, no keys) into `~/GlassGames/NAME`. From then on, `ggd sync` in that folder brings in
 everyone's saves and shares yours; `ggd save` keeps your changes in between.
 
 ### By hand
@@ -63,7 +63,7 @@ git clone https://github.com/OWNER/GAME.git           # your game's repo (the ho
 ```
 
 If the host's line says `--repo studio:NAME`, the game has no GitHub repo, and setup clones it from the studio over
-Tailscale SSH (no keys) once you've accepted the share. With ggd installed, the equivalent of the host's line is:
+SSH (no keys) once the studio is reachable on your tailnet. With ggd installed, the equivalent of the host's line is:
 
 ```sh
 ggd setup --join glassgames --repo studio:NAME          # clones into ~/GlassGames/NAME, and does the rest of setup
@@ -76,7 +76,7 @@ git clone https://github.com/ozx4/glassgames.git
 mkdir -p ~/.local/bin && ln -s "$PWD/glassgames/bin/ggd" ~/.local/bin/ggd   # ~/.local/bin must be on your PATH
 ```
 
-Check that you can reach the studio. Tailscale signs you in, so there are no keys:
+Check that you can reach the studio. The studio asks Tailscale who you are, so there are no keys:
 
 ```sh
 ssh studio@glassgames
@@ -135,5 +135,5 @@ on pull requests) say who wrote them. Commenting on GitHub needs the dev role.
 - "You're not on this studio's list": the host adds your Tailscale login to the studio's people.
 - Pictures drawn as blocks of text: your terminal doesn't show images. Rex does.
 - Held keys in the World stutter: Rex reports key releases. Other terminals move one step per key press.
-- `ssh` asks for a password: Tailscale isn't running, or you haven't accepted the share yet.
+- `ssh` can't connect or times out: Tailscale isn't running, or the studio's machine isn't reachable on your tailnet yet (accept the share, if the host sent one).
 - `ssh` runs nothing else: that is on purpose. The studio's SSH login starts the studio and nothing more, whatever you ask for.

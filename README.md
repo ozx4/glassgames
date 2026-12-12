@@ -29,7 +29,7 @@ Status: an early release, 0.1.0.
 ## What you need
 
 - **To host:** a Mac or Linux computer that stays on while the team works, Docker (Docker Desktop on a Mac), git, and
-  a Tailscale account where you have admin rights on the tailnet policy.
+  a Tailscale account.
 - **To join:** Tailscale, signed in, git, and the line your host sends you. Windows computers can join, but can't host.
 
 Optional: a coding agent, a GitHub account for the game, and [Rex](#optional-integrations). See
@@ -37,11 +37,12 @@ Optional: a coding agent, a GitHub account for the game, and [Rex](#optional-int
 
 ## You and a friend
 
-1. **You host.** In your game's folder, run `ggd setup --host` (or `ggd setup --host --new-workspace` to start a new
-   game folder). Follow the prompts, including the tailnet policy lines: setup can apply them with a Tailscale API
-   key, or print them for the admin console.
-2. **Setup prints one line per co-dev.** Send each friend theirs.
-3. **They run it**, accept the Tailscale share, and both of you run `ggd open`.
+1. **You host.** Run `ggd setup --host`. Name a local game, or give a GitHub repo (`owner/name`); run inside a game's
+   git folder, it offers that folder. When setup shows a Tailscale sign-in link, approve the studio's machine in your
+   browser.
+2. **Setup prints one line to send each co-dev.** Add them with `ggd host people add LOGIN ROLE` (or Invite in the
+   Mac app).
+3. **They run it**, and both of you run `ggd open`.
 
 Every step can be run again safely: setup skips what is done.
 
@@ -148,7 +149,7 @@ shares through the studio: see [Without GitHub](docs/hosting.md#without-github).
 
 **With your coding agent** (Claude Code): add this repo as a plugin marketplace, install the plugin, and run its command.
 Claude asks you the questions, runs the steps, shows you each link to open, and asks before anything that reaches
-outside your computer (GitHub invites, tailnet policy changes).
+outside your computer (GitHub invites, Tailscale invites).
 
 ```
 /plugin marketplace add ozx4/glassgames
@@ -223,16 +224,16 @@ every command.
 
 ## Host a shared studio, or join one
 
-One person hosts: a Docker container that is its own Tailscale machine, plus a small service (the bridge) on the
-host's own computer that serves the tasks, GitHub and the repo to it. Everyone else joins with SSH.
+One person hosts: a Docker container that is its own Tailscale machine, with its own SSH door, plus a small service
+(the bridge) on the host's own computer that serves the tasks, GitHub and the repo to it. Everyone else joins with SSH.
 
 - [docs/hosting.md](docs/hosting.md): set up and run a shared studio.
 - [docs/joining.md](docs/joining.md): join one, with your own agent beside it.
 - [SECURITY.md](SECURITY.md): what the shared studio protects, and what it does not. Read it before you host.
 
-The host can be a Mac or Linux. `ggd setup` does all of this (and the invites and policy); `ggd host up` is its core.
+The host can be a Mac or Linux. `ggd setup` does all of this (and the invites); `ggd host up` is its core.
 On a Mac it starts Docker Desktop if it isn't running; on Linux it says how to start the Docker engine. It then
-installs the background service, builds and runs the container, and shows you the Tailscale sign-in link. After that
+installs the background service, builds and runs the container, and shows you the Tailscale sign-in link, which you approve in your browser. After that
 the service keeps the container up, and `ggd host status` says how it is. Docker stays the isolation boundary.
 
 ## Optional integrations

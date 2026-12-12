@@ -42,8 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///     GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 ///
 /// GG_STEP is welcome, install, side, game, invite, run or done; GG_SIDE host or join; GG_STATE (run) is fresh,
-/// busy, waiting or complete; GG_INSTALLED (install) is 1 or older; GG_LOCAL=1 a team without GitHub (a new local
-/// workspace); GG_DELAY the seconds to wait before the picture (1.2).
+/// busy, waiting or complete; GG_INSTALLED (install) is 1 or older; GG_GAME (game) is local (the default, "my-game"),
+/// github, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local game; GG_DELAY the seconds to wait
+/// before the picture (1.2).
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
 
@@ -51,25 +52,33 @@ enum Snapshot {
         let side = Side(rawValue: Env.process["GG_SIDE"] ?? "host") ?? .host
         m.bundledVersion = "ggd 0.1.0"
         m.a.side = side
-        m.me = "ada@example.com"
-        m.glasswitness = false
         m.tools = [
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: true, get: nil),
             Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: true, get: nil),
             Tool(id: "docker", name: "Docker", need: .host, does: "runs the shared studio", found: false, get: URL(string: "https://www.docker.com/")),
-            Tool(id: "gh", name: "GitHub CLI", need: .host, does: "invites your team to the repo", found: true, get: nil),
+            Tool(id: "gh", name: "GitHub CLI", need: .optional, does: "picks your game from your GitHub repos", found: true, get: nil),
             Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: true, get: nil),
         ].filter { side == .host || $0.need != .host }
-        m.a.repoPath = Env.home.appendingPathComponent("Games/my-game").path
-        m.a.github = "example/my-game"
-        m.a.people = [Person(login: "jun@example.com", role: "dev"), Person(login: "sam@example.com", role: "viewer")]
+        let game = Env.process["GG_GAME"] ?? "local"
+        if game == "local" {
+            m.a.gameKind = "local"
+            m.a.localName = "my-game"
+        } else {
+            m.a.gameKind = "github"
+            m.a.github = "example/my-game"
+            m.gh = game == "gh-missing" ? .missing : game == "gh-signin" ? .signedOut : game == "gh-code" ? .signingIn : .ready
+            if game == "gh-code" { m.ghCode = "A1B2-C3D4" }
+            m.ghRepos = [
+                GHRepo(nameWithOwner: "example/my-game", isPrivate: true, description: "A small platformer"),
+                GHRepo(nameWithOwner: "example/game-tools", isPrivate: false, description: "Build scripts"),
+                GHRepo(nameWithOwner: "example/sketches", isPrivate: false, description: nil),
+            ]
+        }
+        m.a.hostLine = m.a.gameKind == "github" ? nil : "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game"
         m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         m.a.cloneDir = Env.home.appendingPathComponent("Developer").path
         if Env.process["GG_LOCAL"] == "1" {
-            // A team without GitHub: the host starts a local workspace, and its line sends co-devs to one of their own.
-            m.a.newWorkspace = true
-            m.a.repoPath = ""
-            m.a.github = ""
+            // A host without GitHub: its line sends co-devs to a workspace of their own.
             m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         }
         let step = SetupModel.Step(rawValue: Env.process["GG_STEP"] ?? "welcome") ?? .welcome
@@ -87,18 +96,19 @@ enum Snapshot {
         }
         let fresh = state == "fresh" || state == "busy"
         var steps: [S]
+        let gameDetail = m.a.gameKind == "github" ? "~/GlassGames/my-game (GitHub example/my-game)" : "~/GlassGames/my-game (local)"
         if side == .host {
             steps = [
-                s("repo", "Find the game's repo", "done", "~/Games/my-game (GitHub example/my-game)"),
+                s("repo", "Find the game's repo", "done", gameDetail),
                 s("tasks", "Choose where tasks live", "done", "the built-in task list (the default)"),
                 s("config", "Write hub.json", fresh ? "needed" : "done", fresh ? "no hub.json yet" : "hub.json is written and valid"),
                 s("service", "Install the background service (the bridge)", fresh ? "blocked" : "done", fresh ? "needs hub.json first" : "the bridge service is running"),
-                s("people", "Choose who may join", "done", "ada@example.com=owner, jun@example.com=dev, sam@example.com=viewer"),
-                s("tailscale-policy", "Add the tailnet policy lines", state == "complete" ? "done" : "needed", state == "complete" ? "the policy has the studio's lines" : "the policy doesn't let your people reach the studio yet", outward: true),
-                s("host-up", "Start the shared studio (ggd host up)", fresh ? "needed" : "done", fresh ? "not running" : "glassgames is up on your tailnet"),
-                s("github-invites", "Invite each person to the game repo on GitHub", state == "complete" ? "done" : "needed", state == "complete" ? "jun and sam are invited" : "jun@example.com and sam@example.com aren't invited yet", outward: true),
-                s("tailscale-share", "Share the studio's machine with each person", state == "complete" ? "done" : "needed", state == "complete" ? "shared" : "send each co-dev an invite link", outward: false),
-                s("agent", "Add the GlassGames MCP server to Claude Code", state == "complete" ? "done" : "needed", state == "complete" ? "Claude Code has the glassgames MCP server" : "Claude Code doesn't have the glassgames MCP server", outward: true),
+                s("people", "Choose who may join", "done", "ada@example.com=owner"),
+                s("tailscale-policy", "Add the tailnet policy lines (a tagged studio only)", "skipped", "not needed: the studio is an ordinary machine on your tailnet"),
+                s("host-up", "Start the shared studio (ggd host up)", fresh ? "needed" : (state == "complete" ? "done" : "needed"), fresh ? "not running" : (state == "complete" ? "glassgames is up on your tailnet" : "waiting for you to approve the studio in your browser")),
+                s("github-invites", "Invite each person to the game repo on GitHub", "done", "nobody to invite"),
+                s("tailscale-share", "Share the studio's machine with each person", "done", "nobody to share with"),
+                s("agent", "Add the GlassGames MCP server to Claude Code", fresh ? "needed" : "done", "Claude Code has the glassgames MCP server"),
                 s("finish", "Check the studio and get the line to send each co-dev", state == "complete" ? "done" : "needed", state == "complete" ? "the studio is healthy" : "after the rest"),
             ]
         } else {
@@ -121,8 +131,9 @@ enum Snapshot {
         }
         if state == "waiting" && side == .host {
             m.showLog = true
-            m.log = ["$ ggd setup", "", "== Start the shared studio (ggd host up)", "glassgames is up on your tailnet.", "", "== Add the tailnet policy lines",
-                     "Add these lines to your tailnet policy (Access controls), or pass --apply-tailscale-policy:", "  \"grants\": [{ \"src\": [\"autogroup:member\"], \"dst\": [\"tag:glassgames\"], \"ip\": [\"22\"] }]"]
+            m.signInURL = "https://login.tailscale.com/a/abc123def456"
+            m.approving = true
+            m.log = ["$ ggd setup", "", "== Start the shared studio (ggd host up)", "Sign the studio's machine in to your tailnet: https://login.tailscale.com/a/abc123def456"]
         }
     }
 

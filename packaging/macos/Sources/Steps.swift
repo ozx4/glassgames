@@ -65,8 +65,8 @@ private struct Footer: View {
             Spacer()
             Button { m.next() } label: {
                 HStack(spacing: 8) {
-                    if m.installing || m.running == "all" { ProgressView().controlSize(.small).tint(GG.engraved) }
-                    Text(m.installing ? "Installing…" : m.running == "all" ? "Setting Up…" : m.continueTitle)
+                    if m.installing || m.running == "all" || m.approving { ProgressView().controlSize(.small).tint(GG.engraved) }
+                    Text(m.installing ? "Installing…" : (m.running == "all" || m.approving) ? "Setting Up…" : m.continueTitle)
                 }
             }
             .buttonStyle(SilverKey())
@@ -303,132 +303,174 @@ private struct SideStep: View {
     }
 }
 
-// MARK: - The host's answers
+// MARK: - The host's game
 
 private struct GameStep: View {
     @Environment(SetupModel.self) private var m
 
     var body: some View {
-        @Bindable var m = m
-        let repoURL = URL(fileURLWithPath: m.a.repoPath)
-        let isGit = !m.a.repoPath.isEmpty && (m.fake || Checkout.isGit(repoURL))
         VStack(spacing: 0) {
-            StepHead(step: .game, title: "Your game", line: "The studio follows this repo: its tasks, its art and its build.")
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    field("Game folder") {
-                        HStack(spacing: 10) {
-                            if m.a.newWorkspace {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("~/GlassGames/workspace-…").font(GG.mono).foregroundStyle(GG.sage)
-                                    Text("A new local workspace, made when you set up. No GitHub needed: the studio's GitHub tab stays off.")
-                                        .font(.system(size: 11.5)).foregroundStyle(GG.ink3).fixedSize(horizontal: false, vertical: true)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(m.a.repoPath.isEmpty ? "Not chosen yet" : tilde(m.a.repoPath))
-                                    .font(GG.mono).foregroundStyle(m.a.repoPath.isEmpty ? GG.ink3 : GG.sage).lineLimit(1).truncationMode(.middle)
-                                if !m.a.repoPath.isEmpty {
-                                    if !isGit {
-                                        Text("This folder isn't a git checkout.").font(.system(size: 11.5)).foregroundStyle(GG.amber)
-                                    } else if m.a.github.isEmpty {
-                                        Text("No GitHub remote: the studio shows its bugs and pull requests through one.").font(.system(size: 11.5)).foregroundStyle(GG.amber)
-                                    } else {
-                                        Text("GitHub \(m.a.github)").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            VStack(alignment: .trailing, spacing: 6) {
-                                Button("Choose…") { m.pickRepo() }.buttonStyle(GraphiteKey(compact: true))
-                                if !m.a.newWorkspace {
-                                    Button("New Workspace") { withAnimation(.smooth(duration: 0.2)) { m.a.newWorkspace = true; m.a.repoPath = ""; m.a.github = "" } }
-                                        .buttonStyle(GraphiteKey(compact: true))
-                                        .help("No game repo yet, or no GitHub: start one in ~/GlassGames")
-                                }
-                            }
-                        }
-                    }
-                    rule
-                    field("Tasks") {
-                        if m.glasswitness {
-                            Picker("Tasks", selection: $m.a.tasks) {
-                                Text("Built-in list").tag("list")
-                                Text("GlassWitness").tag("glasswitness")
-                            }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
-                            .frame(width: 260)
-                        } else {
-                            Text("The built-in list").font(.system(size: 12.5)).foregroundStyle(GG.ink)
-                        }
-                    }
-                    rule
-                    field("Who may join") {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(m.me ?? "You, once this Mac is signed in to Tailscale")
-                                    .font(.system(size: 12.5)).foregroundStyle(m.me == nil ? GG.ink3 : GG.ink)
-                                Spacer()
-                                Text("Owner").font(.system(size: 12)).foregroundStyle(GG.ink3)
-                            }
-                            .padding(.vertical, 2)
-                            ForEach($m.a.people) { $p in
-                                HStack(spacing: 8) {
-                                    TextField("name@example.com", text: $p.login)
-                                        .textFieldStyle(.plain)
-                                        .font(.system(size: 12.5))
-                                        .foregroundStyle(GG.ink)
-                                        .padding(.horizontal, 9).padding(.vertical, 6)
-                                        .well(radius: 7)
-                                    Picker("Role", selection: $p.role) {
-                                        Text("Dev").tag("dev")
-                                        Text("Viewer").tag("viewer")
-                                        Text("Owner").tag("owner")
-                                    }
-                                    .labelsHidden()
-                                    .frame(width: 92)
-                                    Button { m.removePerson(p.id) } label: { Image(systemName: "xmark") }
-                                        .buttonStyle(QuietKey())
-                                        .accessibilityLabel("Remove \(p.login)")
-                                }
-                            }
-                            Button { m.a.people.append(Person()) } label: { Label("Add a Person", systemImage: "plus") }
-                                .buttonStyle(GraphiteKey(compact: true))
-                            Text("Their Tailscale logins. Devs push to the game; viewers watch.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
-                        }
-                    }
-                    rule
-                    field("Studio name") {
-                        TextField("glassgames", text: $m.a.hostname)
-                            .textFieldStyle(.plain)
-                            .font(GG.mono)
-                            .foregroundStyle(GG.sage)
-                            .padding(.horizontal, 9).padding(.vertical, 6)
-                            .frame(width: 200)
-                            .well(radius: 7)
-                    }
-                }
-                .padding(.vertical, 6)
-                .raised()
-                .padding(.horizontal, 44)
-                .padding(.bottom, 12)
+            StepHead(step: .game, title: "Your game", line: "Start a local game with a name, or bring one from GitHub. The rest sets itself up.")
+            HStack(spacing: 14) {
+                choice("local", "folder.fill", "Local game", "A new game on this Mac. No GitHub needed.")
+                choice("github", "arrow.triangle.branch", "Connect GitHub", "Use a repo you already have.")
             }
-            .scrollIndicators(.never)
+            .padding(.horizontal, 44)
+            Group {
+                if m.a.gameKind == "local" { LocalGame() }
+                else if m.a.gameKind == "github" { GitHubGame() }
+            }
+            .padding(.horizontal, 44)
+            .padding(.top, 16)
+            Spacer(minLength: 0)
         }
     }
 
-    private var rule: some View { Divider().overlay(Color.white.opacity(0.06)).padding(.horizontal, 16) }
-
-    private func field<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 14) {
-            Text(label).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(GG.ink2).frame(width: 104, alignment: .leading)
-            content().frame(maxWidth: .infinity, alignment: .leading)
+    private func choice(_ kind: String, _ symbol: String, _ title: String, _ text: String) -> some View {
+        let chosen = m.a.gameKind == kind
+        return Button { m.chooseGame(kind) } label: {
+            HStack(spacing: 12) {
+                MetalTile(symbol: symbol, size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(GG.ink)
+                    Text(text).font(.system(size: 11.5)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(chosen ? AnyShapeStyle(GG.silver) : AnyShapeStyle(GG.ink3))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .raised(radius: 14, chosen: chosen)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 13)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+private struct LocalGame: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        @Bindable var m = m
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("my-game", text: $m.localNameText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(GG.ink)
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .well(radius: 8)
+            HStack(spacing: 6) {
+                Image(systemName: "folder").foregroundStyle(GG.ink3)
+                Text(m.localFolder.isEmpty ? "~/GlassGames/…" : "~/GlassGames/\(m.localFolder)")
+                    .font(GG.mono).foregroundStyle(m.localFolder.isEmpty ? GG.ink3 : GG.sage)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            .font(.system(size: 12))
+        }
+        .padding(16)
+        .raised()
+    }
+}
+
+private struct GitHubGame: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        @Bindable var m = m
+        VStack(alignment: .leading, spacing: 12) {
+            switch m.gh {
+            case .unknown:
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
+            case .missing:
+                Text("This needs the GitHub command line tool.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+                HStack(spacing: 10) {
+                    Button("Get GitHub CLI") { NSWorkspace.shared.open(URL(string: "https://cli.github.com")!) }.buttonStyle(GraphiteKey(compact: true))
+                    Button("Check again") { Task { await m.checkGitHub() } }.buttonStyle(GraphiteKey(compact: true))
+                }
+            case .signedOut:
+                Text("Sign in to GitHub so your repos can be listed.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+                if let n = m.ghNote { Text(n).font(.system(size: 11.5)).foregroundStyle(GG.amber) }
+                Button("Sign in to GitHub") { m.signInToGitHub() }.buttonStyle(GraphiteKey(compact: true))
+            case .signingIn:
+                VStack(spacing: 10) {
+                    if let code = m.ghCode {
+                        Text("Enter this code on GitHub").font(.system(size: 12)).foregroundStyle(GG.ink2)
+                        HStack(spacing: 14) {
+                            Text(code).font(.system(size: 30, weight: .bold, design: .monospaced)).foregroundStyle(GG.sage).textSelection(.enabled)
+                            CopyKey(text: code)
+                        }
+                        Text("Your browser opens GitHub. Waiting for you to finish there.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
+                    } else {
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Starting GitHub sign-in…").font(.system(size: 12.5)).foregroundStyle(GG.ink2) }
+                    }
+                    Button("Cancel") { m.stopGitHubSignIn() }.buttonStyle(QuietKey())
+                }
+                .frame(maxWidth: .infinity)
+            case .ready:
+                let q = m.repoQuery.trimmingCharacters(in: .whitespaces).lowercased()
+                let shown = m.ghRepos.filter { q.isEmpty || $0.nameWithOwner.lowercased().contains(q) || ($0.description ?? "").lowercased().contains(q) }
+                TextField("Search your repos", text: $m.repoQuery)
+                    .textFieldStyle(.plain).font(.system(size: 12.5)).foregroundStyle(GG.ink)
+                    .padding(.horizontal, 9).padding(.vertical, 6).well(radius: 7)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if m.ghLoading {
+                            ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
+                        }
+                        ForEach(shown) { r in
+                            Button { m.pickRepo(r) } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: m.a.github == r.nameWithOwner ? "checkmark.circle.fill" : (r.isPrivate ? "lock.fill" : "circle"))
+                                        .foregroundStyle(m.a.github == r.nameWithOwner ? GG.sage : GG.ink3).frame(width: 16)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(r.nameWithOwner).font(.system(size: 12.5, weight: .medium)).foregroundStyle(GG.ink)
+                                        if let d = r.description, !d.isEmpty {
+                                            Text(d).font(.system(size: 11)).foregroundStyle(GG.ink3).lineLimit(1)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if !m.ghLoading, shown.isEmpty, let n = m.ghNote ?? (q.isEmpty ? nil : "No repo matches.") {
+                            Text(n).font(.system(size: 11.5)).foregroundStyle(GG.ink3).padding(12)
+                        }
+                    }
+                }
+                .frame(height: 150)
+                .well(radius: 8)
+                HStack(spacing: 10) {
+                    Text("Or type it").font(.system(size: 12, weight: .semibold)).foregroundStyle(GG.ink2)
+                    TextField("owner/name", text: $m.a.github)
+                        .textFieldStyle(.plain).font(GG.mono).foregroundStyle(GG.sage)
+                        .padding(.horizontal, 9).padding(.vertical, 6).well(radius: 7)
+                }
+            }
+        }
+        .padding(16)
+        .raised()
+    }
+}
+
+/// A key that copies text.
+struct CopyKey: View {
+    var text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button(copied ? "Copied" : "Copy") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+        }
+        .buttonStyle(GraphiteKey(compact: true))
     }
 }
 
@@ -512,7 +554,7 @@ private struct RunStep: View {
         let complete = m.report?.complete == true
         VStack(spacing: 0) {
             StepHead(step: .run, title: complete ? "All set" : "Set up",
-                     line: complete ? "Every step is in place." : "Steps that are done are skipped. Anything that reaches outside this Mac waits for its own key.")
+                     line: complete ? "Every step is in place." : "Steps that are done are skipped. This takes a few minutes the first time.")
             VStack(spacing: 0) {
                 if let r = m.report {
                     // The list opens at the first step that waits, so its key is in view.
@@ -538,6 +580,17 @@ private struct RunStep: View {
             }
             .raised()
             .padding(.horizontal, 44)
+
+            if m.a.side == .host, !complete, m.signInURL != nil {
+                HStack(spacing: 10) {
+                    if m.approving { ProgressView().controlSize(.small) } else { Image(systemName: "person.badge.key").foregroundStyle(GG.ink3) }
+                    Text("Approve the studio in your browser").font(.system(size: 13, weight: .medium)).foregroundStyle(GG.ink)
+                    Spacer()
+                    Button("Open Again") { m.openSignInAgain() }.buttonStyle(GraphiteKey(compact: true))
+                }
+                .padding(.horizontal, 44)
+                .padding(.top, 12)
+            }
 
             if let urls = m.report?.urls, !urls.isEmpty {
                 HStack(spacing: 8) {
@@ -568,7 +621,7 @@ private struct RunStep: View {
                     .help("When setup finishes, the studio opens in a Terminal window.")
                     .padding(.trailing, 14)
                 }
-                Button("Check Again") { Task { await m.refresh() } }.buttonStyle(QuietKey()).disabled(m.running != nil)
+                Button("Check Again") { Task { await m.refresh() } }.buttonStyle(QuietKey()).disabled(m.running != nil || m.approving)
             }
             .padding(.horizontal, 48)
             .padding(.top, 12)
@@ -629,22 +682,8 @@ private struct StepRow: View {
     @ViewBuilder private var actions: some View {
         let key = GraphiteKey(compact: true)
         switch (m.a.side, step.id) {
-        case (.host, "people"):
-            Button("Nobody Yet") { Task { await m.perform("people", ["--done", "people"]) } }.buttonStyle(key)
-        case (.host, "devices"):
-            Button("Claim This Mac") { Task { await m.perform("devices", ["--claim-devices"]) } }.buttonStyle(key)
-        case (.host, "tailscale-policy"):
-            Menu {
-                Button("Write It with an API Key…") { m.chooseKeyFileThenApply() }
-                Button("Open the Policy Page") { NSWorkspace.shared.open(URL(string: "https://login.tailscale.com/admin/acls")!) }
-                Divider()
-                Button("I Added the Lines") { Task { await m.perform("tailscale-policy", ["--done", "tailscale-policy"]) } }
-            } label: { Text("Add…") }
-                .menuStyle(.button).buttonStyle(key).fixedSize()
         case (.host, "github-invites"):
             Button("Send Invites") { Task { await m.perform("github-invites", ["--invite-github"]) } }.buttonStyle(key)
-        case (.host, "tailscale-share"):
-            Button("Sent") { Task { await m.perform("tailscale-share", ["--done", "tailscale-share"]) } }.buttonStyle(key)
         case (_, "agent"):
             Menu {
                 Button("Add to Claude Code") { Task { await m.perform("agent", ["--add-claude-mcp"]) } }
@@ -679,14 +718,42 @@ private struct DoneStep: View {
                 CommandWell(text: "ggd open")
                     .padding(.horizontal, 44)
             } else {
-                StepHead(step: .done, title: "Your studio is up", line: "Send each co-dev this line. It installs GlassGames and walks them through joining.")
-                CommandWell(text: m.joinLineToSend).padding(.horizontal, 44)
-                Text("An invite link also shares the studio's machine: ggd host invite dev --github NAME")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(GG.ink3)
-                    .padding(.top, 12)
+                StepHead(step: .done, title: "Your studio is up", line: "Open it, or invite someone to join.")
+                InviteSomeone().padding(.horizontal, 44)
             }
             Spacer(minLength: 0)
         }
+    }
+}
+
+private struct InviteSomeone: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        @Bindable var m = m
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Invite someone").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
+            HStack(spacing: 8) {
+                TextField("Their Tailscale login, like name@example.com", text: $m.inviteLogin)
+                    .textFieldStyle(.plain).font(.system(size: 12.5)).foregroundStyle(GG.ink)
+                    .padding(.horizontal, 9).padding(.vertical, 7).well(radius: 7)
+                    .onSubmit { Task { await m.invite() } }
+                Picker("Role", selection: $m.inviteRole) {
+                    Text("Dev").tag("dev")
+                    Text("Viewer").tag("viewer")
+                }
+                .labelsHidden()
+                .frame(width: 92)
+                Button(m.inviting ? "Inviting…" : "Invite") { Task { await m.invite() } }
+                    .buttonStyle(GraphiteKey(compact: true))
+                    .disabled(!m.inviteOK || m.inviting)
+            }
+            if let n = m.inviteNote {
+                Text(n).font(.system(size: 12)).foregroundStyle(m.inviteLine == nil ? GG.amber : GG.ink2)
+            }
+            if let l = m.inviteLine { CommandWell(text: l) }
+        }
+        .padding(16)
+        .raised()
     }
 }

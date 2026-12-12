@@ -248,6 +248,9 @@ struct Tool: Identifiable, Equatable {
     let found: Bool
     let get: URL?
 
+    /// Claude Code is on this Mac: the host's setup then adds the GlassGames MCP server to it.
+    static var claudeInstalled: Bool { Env.which("claude", also: ["\(Env.home.path)/.claude/local"]) != nil }
+
     static func look(side: Side?) -> [Tool] {
         let home = Env.home.path
         // Git without asking: /usr/bin/git is a stub that offers to install the developer tools when they aren't there.
@@ -257,8 +260,8 @@ struct Tool: Identifiable, Equatable {
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: git, get: nil),
             Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: Env.which("tailscale", also: ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) != nil, get: URL(string: "https://tailscale.com/download/mac")),
             Tool(id: "docker", name: "Docker", need: .host, does: "runs the shared studio", found: Env.which("docker", also: ["\(home)/.orbstack/bin"]) != nil, get: URL(string: "https://www.docker.com/products/docker-desktop/")),
-            Tool(id: "gh", name: "GitHub CLI", need: .host, does: "invites your team to the repo", found: Env.which("gh") != nil, get: URL(string: "https://cli.github.com/")),
-            Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: Env.which("claude", also: ["\(home)/.claude/local"]) != nil, get: URL(string: "https://claude.com/product/claude-code")),
+            Tool(id: "gh", name: "GitHub CLI", need: .optional, does: "picks your game from your GitHub repos", found: Env.which("gh") != nil, get: URL(string: "https://cli.github.com/")),
+            Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: claudeInstalled, get: URL(string: "https://claude.com/product/claude-code")),
         ]
         return side == .join ? tools.filter { $0.need != .host } : tools
     }
@@ -347,19 +350,6 @@ enum Checkout {
     }
 }
 
-/// This Mac's Tailscale login, when it is signed in as a person (a tagged machine has none).
-enum TailnetSelf {
-    static func login() async -> String? {
-        guard let ts = Env.which("tailscale", also: ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) else { return nil }
-        let r = await Runner.run(ts, ["status", "--json"])
-        guard r.code == 0, let obj = try? JSONSerialization.jsonObject(with: Data(r.out.utf8)) as? [String: Any],
-              let me = obj["Self"] as? [String: Any], (me["Tags"] as? [String] ?? []).isEmpty,
-              let uid = me["UserID"].map({ "\($0)" }), let users = obj["User"] as? [String: Any],
-              let u = users[uid] as? [String: Any], let login = u["LoginName"] as? String else { return nil }
-        return login
-    }
-}
-
 /// Opens a command in a new Terminal window: a .command file, which Terminal runs when it is opened.
 enum TerminalWindow {
     static func open(_ argv: [String], title: String) {
@@ -371,5 +361,116 @@ enum TerminalWindow {
         try? script.write(to: file, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         NSWorkspace.shared.open(file)
+    }
+}
+
+/// A game's folder name from what a person typed (src/setup.ts, gameFolderName): letters, digits, dots, dashes and
+/// underscores; "" when nothing is left. The game lands in ~/GlassGames/<this>.
+enum GameName {
+    static func folder(_ typed: String) -> String {
+        var t = typed.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[^A-Za-z0-9_.-]+", with: "-", options: .regularExpression)
+        t = t.replacingOccurrences(of: "^[.-]+|[.-]+$", with: "", options: .regularExpression)
+        return String(t.prefix(60))
+    }
+
+    static func isRepo(_ s: String) -> Bool {
+        s.range(of: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", options: .regularExpression) != nil
+    }
+}
+
+/// What setup prints on stderr that the window acts on.
+enum SetupLines {
+    static let tailnetPrefix = "Sign the studio's machine in to your tailnet: "
+
+    /// The studio's Tailscale sign-in link, from the line setup prints for it (only Tailscale's own login address).
+    static func signInURL(_ line: String) -> String? {
+        guard let r = line.range(of: tailnetPrefix) else { return nil }
+        let u = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard u.hasPrefix("https://login.tailscale.com/"), !u.contains(" "), URL(string: u) != nil else { return nil }
+        return u
+    }
+
+    /// The line to send a co-dev, from the one setup prints after "Send each co-dev this line".
+    static func joinLine(_ line: String) -> String? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        return t.hasPrefix("curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join ") ? t : nil
+    }
+
+    /// The studio's machine name when setup runs it without a --hostname (src/host_core.ts, DEFAULT_HOSTNAME).
+    static let defaultHost = "glassgames"
+
+    static func buildJoinLine(repo: String) -> String {
+        "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join \(defaultHost) --repo \(repo)"
+    }
+}
+
+struct GHRepo: Decodable, Identifiable, Equatable {
+    let nameWithOwner: String
+    let isPrivate: Bool
+    let description: String?
+    var id: String { nameWithOwner }
+}
+
+/// The GitHub CLI, run like every program here: arguments as an array, never a shell string.
+enum GitHubCLI {
+    static var path: String? { Env.which("gh") }
+
+    static func signedIn() async -> Bool {
+        guard let g = path else { return false }
+        return await Runner.run(g, ["auth", "status"]).code == 0
+    }
+
+    static func repos() async -> [GHRepo] {
+        guard let g = path else { return [] }
+        let r = await Runner.run(g, ["repo", "list", "--limit", "200", "--json", "nameWithOwner,isPrivate,description"])
+        guard r.code == 0, let list = try? JSONDecoder().decode([GHRepo].self, from: Data(r.out.utf8)) else { return [] }
+        return list
+    }
+
+    /// `gh auth login --web`: it waits for Enter before it opens the browser, so Enter is written to its stdin.
+    /// The one-time code it prints goes to `onCode`.
+    final class Login: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+
+        var running: Bool { lock.lock(); defer { lock.unlock() }; return process?.isRunning ?? false }
+
+        static func code(in text: String) -> String? {
+            guard let r = text.range(of: "one-time code: *[A-Z0-9]{4}-[A-Z0-9]{4}", options: .regularExpression) else { return nil }
+            return text[r].components(separatedBy: " ").last
+        }
+
+        func start(_ gh: String, onCode: @escaping @MainActor (String) -> Void) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: gh)
+            p.arguments = ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"]
+            p.environment = Env.forChild()
+            p.currentDirectoryURL = Env.home
+            let inp = Pipe(), out = Pipe(), err = Pipe()
+            p.standardInput = inp
+            p.standardOutput = out
+            p.standardError = err
+            for pipe in [out, err] {
+                final class Seen: @unchecked Sendable { var text = ""; var sent = false }
+                let seen = Seen()
+                pipe.fileHandleForReading.readabilityHandler = { h in
+                    let d = h.availableData
+                    if d.isEmpty { h.readabilityHandler = nil; return }
+                    seen.text += String(decoding: d, as: UTF8.self)
+                    if !seen.sent, let c = Login.code(in: seen.text) {
+                        seen.sent = true
+                        Task { @MainActor in onCode(c) }
+                    }
+                }
+            }
+            guard (try? p.run()) != nil else { return }
+            lock.lock(); process = p; lock.unlock()
+            try? inp.fileHandleForWriting.write(contentsOf: Data("\n".utf8))
+        }
+
+        func stop() {
+            lock.lock(); let p = process; process = nil; lock.unlock()
+            if let p, p.isRunning { p.terminate() }
+        }
     }
 }

@@ -390,7 +390,7 @@ private struct GameStep: View {
                                     }
                                     .labelsHidden()
                                     .frame(width: 92)
-                                    Button { m.a.people.removeAll { $0.id == p.id } } label: { Image(systemName: "xmark") }
+                                    Button { m.removePerson(p.id) } label: { Image(systemName: "xmark") }
                                         .buttonStyle(QuietKey())
                                         .accessibilityLabel("Remove \(p.login)")
                                 }

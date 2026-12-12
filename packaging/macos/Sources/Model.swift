@@ -191,6 +191,10 @@ final class SetupModel {
 
     // MARK: The answers, as ggd setup's flags
 
+    /// Takes a person off the list. The caller passes the id it read first: a row's binding must not be read while the
+    /// list is being changed (Swift aborts on the overlapping access; found live on 2026-12-12, the X on a row).
+    func removePerson(_ id: Person.ID) { a.people.removeAll { $0.id == id } }
+
     var peopleOK: Bool {
         a.people.allSatisfy { $0.login.isEmpty || $0.login.range(of: "^[^\\s=,]+@[^\\s=,]+$", options: .regularExpression) != nil }
     }

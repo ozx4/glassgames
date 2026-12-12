@@ -210,3 +210,17 @@ test("every GitHub address of GlassGames in the tree names the one repo the plug
   }
   assert.deepEqual([...seen], [PLUGIN_MARKETPLACE.split("/")[0]]);
 });
+
+test("the Mac app never reads a row's binding inside a change to the list the row comes from", () => {
+  // Found live on 2026-12-12: the X on a person's row ran m.a.people.removeAll { $0.id == p.id }, where p reads the
+  // model through the row's binding while removeAll holds it, and Swift aborted the app ("Simultaneous accesses").
+  const dir = path.join(import.meta.dirname, "../packaging/macos/Sources");
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".swift"))) {
+    const text = fs.readFileSync(path.join(dir, f), "utf8");
+    const rows = [...text.matchAll(/ForEach\(\$[\w.]+\)\s*\{\s*\$(\w+)\s+in/g)].map((m) => m[1]);
+    for (const row of rows) {
+      const bad = new RegExp(`\\.(removeAll|removeFirst|removeLast|sort)\\s*(\\(where:\\s*)?\\{[^{}]*\\b${row}\\b`);
+      assert.doesNotMatch(text, bad, `${f}: a change to a list reads the row binding ${row}; read what it needs first`);
+    }
+  }
+});

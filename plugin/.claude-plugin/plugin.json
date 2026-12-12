@@ -1,6 +1,6 @@
 {
   "name": "glassgames",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Set up GlassGames (host a shared studio, or join one) from Claude Code, and give Claude the GlassGames MCP server: the game's art, tasks and ideas.",
   "author": {
     "name": "Drycraf, Inc."

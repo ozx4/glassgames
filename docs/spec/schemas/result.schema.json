@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "result.schema.json",
+  "title": "result frame: connector to hub, the job's answer (exactly one per successful job)",
+  "type": "object",
+  "required": ["t"],
+  "properties": {
+    "t": { "const": "result" },
+    "items": { "type": "array", "maxItems": 500, "items": { "$ref": "item.schema.json" }, "description": "list" },
+    "self": { "type": "string", "pattern": "^[\\w.@+:-]{1,80}$", "description": "list, check: the name the connector's own claims carry." },
+    "ok": { "type": "boolean", "description": "check" },
+    "message": { "type": "string", "description": "check" },
+    "manifest": { "$ref": "manifest.schema.json", "description": "spec" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$", "description": "open: the new item's own id." }
+  }
+}

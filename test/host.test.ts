@@ -1,0 +1,687 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { parseConfig, loadConfig } from "../src/config.ts";
+import { buildArgs, buildStatus, containerCommand, containerConfig, decide, gameOf, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, runArgs, runKey, type RunSettings } from "../src/host_core.ts";
+import { hostCommand, type HostDeps } from "../src/host.ts";
+import type { Run, RunResult } from "../src/host_run.ts";
+import { cleanDevices, hostDir, readState, writeState, type HostState } from "../src/host_state.ts";
+import { tick } from "../src/host_supervisor.ts";
+
+const SECRET = "tskey-auth-VERYSECRET123";
+
+const ownerConfig = (extra: Record<string, unknown> = {}) =>
+  parseConfig(
+    {
+      name: "Example Game Studio",
+      localOwner: true,
+      people: { "owner@github": "owner" },
+      sources: [
+        { id: "example-game", name: "Example Game", repo: "/Users/x/src/example-game", command: ["/Users/x/.dotnet/dotnet", "run", "--project", "{repo}/tools/Headless", "--", "manifest"], paths: ["tools", "art"] },
+        { id: "other", repo: "/Users/x/src/unrelated", command: ["tool"] },
+      ],
+      project: { name: "Example", refs: ["repo:example-game"], phases: [] },
+      work: { kind: "glasswitness-local", refs: ["repo:example-game"] },
+      github: "example-org/example-game",
+      ...extra,
+    },
+    "/Users/x/hub",
+  );
+
+const SETTINGS: RunSettings = { image: "glassgames:0.1.0", platform: "darwin", hostname: "glassgames", tags: [], port: 8791, mirrorRoot: "/m/hub-mirror", mirrorNames: ["example-game"], hubJson: "/h/hub.json", tokenFile: "/d/bridge.token" };
+
+test("the container's config has the project's name, refs and phases and github (found live: without them the hosted studio's project tabs were empty), leaves out work and the owner's paths, and points the game's source at the mirror's checkout", () => {
+  const project = { name: "Example", refs: ["repo:example-game"], phases: [{ id: "0", name: "Foundations" }], repo: "/Users/x/src/example-game", buildtime: { repo: "/Users/x/src/buildtime", language: "csharp" } };
+  const out = containerConfig(ownerConfig({ project }), { people: { "a@github": "dev" }, hostname: "glassgames", platform: "darwin", port: 8791 });
+  assert.deepEqual(Object.keys(out).sort(), ["dataDir", "github", "host", "hostnames", "localOwner", "name", "people", "port", "project", "shared", "sources"]);
+  assert.deepEqual(out.project, { name: "Example", refs: ["repo:example-game"], phases: [{ id: "0", name: "Foundations" }] });
+  assert.equal(out.github, "example-org/example-game");
+  assert.ok(!JSON.stringify(out).includes("/Users/x"), "nothing from the owner's computer");
+  assert.deepEqual(out.hostnames, ["glassgames", "localhost"]);
+  assert.deepEqual(out.people, { "a@github": "dev" });
+  assert.deepEqual(out.shared, { bridge: "http://host.docker.internal:8791", tokenFile: "/run/hub/bridge-token", live: ["127.0.0.1:7777"] });
+  const sources = out.sources as { id: string; repo: string; command: string[]; paths?: string[] }[];
+  assert.equal(sources.length, 1, "the unrelated source stays on the owner's computer");
+  assert.equal(sources[0].repo, "/var/lib/hub/src/example-game");
+  assert.deepEqual(sources[0].command, ["dotnet", "run", "--project", "{repo}/tools/Headless", "--", "manifest"]);
+  assert.deepEqual(sources[0].paths, ["tools", "art"]);
+  // The container's own loader accepts it, and it is a shared studio's (never localOwner).
+  const loaded = parseConfig(out, "/");
+  assert.equal(loaded.localOwner, false);
+  assert.equal(loaded.dataDir, "/data");
+  assert.deepEqual(loaded.project?.refs, ["repo:example-game"]);
+  assert.equal(loaded.work, undefined, "the bridge serves the work");
+});
+
+test("on Linux the bridge is the socket; a host override sets a source's container command; github is required", () => {
+  const cfg = ownerConfig({ hosting: { sources: { "example-game": ["dotnet", "x.dll"] }, toolchains: ["dotnet"], hostname: "studio-box", tags: ["tag:glassgames"] } });
+  const out = containerConfig(cfg, { people: {}, hostname: "studio-box", platform: "linux", port: 8791 });
+  assert.equal((out.shared as { bridge: string }).bridge, "unix:/run/bridge/bridge.sock");
+  assert.deepEqual((out.sources as { command: string[] }[])[0].command, ["dotnet", "x.dll"]);
+  assert.deepEqual({ ...cfg.hosting, sources: { ...cfg.hosting!.sources } }, { sources: { "example-game": ["dotnet", "x.dll"] }, toolchains: ["dotnet"], hostname: "studio-box", tags: ["tag:glassgames"] });
+  assert.throws(() => containerConfig(parseConfig({ sources: [] }, "/"), { people: {}, hostname: "g", platform: "darwin", port: 8791 }), /github/);
+  assert.deepEqual(containerCommand(["/usr/bin/env", "x"]), ["env", "x"]);
+  assert.deepEqual(containerCommand(["dotnet"]), ["dotnet"]);
+});
+
+test("the hosting section is validated like the rest of hub.json", () => {
+  for (const bad of [{ toolchains: ["cobol"] }, { hostname: "Bad Name" }, { tags: ["glassgames"] }, { sources: { x: [] } }, { nope: 1 }, []]) {
+    assert.throws(() => parseConfig({ hosting: bad }, "/"), /hosting/, JSON.stringify(bad));
+  }
+});
+
+test("docker run mirrors docker-compose.yml, and no secret is in it", () => {
+  const args = runArgs({ ...SETTINGS, authKeyFile: "/h/ts-authkey", tags: ["tag:glassgames"] });
+  const line = args.join(" ");
+  assert.deepEqual(args.slice(0, 3), ["run", "-d", "--name"]);
+  for (const want of [
+    "--name glassgames-host", "--restart unless-stopped", "--cap-add NET_ADMIN", "--device /dev/net/tun",
+    "--sysctl net.ipv6.conf.all.disable_ipv6=1", "--sysctl net.ipv6.conf.default.disable_ipv6=1", "--add-host host.docker.internal:host-gateway",
+    "-e TS_HOSTNAME=glassgames", "-e HUB_WEB=0", "-e HUB_SYNC=example-game", "-e TS_TAGS=tag:glassgames",
+    "-v glassgames-data:/data", "-v glassgames-tailscale:/var/lib/tailscale", "-v /m/hub-mirror:/mirror:ro",
+    "-v /h/hub.json:/root/secrets/hub.json:ro", "-v /d/bridge.token:/root/secrets/bridge-token:ro", "-v /h/ts-authkey:/root/secrets/ts-authkey:ro",
+  ]) assert.ok(line.includes(want), want);
+  assert.equal(args.at(-1), "glassgames:0.1.0");
+  // Secrets are files under /root/secrets: no key or token is an environment value, and the key's file is only a path.
+  assert.ok(!args.some((a) => /KEY|TOKEN|SECRET/i.test(a.split("=")[0]) && a.includes("=") && !a.startsWith("--label")));
+  assert.ok(!line.includes("/run/bridge"), "no socket folder on a Mac");
+  assert.ok(!line.includes("BRIDGE_PORT"), "the default port needs no setting");
+});
+
+test("on Linux the socket folder is mounted read-only; another port reaches the firewall; the settings are checked", () => {
+  const linux = runArgs({ ...SETTINGS, platform: "linux", socketDir: "/run/user/1000/glassgames", port: 9000 }).join(" ");
+  assert.ok(linux.includes("-v /run/user/1000/glassgames:/run/bridge:ro"));
+  assert.ok(linux.includes("-e BRIDGE_PORT=9000"));
+  assert.throws(() => runArgs({ ...SETTINGS, platform: "linux" }), /socket/);
+  assert.throws(() => runArgs({ ...SETTINGS, hubJson: "/h/a:b/hub.json" }), /colon/);
+  assert.throws(() => runArgs({ ...SETTINGS, mirrorNames: ["../x"] }), /mirror name/);
+  assert.throws(() => runArgs({ ...SETTINGS, tags: ["x"] }), /tag/);
+  assert.throws(() => runArgs({ ...SETTINGS, image: "bad image" }), /image/);
+});
+
+test("the run key follows the settings, so a change recreates the container", () => {
+  assert.equal(runKey(SETTINGS), runKey({ ...SETTINGS }));
+  assert.notEqual(runKey(SETTINGS), runKey({ ...SETTINGS, hostname: "other" }));
+  assert.notEqual(runKey(SETTINGS), runKey({ ...SETTINGS, image: "glassgames:0.2.0" }));
+  assert.notEqual(runKey(SETTINGS), runKey({ ...SETTINGS, authKeyFile: "/h/ts-authkey" }));
+});
+
+test("the image builds from the source tree, with the host user's uid on Linux and the toolchains asked for", () => {
+  const L = ["--label", "dev.glassgames.context=abc"];
+  assert.deepEqual(buildArgs({ image: "glassgames:1", context: "/src", contextHash: "abc", platform: "darwin", uid: 501 }), ["build", "-t", "glassgames:1", ...L, "/src"]);
+  assert.deepEqual(buildArgs({ image: "glassgames:1", context: "/src", contextHash: "abc", platform: "linux", uid: 1001, hosting: { toolchains: ["dotnet"] } }), ["build", "-t", "glassgames:1", ...L, "--build-arg", "STUDIO_UID=1001", "--build-arg", "DOTNET=1", "/src"]);
+  assert.throws(() => buildArgs({ image: "x", context: "/s", contextHash: "abc", platform: "linux", uid: 0 }), /uid/);
+});
+
+test("the supervisor decides: nothing when off, wait for Docker, start a stopped container, make a missing one", () => {
+  const base = { enabled: true, hasRun: true, dockerUp: true, container: "running" as const, imageThere: true };
+  assert.equal(decide({ ...base, enabled: false, container: "missing", dockerUp: false }).action, "none");
+  assert.equal(decide({ ...base, enabled: false }).note, undefined);
+  assert.deepEqual(decide({ ...base, dockerUp: false }), { action: "none", note: "docker isn't reachable: waiting" });
+  assert.equal(decide(base).action, "none");
+  assert.equal(decide({ ...base, container: "stopped" }).action, "start");
+  assert.equal(decide({ ...base, container: "missing" }).action, "create");
+  assert.equal(decide({ ...base, container: "missing", imageThere: false }).action, "none");
+  assert.match(decide({ ...base, container: "missing", hasRun: false }).note!, /ggd host up/);
+});
+
+function fakeDocker(state: { container?: { status: string; key: string; image: string; id: string; context?: string }; imageId?: string; docker?: boolean; built?: string }) {
+  const calls: string[][] = [];
+  const run: Run = async (cmd, args): Promise<RunResult> => {
+    calls.push([cmd, ...args]);
+    const ok = (out = ""): RunResult => ({ ok: true, out, err: "" });
+    const fail = (err: string): RunResult => ({ ok: false, out: "", err });
+    if (cmd !== "docker") return ok();
+    if (args[0] === "info") return state.docker === false ? fail("Cannot connect") : ok("28");
+    if (args[0] === "inspect") return state.container ? ok(JSON.stringify([{ State: { Status: state.container.status, StartedAt: "2026-12-10T10:00:00Z" }, Config: { Image: state.container.image, Labels: { "dev.glassgames.run": state.container.key, ...(state.container.context ? { "dev.glassgames.context": state.container.context } : {}) } }, Image: state.container.id }])) : fail("No such object");
+    if (args[0] === "build") return (state.built = args[args.indexOf("--label") + 1].split("=")[1]), ok();
+    if (args[0] === "image") return state.imageId ? ok(`${state.imageId}\n`) : fail("none");
+    if (args[0] === "run") {
+      const key = args[args.indexOf("--label") + 1].split("=")[1];
+      state.container = { status: "running", key, image: args.at(-1)!, id: state.imageId ?? "", ...(state.built ? { context: state.built } : {}) };
+      return ok("abc");
+    }
+    if (args[0] === "start") return state.container ? ((state.container.status = "running"), ok()) : fail("no such container");
+    if (args[0] === "stop") return state.container ? ((state.container.status = "exited"), ok()) : fail("no such container");
+    if (args[0] === "rm") return ((state.container = undefined), ok());
+    return ok();
+  };
+  return { calls, run };
+}
+
+test("a tick starts a stopped container, makes a missing one from the saved settings, and leaves a running one", async () => {
+  const run = { ...SETTINGS, hubJson: "/h/hub.json", tokenFile: "/d/bridge.token" };
+  const s: HostState = { enabled: true, people: {}, run };
+  const logs: string[] = [];
+  const st = { container: { status: "exited", key: "k", image: run.image, id: "sha256:1" }, imageId: "sha256:1" } as Parameters<typeof fakeDocker>[0];
+  const f = fakeDocker(st);
+  const base = { run: f.run, state: () => s, log: (l: string) => logs.push(l), kind: (p: string) => (p === "/m" || p.endsWith("hub-mirror") ? ("dir" as const) : ("file" as const)) };
+  assert.equal(await tick(base), "started");
+  assert.ok(f.calls.some((c) => c.join(" ") === `docker start glassgames-host`));
+  const before = f.calls.length;
+  await tick(base);
+  assert.ok(!f.calls.slice(before).some((c) => ["start", "run"].includes(c[1])), "a running container is left alone");
+  st.container = undefined;
+  assert.equal(await tick(base), "made again");
+  assert.deepEqual(f.calls.find((c) => c[1] === "run")!.slice(1), runArgs(run), "the same arguments ggd host up uses");
+  assert.deepEqual(logs, ["host: glassgames-host is stopped: starting it", "host: started", "host: glassgames-host is missing: making it again", "host: made again"]);
+  // A missing file would be made by Docker as a folder: it isn't run.
+  st.container = undefined;
+  assert.match((await tick({ ...base, kind: (p: string) => (p === "/h/hub.json" ? "none" : base.kind(p)) }))!, /hub\.json is missing/);
+  // Nor a folder Docker would make root-owned: the mirror (or, on Linux, the bridge's socket folder) must be there.
+  assert.match((await tick({ ...base, kind: (p: string) => (p === "/m/hub-mirror" ? "none" : base.kind(p)) }))!, /hub-mirror is missing/);
+  // A folder where a file belongs is refused too.
+  assert.match((await tick({ ...base, kind: (p: string) => (p === "/d/bridge.token" ? "dir" : base.kind(p)) }))!, /bridge\.token is missing/);
+  assert.ok(!f.calls.slice(-3).some((c) => c[1] === "run"));
+});
+
+test("a tick that finds the host switched off while it asked Docker does nothing", async () => {
+  const run = { ...SETTINGS };
+  let on = true;
+  const f = fakeDocker({ container: { status: "exited", key: "k", image: run.image, id: "sha256:1" }, imageId: "sha256:1" } as Parameters<typeof fakeDocker>[0]);
+  const runSpy: typeof f.run = async (cmd, args, o) => {
+    if (args[0] === "inspect") on = false; // `ggd host down` lands here
+    return f.run(cmd, args, o);
+  };
+  await tick({ run: runSpy, state: () => ({ enabled: on, people: {}, run }), log: () => undefined, kind: () => "file" });
+  assert.ok(!f.calls.some((c) => c[1] === "start"), "a container just stopped by ggd host down isn't started again");
+});
+
+test("a tick does nothing, and asks Docker nothing, while the host is off; Docker down is said once", async () => {
+  const f = fakeDocker({ docker: false });
+  const logs: string[] = [];
+  const memo = {};
+  await tick({ run: f.run, state: () => ({ enabled: false, people: {} }), log: (l) => logs.push(l), memo });
+  assert.equal(f.calls.length, 0);
+  const on = { run: f.run, state: () => ({ enabled: true, people: {}, run: SETTINGS }), log: (l: string) => logs.push(l), memo };
+  await tick(on);
+  await tick(on);
+  assert.deepEqual(logs, ["host: docker isn't reachable: waiting"]);
+});
+
+test("docker inspect, tailscale status and the sign-in link are read for what they say", () => {
+  assert.deepEqual(parseInspect("[]"), { state: "missing" });
+  assert.deepEqual(parseInspect("not json"), { state: "missing" });
+  const c = parseInspect(JSON.stringify([{ State: { Status: "running", StartedAt: "t" }, Config: { Image: "glassgames:0.1.0", Labels: { "dev.glassgames.run": "abc" } }, Image: "sha256:9" }]));
+  assert.deepEqual(c, { state: "running", startedAt: "t", image: "glassgames:0.1.0", imageId: "sha256:9", key: "abc" });
+  assert.equal(parseInspect(JSON.stringify([{ State: { Status: "exited" } }])).state, "stopped");
+  assert.equal(parseInspect(JSON.stringify([{ State: { Status: "restarting" } }])).state, "running");
+
+  assert.deepEqual(parseTailscale(JSON.stringify({ BackendState: "Running", Self: { Online: true, DNSName: "glassgames.tail1.ts.net." } })), { backend: "Running", online: true, loginNeeded: false, dnsName: "glassgames.tail1.ts.net" });
+  const login = parseTailscale(JSON.stringify({ BackendState: "NeedsLogin", AuthURL: "https://login.tailscale.com/a/abc123" }))!;
+  assert.equal(login.loginNeeded, true);
+  assert.equal(login.online, false);
+  assert.equal(login.authUrl, "https://login.tailscale.com/a/abc123");
+  assert.equal(parseTailscale(JSON.stringify({ BackendState: "NeedsLogin", AuthURL: "javascript:alert(1)" }))!.authUrl, undefined);
+  assert.equal(parseTailscale("Logged out."), undefined);
+
+  const log = "starting\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/old111\n...\nTo authenticate, visit:\n\n\thttps://login.tailscale.com/a/new222\n";
+  assert.equal(loginUrl(log), "https://login.tailscale.com/a/new222", "the newest link");
+  assert.equal(loginUrl("To authenticate, visit: http://evil"), undefined);
+  // Only Tailscale's own sign-in page, and nothing unprintable: the link is printed, then opened.
+  assert.equal(loginUrl("To authenticate, visit: https://evil.example/a/1"), undefined);
+  assert.equal(loginUrl("To authenticate, visit: https://login.tailscale.com/a/1\x1b]52;c;x\x07"), undefined);
+  assert.equal(loginUrl("To authenticate, visit: https://login.tailscale.com.evil.example/a/1"), undefined);
+  assert.equal(loginUrl("nothing here"), undefined);
+});
+
+test("the status is one line per part, then ok or what to do, and the same for scripts", () => {
+  const input = {
+    service: { running: true, answers: true, where: "127.0.0.1:8791", loaded: "running" },
+    docker: { up: true },
+    container: { state: "running" as const, startedAt: "2026-12-10T10:00:00Z", image: "glassgames:0.1.0" },
+    tailscale: { backend: "Running", online: true, loginNeeded: false, dnsName: "glassgames.tail1.ts.net" },
+    mirror: { github: "example-org/example-game", sha: "b0a17df1234", at: Date.parse("2026-12-10T11:58:00Z") },
+    people: 3,
+    enabled: true,
+    now: Date.parse("2026-12-10T12:00:00Z"),
+  };
+  const ok = buildStatus(input);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.lines.map((l) => l.split(/\s+/)[0]), ["service", "docker", "container", "tailscale", "mirror", "people", "ok:"]);
+  assert.match(ok.lines[2], /running for 2 h, image glassgames:0\.1\.0/);
+  assert.match(ok.lines[4], /b0a17df \(2 min ago\)/);
+  assert.match(ok.lines.at(-1)!, /ssh studio@glassgames\.tail1\.ts\.net/);
+  assert.equal((ok.json.container as { version: string }).version, "0.1.0");
+
+  const login = buildStatus({ ...input, tailscale: { backend: "NeedsLogin", online: false, loginNeeded: true, authUrl: "https://login.tailscale.com/a/x" } });
+  assert.equal(login.ok, false);
+  assert.match(login.lines.at(-1)!, /^not ok: ggd host up/);
+  const down = buildStatus({ ...input, docker: { up: false }, container: { state: "missing" }, service: { ...input.service, running: false, loaded: "not installed", answers: false } });
+  assert.match(down.lines[1], /not reachable/);
+  assert.match(down.lines[2], /unknown/);
+  assert.equal(buildStatus({ ...input, people: 0 }).ok, false);
+});
+
+test("the tailnet policy lines name the tag or the machine, and the people", () => {
+  const tagged = policyLines({ hostname: "glassgames", tags: ["tag:glassgames"], sources: ["a@github"] }).join("\n");
+  assert.match(tagged, /"dst": \["tag:glassgames"\]/);
+  assert.match(tagged, /"users": \["studio"\]/);
+  assert.match(tagged, /tagOwners/);
+  assert.match(tagged, /acceptEnv/);
+  assert.match(policyLines({ hostname: "box", tags: [], sources: [] }).join("\n"), /box/);
+  assert.deepEqual(parsePeople("A@github=dev, b@github=viewer"), { "a@github": "dev", "b@github": "viewer" });
+  assert.throws(() => parsePeople("a@github=boss"), /role/);
+});
+
+// ---------- the commands, against a fake Docker and a temp home ----------
+
+function setup(opts: { container?: Parameters<typeof fakeDocker>[0]["container"]; tailscale?: "online" | "login" } = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-host-"));
+  const data = path.join(home, "data");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "bridge.token"), "x".repeat(43), { mode: 0o600 });
+  const configFile = path.join(home, "hub.json");
+  fs.writeFileSync(configFile, JSON.stringify({ people: { "owner@github": "owner" }, sources: [{ id: "example-game", repo: path.join(home, "example-game"), command: ["/opt/dotnet", "run"] }], project: { refs: ["repo:example-game"], phases: [] }, github: "example-org/example-game", dataDir: data, hosting: { toolchains: ["dotnet"] } }));
+  const dock = { container: opts.container, imageId: "sha256:img", docker: true } as Parameters<typeof fakeDocker>[0];
+  const f = fakeDocker(dock);
+  const opened: string[] = [];
+  let tsState = opts.tailscale ?? "online";
+  const run: Run = async (cmd, args, o) => {
+    if (cmd === "docker" && args[0] === "exec") {
+      f.calls.push([cmd, ...args]);
+      return { ok: true, err: "", out: JSON.stringify(tsState === "online" ? { BackendState: "Running", Self: { Online: true, DNSName: "glassgames.tail1.ts.net." } } : { BackendState: "NeedsLogin" }) };
+    }
+    if (cmd === "docker" && args[0] === "logs") {
+      f.calls.push([cmd, ...args]);
+      tsState = "online"; // the person signs in after the link is read
+      return { ok: true, err: "To authenticate, visit:\n\n\thttps://login.tailscale.com/a/zzz999\n", out: "" };
+    }
+    if (cmd === "open" || cmd === "xdg-open") opened.push(args[0]);
+    return f.run(cmd, args, o);
+  };
+  const out: string[] = [];
+  const time = { t: Date.parse("2026-12-10T12:00:00Z") };
+  const deps: HostDeps = {
+    run, fetch: async () => { throw new Error("no network in this test"); }, out: (l) => out.push(l), platform: "darwin", home, env: { XDG_CONFIG_HOME: path.join(home, "cfg") }, now: () => time.t, sleep: async (ms) => void (time.t += ms),
+    tty: true, ask: async () => "", uid: 501, packaged: false, version: "0.1.0", context: { dir: () => "/src", hash: () => "h-current" }, mirrorRoot: path.join(home, "hub-mirror"),
+    service: { ensure: async () => "installed", probe: async () => ({ loaded: "running", running: true, answers: true, where: "127.0.0.1:8791", logs: "log" }) },
+    wait: { docker: 1000, service: 1000, login: 10_000, poll: 100 },
+  };
+  return { home, configFile, deps, f, dock, out, opened, dir: hostDir(deps.env, deps.home), set: (s: "online" | "login") => (tsState = s) };
+}
+
+test("host up makes the config, builds, runs, signs in through the link, and is idempotent", async () => {
+  const t = setup({ tailscale: "login" });
+  const keyFile = path.join(t.home, "key");
+  fs.writeFileSync(keyFile, SECRET, { mode: 0o600 });
+  assert.equal(await hostCommand(["up"], { config: t.configFile, authKeyFile: keyFile, tags: "tag:glassgames", people: "friend@github=dev" }, t.deps), 0, t.out.join("\n"));
+
+  const dir = t.dir;
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  for (const f of ["state.json", "hub.json", "ts-authkey"]) assert.equal(fs.statSync(path.join(dir, f)).mode & 0o777, 0o600, f);
+  assert.equal(fs.readFileSync(path.join(dir, "ts-authkey"), "utf8"), SECRET);
+  const cfg = JSON.parse(fs.readFileSync(path.join(dir, "hub.json"), "utf8"));
+  assert.deepEqual(cfg.people, { "friend@github": "dev" }, "what is passed wins over seeding from the owner's hub.json");
+  assert.equal(cfg.sources[0].command[0], "dotnet");
+  assert.equal(cfg.sources[0].repo, "/var/lib/hub/src/example-game");
+
+  const state = readState(dir);
+  assert.equal(state.enabled, true);
+  assert.equal(state.run!.image, "glassgames:0.1.0");
+  assert.deepEqual(state.run!.tags, ["tag:glassgames"]);
+  assert.equal(state.run!.authKeyFile, path.join(dir, "ts-authkey"));
+
+  const calls = t.f.calls.map((c) => c.join(" "));
+  const build = t.f.calls.find((c) => c[1] === "build")!;
+  assert.deepEqual(build.slice(1), ["build", "-t", "glassgames:0.1.0", "--label", "dev.glassgames.context=h-current", "--build-arg", "DOTNET=1", "/src"]);
+  assert.equal(t.f.calls.filter((c) => c[1] === "run").length, 1);
+  // The auth key is never an argument, and never in what was said.
+  assert.ok(!calls.join("\n").includes(SECRET));
+  assert.ok(!t.out.join("\n").includes(SECRET));
+  assert.ok(!fs.readFileSync(path.join(dir, "state.json"), "utf8").includes(SECRET));
+  // The link was shown and opened; the policy lines came last.
+  assert.ok(t.out.some((l) => l.includes("https://login.tailscale.com/a/zzz999")));
+  assert.deepEqual(t.opened, ["https://login.tailscale.com/a/zzz999"]);
+  assert.match(t.out.join("\n"), /Tailscale policy/);
+
+  // Again: nothing is built into a new container, and nothing is recreated or restarted.
+  const first = t.f.calls.length;
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0);
+  const second = t.f.calls.slice(first).map((c) => c[1]);
+  assert.ok(!second.some((c) => ["run", "stop", "rm", "restart", "start"].includes(c)), second.join(","));
+  assert.equal(readState(dir).enabled, true);
+});
+
+test("policyDone quiets host up's policy lines; people add (a new person may need them) still prints them", async () => {
+  const t = setup();
+  assert.equal(await hostCommand(["up"], { config: t.configFile, policyDone: true }, t.deps), 0, t.out.join("\n"));
+  assert.ok(!/Tailscale policy|Add these yourself/.test(t.out.join("\n")), "setup already recorded the policy as done");
+  assert.match(t.out.join("\n"), /ok:/, "the status still prints");
+  t.out.length = 0;
+  await hostCommand(["people", "add", "new@github", "dev"], { config: t.configFile, policyDone: true }, t.deps);
+  assert.match(t.out.join("\n"), /Add these yourself/);
+  // Without it, up prints them as before.
+  const u = setup();
+  await hostCommand(["up"], { config: u.configFile }, u.deps);
+  assert.match(u.out.join("\n"), /Add these yourself/);
+});
+
+test("host up keeps someone the service let in while it built (found by the independent read: up wrote the people it read minutes before)", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  const dir = t.dir;
+  writeState(dir, { ...readState(dir), apiKeyFile: "/k/ts.key", invites: [{ id: "inv1", role: "dev", created: "" }, { id: "inv2", role: "viewer", created: "" }] });
+  const inner = t.deps.run;
+  const during: Run = async (cmd, args, o) => {
+    if (cmd === "docker" && args[0] === "build") {
+      // The service accepts invite inv1 while the image builds: adds the person, drops the entry, flags the policy.
+      const s = readState(dir);
+      writeState(dir, { ...s, people: { ...s.people, "late@example.com": "dev" }, invites: s.invites!.filter((i) => i.id !== "inv1"), policyDue: true });
+    }
+    return inner(cmd, args, o);
+  };
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, { ...t.deps, run: during }), 0, t.out.join("\n"));
+  const s = readState(dir);
+  assert.equal(s.people["late@example.com"], "dev", "not lost");
+  assert.deepEqual(s.invites?.map((i) => i.id), ["inv2"], "the dropped entry stays dropped");
+  assert.equal(s.apiKeyFile, "/k/ts.key");
+  assert.equal(s.policyDue, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "hub.json"), "utf8")).people["late@example.com"], "dev", "the container's config has them too");
+});
+
+test("host up recreates the container when the image changed, and starts a stopped one", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  t.dock.imageId = "sha256:newer";
+  const n = t.f.calls.length;
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  const verbs = t.f.calls.slice(n).map((c) => c[1]);
+  assert.ok(["stop", "rm", "run"].every((v) => verbs.includes(v)), verbs.join(","));
+  t.dock.container!.status = "exited";
+  const m = t.f.calls.length;
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  assert.ok(t.f.calls.slice(m).some((c) => c[1] === "start"));
+  assert.ok(!t.f.calls.slice(m).some((c) => c[1] === "run"));
+});
+
+test("host up starts Docker Desktop on a Mac and says so; on Linux it says how; packaged, it stops plainly", async () => {
+  const t = setup();
+  let up = false;
+  const inner = t.deps.run;
+  t.deps.run = async (cmd, args, o) => {
+    if (cmd === "open" && args[0] === "-a") return (up = true), { ok: true, out: "", err: "" };
+    if (cmd === "docker" && args[0] === "info" && !up) return { ok: false, out: "", err: "Cannot connect to the Docker daemon" };
+    return inner(cmd, args, o);
+  };
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.match(t.out.join("\n"), /Start Docker Desktop when you sign in/);
+
+  const l = setup();
+  l.dock.docker = false;
+  await assert.rejects(hostCommand(["up"], { config: l.configFile }, { ...l.deps, platform: "linux" }), /systemctl/);
+  assert.ok(!l.f.calls.some((c) => c[0] === "open"));
+
+});
+
+test("a packaged host up builds from the extracted context, labelled with its hash, and pulls nothing", async () => {
+  const p = setup();
+  let extracted = 0;
+  const deps: HostDeps = { ...p.deps, packaged: true, context: { dir: () => (extracted++, "/cache/context/h-packed"), hash: () => "h-packed" } };
+  assert.equal(await hostCommand(["up"], { config: p.configFile }, deps), 0, p.out.join("\n"));
+  const build = p.f.calls.find((c) => c[1] === "build")!;
+  assert.equal(build.at(-1), "/cache/context/h-packed");
+  assert.ok(build.join(" ").includes("--label dev.glassgames.context=h-packed"));
+  assert.ok(!p.f.calls.some((c) => c[1] === "pull"));
+  assert.equal(extracted, 1);
+});
+
+test("status says plainly when this ggd has no build context, instead of crashing", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  const broken: HostDeps = { ...t.deps, context: { dir: () => "/src", hash: () => { throw new Error("no asset"); } } };
+  t.out.length = 0;
+  assert.equal(await hostCommand(["status"], { config: t.configFile }, broken), 1);
+  assert.match(t.out.join("\n"), /the build context is missing from this ggd/);
+  t.out.length = 0;
+  await hostCommand(["status"], { config: t.configFile, json: true }, broken);
+  assert.match(JSON.parse(t.out.join("\n")).container.note, /missing from this ggd/);
+});
+
+test("host context prints the build context's folder and touches no Docker", async () => {
+  const t = setup();
+  assert.equal(await hostCommand(["context"], { config: t.configFile }, t.deps), 0);
+  assert.deepEqual(t.out, ["/src"]);
+  assert.equal(t.f.calls.length, 0);
+});
+
+test("status says when the studio runs older code, in the text and in --json; up updates it", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  t.out.length = 0;
+  assert.equal(await hostCommand(["status"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.ok(!t.out.join("\n").includes("older GlassGames code"));
+  // The code moves on: the running container's label no longer matches.
+  const newer: HostDeps = { ...t.deps, context: { dir: () => "/src", hash: () => "h-newer" } };
+  t.out.length = 0;
+  assert.equal(await hostCommand(["status"], { config: t.configFile }, newer), 1);
+  assert.match(t.out.join("\n"), /the studio runs older GlassGames code: ggd host up updates it/);
+  t.out.length = 0;
+  await hostCommand(["status"], { config: t.configFile, json: true }, newer);
+  const j = JSON.parse(t.out.join("\n"));
+  assert.equal(j.container.stale, true);
+  assert.match(j.todo, /ggd host up/);
+  // An image from before the label is older too.
+  t.dock.container!.context = undefined;
+  t.out.length = 0;
+  assert.equal(await hostCommand(["status"], { config: t.configFile }, t.deps), 1);
+  // Up with the newer code builds and recreates the container; then it is current.
+  const rm = t.f.calls.length;
+  t.dock.imageId = "sha256:img2";
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, newer), 0, t.out.join("\n"));
+  assert.ok(t.f.calls.slice(rm).some((c) => c[1] === "run"));
+  t.out.length = 0;
+  assert.equal(await hostCommand(["status"], { config: t.configFile }, newer), 0, t.out.join("\n"));
+});
+
+test("host people keep the list in the host state and restart a running container to apply it", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  const n = t.f.calls.length;
+  await hostCommand(["people", "add", "New@GitHub", "dev"], { config: t.configFile }, t.deps);
+  assert.deepEqual(readState(t.dir).people, { "owner@github": "owner", "new@github": "dev" });
+  assert.ok(t.f.calls.slice(n).some((c) => c[1] === "restart"));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).people["new@github"] === "dev");
+  await hostCommand(["people", "remove", "new@github"], { config: t.configFile }, t.deps);
+  assert.deepEqual(Object.keys(readState(t.dir).people), ["owner@github"]);
+  await assert.rejects(hostCommand(["people", "remove", "nobody@github"], { config: t.configFile }, t.deps), /isn't in the list/);
+  await assert.rejects(hostCommand(["people", "add", "x@github", "boss"], { config: t.configFile }, t.deps), /role/);
+});
+
+test("host down clears enabled before it stops; remove keeps the service and the volumes unless purged", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  const order: string[] = [];
+  const inner = t.deps.run;
+  t.deps.run = async (cmd, args, o) => {
+    if (cmd === "docker" && args[0] === "stop") order.push(`stop (enabled=${readState(t.dir).enabled})`);
+    return inner(cmd, args, o);
+  };
+  await hostCommand(["down"], { config: t.configFile }, t.deps);
+  assert.deepEqual(order, ["stop (enabled=false)"]);
+  assert.equal(readState(t.dir).enabled, false);
+
+  const calls0 = t.f.calls.length;
+  await hostCommand(["remove"], { config: t.configFile }, t.deps);
+  const verbs = t.f.calls.slice(calls0).map((c) => c.slice(1, 3).join(" "));
+  assert.ok(verbs.includes("rm glassgames-host"));
+  assert.ok(!verbs.some((v) => v.startsWith("volume")), "volumes stay without --purge");
+  assert.ok(!fs.existsSync(t.dir), "the host state is gone");
+  assert.ok(!t.f.calls.some((c) => c[0] === "launchctl" || c[0] === "systemctl"), "the service is never touched");
+
+  const p = setup();
+  await hostCommand(["up"], { config: p.configFile }, p.deps);
+  await hostCommand(["remove"], { config: p.configFile, purge: true }, p.deps);
+  assert.deepEqual(p.f.calls.filter((c) => c[1] === "volume").map((c) => c[3]), ["glassgames-data", "glassgames-tailscale"]);
+});
+
+test("host status --json gives the same data, and says what to do when the container is missing", async () => {
+  const t = setup();
+  writeState(t.dir, { enabled: true, people: { "a@github": "dev" } });
+  t.deps.service.probe = async () => ({ loaded: "running", running: true, answers: true, where: "127.0.0.1:8791", logs: "" });
+  const lines = t.out;
+  assert.equal(await hostCommand(["status"], { config: t.configFile }, t.deps), 1);
+  assert.match(lines.join("\n"), /not ok: ggd host up/);
+  lines.length = 0;
+  await hostCommand(["status"], { config: t.configFile, json: true }, t.deps);
+  const j = JSON.parse(lines.join("\n"));
+  assert.equal(j.ok, false);
+  assert.equal(j.container.state, "missing");
+  assert.equal(j.people, 1);
+});
+
+test("the config the container gets from a real hub.json file loads", () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ggd-cfg-")), "hub.json");
+  fs.writeFileSync(f, JSON.stringify({ sources: [], github: "o/r", project: { refs: ["repo:r"], phases: [] } }));
+  assert.equal(loadConfig(f).github, "o/r");
+});
+
+test("the service finds docker on a Mac, and an unchanged service isn't restarted by host up", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  assert.match(svc.plist({ node: "/n", config: "/c", port: 8791, home: "/h" }), /<key>PATH<\/key><string>[^<]*:\/Applications\/Docker\.app\/Contents\/Resources\/bin:/);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-ensure-"));
+  const calls: string[][] = [];
+  const exec = (c: string, a: string[]) => (calls.push([c, ...a]), c === "launchctl" && a[0] === "print" ? "state = running" : "");
+  const o = { config: "/x/hub.json", game: "r", port: 1, home, exec, platform: "darwin" as const };
+  assert.equal(await svc.ensure(o), "installed");
+  assert.ok(calls.some((c) => c[1] === "bootstrap"));
+  calls.length = 0;
+  assert.equal(await svc.ensure(o), "unchanged");
+  assert.ok(!calls.some((c) => c[1] === "bootout" || c[1] === "bootstrap"));
+  assert.equal(await svc.ensure({ ...o, config: "/y/hub.json" }), "installed", "a different definition is installed");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("the entrypoint signs in without a key (the link is in the log) and takes TS_TAGS; the key stays a file", () => {
+  const sh = fs.readFileSync(path.join(import.meta.dirname, "../docker/entrypoint.sh"), "utf8");
+  assert.match(sh, /--advertise-tags=\$\{TS_TAGS\}/);
+  assert.match(sh, /--auth-key="file:\/root\/secrets\/ts-authkey"/);
+  assert.ok(!/auth-key=\$|TS_AUTHKEY/.test(sh), "no key in an argument or environment variable");
+  assert.match(sh, /tailscale up \$TS_UP 2>&1/);
+});
+
+test("the service reads the host state where ggd host up wrote it: the installing shell's XDG_CONFIG_HOME goes into its definition", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const o = { node: "/n", config: "/c/hub.json", port: 8791, home: "/home/me" };
+  assert.match(svc.unit({ ...o, configHome: "/home/me/cfg" }), /^Environment="XDG_CONFIG_HOME=\/home\/me\/cfg"$/m);
+  assert.match(svc.plist({ ...o, configHome: "/Users/me/cfg" }), /<key>XDG_CONFIG_HOME<\/key><string>\/Users\/me\/cfg<\/string>/);
+  assert.doesNotMatch(svc.unit(o), /XDG_CONFIG_HOME/);
+  // Docker Desktop's own folder comes before Homebrew's, which other admin accounts can write to.
+  const p = svc.plist(o).match(/<key>PATH<\/key><string>([^<]+)/)![1].split(":");
+  assert.ok(p.indexOf("/Applications/Docker.app/Contents/Resources/bin") < p.indexOf("/opt/homebrew/bin"));
+});
+
+// ---------- tagged devices (found live: a tailnet that tags its owner's Mac saw no person behind it) ----------
+
+test("claimed devices reach the container's config for people in it, and the policy names their tags", () => {
+  const cfg = ownerConfig();
+  const o = { hostname: "glassgames", platform: "darwin" as const, port: 8791 };
+  const c = containerConfig(cfg, { ...o, people: { "owner@github": "owner", "a@github": "dev" }, devices: { "tag:owner-mac": "owner@github", "tag:gone": "gone@github" } });
+  assert.deepEqual(c.devices, { "tag:owner-mac": "owner@github" }, "a claim for someone not in people is left out");
+  assert.deepEqual({ ...parseConfig(c, "/").devices }, { "tag:owner-mac": "owner@github" }, "the container's own loader takes it");
+  assert.equal(containerConfig(cfg, { ...o, people: { "a@github": "dev" } }).devices, undefined);
+  assert.deepEqual(policySources({ "owner@github": "owner", "a@github": "dev" }, { "tag:owner-mac": "owner@github", "tag:owner-device": "owner@github" }), ["tag:owner-device", "tag:owner-mac", "a@github"]);
+  assert.deepEqual(policySources({ "a@github": "dev" }, undefined), ["a@github"]);
+  const lines = policyLines({ hostname: "glassgames", tags: ["tag:glassgames"], sources: ["tag:owner-mac"] }).join("\n");
+  assert.match(lines, /"ssh": \[\{ "action": "accept", "src": \["tag:owner-mac"\]/);
+  assert.deepEqual(parseDevices("tag:Owner-Mac=Owner@GitHub, tag:b=b@github"), { "tag:owner-mac": "owner@github", "tag:b": "b@github" });
+  assert.throws(() => parseDevices("owner-mac=owner@github"), /tag:owner-mac/);
+  assert.throws(() => parseDevices("tag:owner-mac"), /login/);
+});
+
+test("host devices: kept in the host state, applied to a running container, gone with their person; never the studio's own tag", async () => {
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile, tags: "tag:glassgames" }, t.deps);
+  const n = t.f.calls.length;
+  await assert.rejects(hostCommand(["devices", "add", "tag:x", "nobody@github"], { config: t.configFile }, t.deps), /isn't among the people/);
+  await assert.rejects(hostCommand(["devices", "add", "tag:GlassGames", "owner@github"], { config: t.configFile }, t.deps), /studio's own tag/);
+  await assert.rejects(hostCommand(["devices", "add", "owner-mac", "owner@github"], { config: t.configFile }, t.deps), /tag:owner-mac/);
+  t.out.length = 0;
+  await hostCommand(["devices", "add", "tag:Owner-Mac", "Owner@GitHub"], { config: t.configFile }, t.deps);
+  assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" });
+  assert.ok(t.f.calls.slice(n).some((c) => c[1] === "restart"), "a running container is restarted to apply it");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).devices, { "tag:owner-mac": "owner@github" });
+  assert.match(t.out.join("\n"), /"src": \["tag:owner-mac"\]/, "the policy lines name the tag, not the login");
+  t.out.length = 0;
+  await hostCommand(["people", "list"], { config: t.configFile }, t.deps);
+  assert.match(t.out.join("\n"), /owner@github\towner\ton devices tag:owner-mac/);
+  await hostCommand(["people", "add", "a@github", "dev"], { config: t.configFile }, t.deps);
+  await hostCommand(["devices", "add", "tag:a-laptop", "a@github"], { config: t.configFile }, t.deps);
+  await hostCommand(["people", "remove", "a@github"], { config: t.configFile }, t.deps);
+  assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" }, "their devices went with them");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).devices, { "tag:owner-mac": "owner@github" });
+  await hostCommand(["devices", "remove", "tag:owner-mac"], { config: t.configFile }, t.deps);
+  assert.equal(readState(t.dir).devices, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).devices, undefined);
+  await assert.rejects(hostCommand(["devices", "remove", "tag:owner-mac"], { config: t.configFile }, t.deps), /isn't claimed/);
+  await hostCommand(["up"], { config: t.configFile, devices: "tag:owner-mac=owner@github" }, t.deps);
+  assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" }, "host up takes --devices");
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" }, "and keeps them");
+});
+
+test("host up takes the claims in the owner's hub.json when it has none of its own, and refuses the studio's own tag", async () => {
+  const t = setup();
+  const j = JSON.parse(fs.readFileSync(t.configFile, "utf8"));
+  fs.writeFileSync(t.configFile, JSON.stringify({ ...j, devices: { "tag:owner-mac": "owner@github" } }));
+  await hostCommand(["up"], { config: t.configFile }, t.deps);
+  assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).devices, { "tag:owner-mac": "owner@github" });
+  const u = setup();
+  await assert.rejects(hostCommand(["up"], { config: u.configFile, tags: "tag:glassgames", devices: "tag:glassgames=owner@github" }, u.deps), /studio's own tag/);
+});
+
+test("claims kept in the host state are lowercased, and what is malformed is dropped (fewer get in, never more)", () => {
+  assert.deepEqual(cleanDevices({ "tag:Owner-Mac": "Owner@GitHub", "tag:n": 7, "tag:x": "a@github", "TAG:X": "b@github" }), { "tag:owner-mac": "owner@github" });
+  assert.equal(cleanDevices(["tag:x"]), undefined);
+  assert.equal(cleanDevices("tag:x"), undefined);
+  assert.equal(cleanDevices({}), undefined);
+});
+
+test("the studio's own tag is never claimed: not in any case from the state, not in the container's config, not past hub.json's hosting.tags", async () => {
+  const cfg = ownerConfig();
+  const c = containerConfig(cfg, { hostname: "glassgames", platform: "darwin", port: 8791, tags: ["tag:GlassGames"], people: { "owner@github": "owner" }, devices: { "tag:glassgames": "owner@github", "tag:owner-mac": "owner@github" } });
+  assert.deepEqual(c.devices, { "tag:owner-mac": "owner@github" });
+  const t = setup();
+  await hostCommand(["up"], { config: t.configFile, tags: "tag:glassgames" }, t.deps);
+  const raw = JSON.parse(fs.readFileSync(path.join(t.dir, "state.json"), "utf8"));
+  fs.writeFileSync(path.join(t.dir, "state.json"), JSON.stringify({ ...raw, devices: { "tag:GlassGames": "owner@github" } }));
+  await assert.rejects(hostCommand(["up"], { config: t.configFile }, t.deps), /studio's own tag/);
+  const u = setup();
+  const j = JSON.parse(fs.readFileSync(u.configFile, "utf8"));
+  fs.writeFileSync(u.configFile, JSON.stringify({ ...j, hosting: { ...j.hosting, tags: ["tag:glassgames"] } }));
+  await hostCommand(["people", "add", "owner@github", "owner"], { config: u.configFile }, u.deps);
+  await assert.rejects(hostCommand(["devices", "add", "tag:glassgames", "owner@github"], { config: u.configFile }, u.deps), /studio's own tag/, "before host up has run");
+});
+
+test("a game without GitHub: the studio mirrors the host's own checkout, and co-devs are sent to a local workspace", () => {
+  const cfg = parseConfig({ sources: [{ id: "w", repo: "/home/a/GlassGames/workspace-1a2b3c4d", command: ["true"] }], project: { name: "workspace-1a2b3c4d", refs: ["repo:w"], phases: [], repo: "/home/a/GlassGames/workspace-1a2b3c4d" } }, "/");
+  assert.deepEqual(gameOf(cfg), { name: "workspace-1a2b3c4d", local: "/home/a/GlassGames/workspace-1a2b3c4d" });
+  const out = containerConfig(cfg, { people: {}, hostname: "glassgames", platform: "darwin", port: 8791 });
+  assert.equal(out.github, undefined);
+  assert.deepEqual((out.sources as { repo: string }[]).map((s) => s.repo), ["/var/lib/hub/src/workspace-1a2b3c4d"]);
+  assert.deepEqual(gameOf(parseConfig({ sources: [], github: "o/r" }, "/")), { name: "r", github: "o/r" });
+  assert.throws(() => gameOf(parseConfig({ sources: [] }, "/")), /names no game/);
+  assert.throws(() => gameOf(parseConfig({ sources: [], project: { refs: ["repo:w"], phases: [], repo: "/home/a/.hidden-game" } }, "/")), /names no game/, "a leading dot is refused here, not at container start");
+  assert.match(joinLines({ hostname: "glassgames" }).unix, /--join glassgames --new-workspace$/);
+  assert.match(joinLines({ hostname: "glassgames" }).windows, /--join glassgames --new-workspace$/);
+  assert.doesNotMatch(joinLines({ hostname: "glassgames", repo: "o/r" }).unix, /new-workspace/);
+  // With a shared repo the co-devs clone it through the studio, on any computer.
+  assert.match(joinLines({ hostname: "glassgames", shared: "workspace-1a2b3c4d" }).unix, /--join glassgames --repo studio:workspace-1a2b3c4d$/);
+  assert.match(joinLines({ hostname: "glassgames", shared: "workspace-1a2b3c4d" }).windows, /--repo studio:workspace-1a2b3c4d$/);
+  const sharedCfg = parseConfig({ sources: [], project: { refs: ["repo:w"], phases: [], repo: "/home/a/GlassGames/workspace-1a2b3c4d", shared: "/home/a/GlassGames/workspace-1a2b3c4d.git" } }, "/");
+  assert.deepEqual(gameOf(sharedCfg), { name: "workspace-1a2b3c4d", local: "/home/a/GlassGames/workspace-1a2b3c4d.git", shared: true });
+  assert.equal((containerConfig(sharedCfg, { people: {}, hostname: "glassgames", platform: "darwin", port: 8791 }).shared as { repo?: string }).repo, "workspace-1a2b3c4d");
+  assert.equal((containerConfig(cfg, { people: {}, hostname: "glassgames", platform: "darwin", port: 8791 }).shared as { repo?: string }).repo, undefined, "no shared repo: the door serves none");
+});
+
+test("the service's mirror folder: a GitHub host's definition is as before, and a name that could leave the mirror folder is refused", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const home = "/home/a";
+  const text = svc.definition({ config: "/x/hub.json", game: "example-game", home, platform: "linux" }).text;
+  assert.match(text, /hub-mirror\/example-game/);
+  for (const bad of [".", "..", ".hidden", "a/b", "x y"]) assert.throws(() => svc.definition({ config: "/x/hub.json", game: bad, home, platform: "linux" }), /folder name for the mirror/, bad);
+  assert.doesNotMatch(svc.definition({ config: "/x/hub.json", home, platform: "linux" }).text, /--mirror/, "no game: no mirror");
+});

@@ -1,0 +1,375 @@
+import AppKit
+import Foundation
+
+// What the app does on the computer. Setup itself is `ggd setup`, the same engine the install script ends in and the
+// agent command drives (src/setup.ts): this app is its third front door. It runs it with --yes --json, so the engine
+// asks nothing, and every step that reaches outside this Mac runs only when a key here gives it its own flag.
+
+/// `ggd setup --json`'s result (src/setup.ts, report()).
+struct SetupReport: Decodable, Equatable {
+    struct Step: Decodable, Equatable, Identifiable {
+        let id: String
+        let title: String
+        let status: String
+        let detail: String
+        let command: String?
+        let outward: Bool
+    }
+
+    let mode: String?
+    let complete: Bool
+    let steps: [Step]
+    let urls: [String]
+    let next: String?
+}
+
+enum Env {
+    static let process = ProcessInfo.processInfo.environment
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+
+    /// The login shell's PATH: an app opened from the Finder gets only /usr/bin:/bin:/usr/sbin:/sbin, and setup runs
+    /// git, gh, tailscale, docker and claude from wherever the person installed them.
+    static let loginPath: String = {
+        let shell = process["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: shell)
+        p.arguments = ["-l", "-c", "printf %s \"$PATH\""]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        var found = ""
+        if (try? p.run()) != nil {
+            let deadline = Date().addingTimeInterval(4)
+            while p.isRunning && Date() < deadline { usleep(20_000) }
+            if p.isRunning { p.terminate() } else { found = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "" }
+        }
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin", "\(home.path)/.local/bin", "/Applications/Docker.app/Contents/Resources/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        var dirs: [String] = []
+        for d in found.split(separator: ":").map(String.init) + extra where !d.isEmpty && !dirs.contains(d) { dirs.append(d) }
+        return dirs.joined(separator: ":")
+    }()
+
+    static var pathDirs: [String] { loginPath.split(separator: ":").map(String.init) }
+
+    /// The environment every program here runs with: the person's own, with the login PATH and ggd's folder on it.
+    static func forChild() -> [String: String] {
+        var e = process
+        e["PATH"] = ([Installer.binDir.path] + pathDirs.filter { $0 != Installer.binDir.path }).joined(separator: ":")
+        e["NO_COLOR"] = "1"
+        return e
+    }
+
+    /// The program on the login PATH, else in one of `also` (a folder, or the program's own path, such as the
+    /// Tailscale app's).
+    static func which(_ name: String, also: [String] = []) -> String? {
+        let fm = FileManager.default
+        for d in pathDirs where fm.isExecutableFile(atPath: "\(d)/\(name)") { return "\(d)/\(name)" }
+        for a in also {
+            var dir: ObjCBool = false
+            if fm.fileExists(atPath: a, isDirectory: &dir), !dir.boolValue, fm.isExecutableFile(atPath: a) { return a }
+            if fm.isExecutableFile(atPath: "\(a)/\(name)") { return "\(a)/\(name)" }
+        }
+        return nil
+    }
+}
+
+struct RunResult {
+    let code: Int32
+    let out: String
+    let err: String
+}
+
+enum Runner {
+    /// Runs a program to its end, handing each line it prints on stderr to `line` (on the main actor) as it comes.
+    static func run(_ exe: String, _ args: [String], cwd: URL? = nil, line: (@MainActor (String) -> Void)? = nil) async -> RunResult {
+        await withCheckedContinuation { (k: CheckedContinuation<RunResult, Never>) in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = args
+            p.environment = Env.forChild()
+            p.currentDirectoryURL = cwd ?? Env.home
+            p.standardInput = FileHandle.nullDevice
+            let out = Pipe(), err = Pipe()
+            p.standardOutput = out
+            p.standardError = err
+            let group = DispatchGroup()
+            var outData = Data(), errData = Data()
+            let lock = NSLock()
+
+            group.enter()
+            DispatchQueue.global().async {
+                let d = out.fileHandleForReading.readDataToEndOfFile()
+                lock.lock(); outData = d; lock.unlock()
+                group.leave()
+            }
+            group.enter()
+            DispatchQueue.global().async {
+                var pending = Data()
+                let h = err.fileHandleForReading
+                while true {
+                    let chunk = h.availableData
+                    if chunk.isEmpty { break }
+                    lock.lock(); errData.append(chunk); lock.unlock()
+                    pending.append(chunk)
+                    while let nl = pending.firstIndex(of: 0x0a) {
+                        let text = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
+                        pending.removeSubrange(pending.startIndex...nl)
+                        if let line { Task { @MainActor in line(text) } }
+                    }
+                }
+                if !pending.isEmpty, let line {
+                    let text = String(decoding: pending, as: UTF8.self)
+                    Task { @MainActor in line(text) }
+                }
+                group.leave()
+            }
+            do {
+                try p.run()
+            } catch {
+                try? out.fileHandleForWriting.close()
+                try? err.fileHandleForWriting.close()
+                k.resume(returning: RunResult(code: 127, out: "", err: error.localizedDescription))
+                return
+            }
+            DispatchQueue.global().async {
+                p.waitUntilExit()
+                group.wait()
+                lock.lock(); let o = outData, e = errData; lock.unlock()
+                k.resume(returning: RunResult(code: p.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self)))
+            }
+        }
+    }
+}
+
+enum EngineError: LocalizedError {
+    case failed(String)
+    var errorDescription: String? { if case .failed(let s) = self { return s }; return nil }
+}
+
+enum Engine {
+    static var ggd: String { Installer.installed.path }
+
+    static func version() async -> String? {
+        guard FileManager.default.isExecutableFile(atPath: ggd) else { return nil }
+        return named(await Runner.run(ggd, ["--version"]))
+    }
+
+    /// `ggd --version` prints the number alone: shown as "ggd 0.1.0".
+    static func named(_ r: RunResult) -> String? {
+        let v = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard r.code == 0, !v.isEmpty else { return nil }
+        return v.hasPrefix("ggd") ? v : "ggd \(v)"
+    }
+
+    /// `ggd setup status --json` for these answers (status never saves them, and runs nothing).
+    static func status(_ answers: [String]) async throws -> SetupReport {
+        try decode(await Runner.run(ggd, ["setup", "status", "--json"] + answers))
+    }
+
+    /// `ggd setup --yes --json` with these answers and flags: it runs every step that is needed and that it may, and
+    /// says the rest.
+    static func run(_ args: [String], line: @escaping @MainActor (String) -> Void) async throws -> SetupReport {
+        try decode(await Runner.run(ggd, ["setup", "--yes", "--json"] + args, line: line))
+    }
+
+    private static func decode(_ r: RunResult) throws -> SetupReport {
+        // The report is the JSON on stdout; a failure before it says why on stderr.
+        if let start = r.out.firstIndex(of: "{"), let rep = try? JSONDecoder().decode(SetupReport.self, from: Data(r.out[start...].utf8)) { return rep }
+        let why = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? "ggd setup ended with code \(r.code)"
+        throw EngineError.failed(why.replacingOccurrences(of: "error: ", with: ""))
+    }
+}
+
+/// Puts ggd where the install script does (~/.local/bin, packaging/install.sh), never with sudo.
+enum Installer {
+    static var prefix: URL { Env.process["GG_PREFIX"].map { URL(fileURLWithPath: $0) } ?? Env.home.appendingPathComponent(".local") }
+    static var binDir: URL { prefix.appendingPathComponent("bin") }
+    static var installed: URL { binDir.appendingPathComponent("ggd") }
+
+    /// The ggd this app carries (Contents/Helpers/ggd, signed on its own); GG_GGD names another for a test.
+    static var bundled: URL? {
+        if let p = Env.process["GG_GGD"] { return URL(fileURLWithPath: p) }
+        let u = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ggd")
+        return FileManager.default.isExecutableFile(atPath: u.path) ? u : nil
+    }
+
+    static func bundledVersion() async -> String? {
+        guard let b = bundled else { return nil }
+        return Engine.named(await Runner.run(b.path, ["--version"]))
+    }
+
+    /// Copies ggd in beside the old one and swaps it in, so a running ggd is never half-written.
+    static func install() throws {
+        guard let src = bundled else { throw EngineError.failed("This copy of GlassGames carries no ggd to install.") }
+        let fm = FileManager.default
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let tmp = binDir.appendingPathComponent(".ggd.installing")
+        try? fm.removeItem(at: tmp)
+        try fm.copyItem(at: src, to: tmp)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp.path)
+        _ = try fm.replaceItemAt(installed, withItemAt: tmp)
+    }
+
+    /// Where ggd's place links to, when it is a link (a developer's checkout, say): installing replaces the link.
+    static var linkTarget: String? { try? FileManager.default.destinationOfSymbolicLink(atPath: installed.path) }
+
+    static var onPath: Bool { Env.pathDirs.contains(binDir.path) }
+
+    /// The file a new terminal reads its PATH from: ~/.zprofile for zsh (the Mac's own), ~/.bash_profile for bash.
+    static var profile: URL {
+        if let p = Env.process["GG_PROFILE"] { return URL(fileURLWithPath: p) }
+        let shell = (Env.process["SHELL"] ?? "/bin/zsh") as NSString
+        return Env.home.appendingPathComponent(shell.lastPathComponent == "bash" ? ".bash_profile" : ".zprofile")
+    }
+
+    static var profileLine: String {
+        let dir = binDir.path.hasPrefix(Env.home.path) ? "$HOME" + binDir.path.dropFirst(Env.home.path.count) : binDir.path
+        return "export PATH=\"\(dir):$PATH\""
+    }
+
+    /// Adds ggd's folder to the PATH in the profile, once.
+    static func addToPath() throws {
+        let f = profile
+        let old = (try? String(contentsOf: f, encoding: .utf8)) ?? ""
+        if old.contains(profileLine) { return }
+        let text = old + (old.isEmpty || old.hasSuffix("\n") ? "" : "\n") + "\n# Added by GlassGames: ggd is in this folder.\n\(profileLine)\n"
+        try text.write(to: f, atomically: true, encoding: .utf8)
+    }
+}
+
+/// The programs GlassGames works with, found the way a terminal would find them.
+struct Tool: Identifiable, Equatable {
+    enum Need: String { case required = "Needed", host = "To host", optional = "Optional" }
+    let id: String
+    let name: String
+    let need: Need
+    let does: String
+    let found: Bool
+    let get: URL?
+
+    static func look(side: Side?) -> [Tool] {
+        let home = Env.home.path
+        // Git without asking: /usr/bin/git is a stub that offers to install the developer tools when they aren't there.
+        let clt = Runner.sync("/usr/bin/xcode-select", ["-p"]) == 0
+        let git = clt || Env.which("git", also: []).map { $0 != "/usr/bin/git" } == true
+        let tools: [Tool] = [
+            Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: git, get: nil),
+            Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: Env.which("tailscale", also: ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) != nil, get: URL(string: "https://tailscale.com/download/mac")),
+            Tool(id: "docker", name: "Docker", need: .host, does: "runs the shared studio", found: Env.which("docker", also: ["\(home)/.orbstack/bin"]) != nil, get: URL(string: "https://www.docker.com/products/docker-desktop/")),
+            Tool(id: "gh", name: "GitHub CLI", need: .host, does: "invites your team to the repo", found: Env.which("gh") != nil, get: URL(string: "https://cli.github.com/")),
+            Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: Env.which("claude", also: ["\(home)/.claude/local"]) != nil, get: URL(string: "https://claude.com/product/claude-code")),
+        ]
+        return side == .join ? tools.filter { $0.need != .host } : tools
+    }
+}
+
+extension Runner {
+    /// A quick check that must not hang the window: the exit code, or -1 after two seconds.
+    static func sync(_ exe: String, _ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return -1 }
+        let deadline = Date().addingTimeInterval(2)
+        while p.isRunning && Date() < deadline { usleep(10_000) }
+        if p.isRunning { p.terminate(); return -1 }
+        return p.terminationStatus
+    }
+}
+
+enum Side: String, Codable { case host, join }
+
+/// The line a host sends (src/host_core.ts, joinLines): `curl … | sh -s -- --join HOST [--repo O/N] [--invite URL]`,
+/// or the PowerShell one with the same flags. Read for its flags; nothing in it is run.
+struct JoinLine: Equatable {
+    var host = ""
+    var repo = ""
+    var invite = ""
+    /// The host has no GitHub repo (its line says --new-workspace, or names no repo): the joiner starts a local workspace.
+    var newWorkspace = false
+
+    static let invitePrefix = "https://login.tailscale.com/admin/invite/"
+
+    static func parse(_ text: String) -> JoinLine? {
+        let words = text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
+        var j = JoinLine()
+        var i = 0
+        while i < words.count {
+            let w = words[i], v = i + 1 < words.count ? words[i + 1] : ""
+            switch w {
+            case "--join": j.host = v.lowercased(); i += 1
+            case "--repo": j.repo = v; i += 1
+            case "--invite": j.invite = v; i += 1
+            case "--new-workspace": j.newWorkspace = true
+            default: break
+            }
+            i += 1
+        }
+        if j.host.isEmpty, words.count == 1, words[0].range(of: "^[a-z0-9][a-z0-9-]{0,62}$", options: .regularExpression) != nil { j.host = words[0] }
+        if j.repo.isEmpty { j.newWorkspace = true }
+        return j.host.isEmpty ? nil : j
+    }
+
+    /// The game is shared through the studio (a host without GitHub): `--repo studio:NAME`, cloned into ~/GlassGames/NAME.
+    var fromStudio: String? {
+        guard repo.hasPrefix("studio:") else { return nil }
+        let name = String(repo.dropFirst("studio:".count))
+        return name.range(of: "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$", options: .regularExpression) != nil && !name.hasSuffix(".git") ? name : nil
+    }
+
+    var inviteOK: Bool { invite.isEmpty || invite.hasPrefix(JoinLine.invitePrefix) }
+    var repoOK: Bool { repo.range(of: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", options: .regularExpression) != nil }
+}
+
+/// The game's GitHub repo, from its checkout's own config (no git needed to read it).
+enum Checkout {
+    static func isGit(_ dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) }
+
+    static func github(_ dir: URL) -> String? {
+        guard let cfg = try? String(contentsOf: dir.appendingPathComponent(".git/config"), encoding: .utf8) else { return nil }
+        var inOrigin = false
+        for raw in cfg.split(separator: "\n") {
+            let l = raw.trimmingCharacters(in: .whitespaces)
+            if l.hasPrefix("[") { inOrigin = l == "[remote \"origin\"]"; continue }
+            guard inOrigin, l.hasPrefix("url") , let eq = l.firstIndex(of: "=") else { continue }
+            let url = l[l.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            for pre in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] where url.hasPrefix(pre) {
+                var rest = String(url.dropFirst(pre.count))
+                if rest.hasSuffix(".git") { rest.removeLast(4) }
+                if rest.hasSuffix("/") { rest.removeLast() }
+                return rest.split(separator: "/").count == 2 ? rest : nil
+            }
+        }
+        return nil
+    }
+}
+
+/// This Mac's Tailscale login, when it is signed in as a person (a tagged machine has none).
+enum TailnetSelf {
+    static func login() async -> String? {
+        guard let ts = Env.which("tailscale", also: ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) else { return nil }
+        let r = await Runner.run(ts, ["status", "--json"])
+        guard r.code == 0, let obj = try? JSONSerialization.jsonObject(with: Data(r.out.utf8)) as? [String: Any],
+              let me = obj["Self"] as? [String: Any], (me["Tags"] as? [String] ?? []).isEmpty,
+              let uid = me["UserID"].map({ "\($0)" }), let users = obj["User"] as? [String: Any],
+              let u = users[uid] as? [String: Any], let login = u["LoginName"] as? String else { return nil }
+        return login
+    }
+}
+
+/// Opens a command in a new Terminal window: a .command file, which Terminal runs when it is opened.
+enum TerminalWindow {
+    static func open(_ argv: [String], title: String) {
+        let dir = Env.home.appendingPathComponent("Library/Caches/dev.glassgames.setup")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("\(title).command")
+        let quoted = argv.map { $0.range(of: "^[A-Za-z0-9_@%+=:,./-]+$", options: .regularExpression) != nil ? $0 : "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let script = "#!/bin/zsh -l\nexport PATH=\"\(Installer.binDir.path):$PATH\"\nclear\nexec \(quoted.joined(separator: " "))\n"
+        try? script.write(to: file, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        NSWorkspace.shared.open(file)
+    }
+}

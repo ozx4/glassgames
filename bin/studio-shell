@@ -1,0 +1,44 @@
+#!/bin/sh
+# The login shell of the hub container's `studio` user: the shared Terminal Studio, and nothing else.
+# Whatever the SSH client asked to run (a command, a shell, sftp) is ignored, except two things: `pane VIEW` (from a
+# co-dev's workspace) opens that one view of the studio, VIEW being exactly one of the names below; and git's own
+# `git-upload-pack 'NAME.git'` / `git-receive-pack 'NAME.git'` (a fetch or a push of a game without GitHub), NAME being
+# a plain name, which session.ts serves only for the studio's shared repo and only as the person's role allows. Any
+# other git request is refused there, never run. The environment is cleared before Node starts, keeping only the
+# terminal's type, the address the connection came from and what was asked, so nothing a client sends (NODE_OPTIONS,
+# a made-up STUDIO_PERSON) reaches the studio.
+view=""
+git=""
+repo=""
+if [ "${1:-}" = "-c" ]; then
+  case "${2:-}" in
+    "pane tasks"|"pane timeline"|"pane activity"|"pane features"|"pane github"|"pane world"|"pane assets"|"pane scenes"|"pane overview"|"pane phases"|"pane code")
+      view="${2#pane }" ;;
+    "git-upload-pack '"*"'"|"git-receive-pack '"*"'")
+      verb="${2%% *}"
+      arg="${2#* }"
+      q="'"
+      arg="${arg#"$q"}"
+      arg="${arg%"$q"}"
+      arg="${arg#/}"
+      git="refused"
+      case "$arg" in
+        ""|.*|*[!A-Za-z0-9._-]*) ;;
+        *.git) repo="$arg"; git="${verb#git-}"; git="${git%-pack}" ;;
+      esac ;;
+  esac
+fi
+exec env -i \
+  PATH=/usr/local/bin:/usr/bin:/bin \
+  HOME=/home/studio \
+  LANG=C.UTF-8 \
+  TERM="${TERM:-xterm-256color}" \
+  COLORTERM="${COLORTERM:-}" \
+  TERM_PROGRAM="${TERM_PROGRAM:-}" \
+  SSH_CLIENT="${SSH_CLIENT:-}" \
+  STUDIO_VIEW="$view" \
+  STUDIO_GIT="$git" \
+  STUDIO_REPO="$repo" \
+  GLASSGAMES_CONFIG=/run/hub/hub.json \
+  HUB_RUNNER=/run/hub/runner.sock \
+  /usr/local/bin/node /app/src/studio/session.ts

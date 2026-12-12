@@ -1,0 +1,16 @@
+{
+  "colors": [
+    { "name": "outline", "hex": "#14201a" },
+    { "name": "slime-green lo", "hex": "#2f8f4e" },
+    { "name": "slime-green mid", "hex": "#4fd16f" },
+    { "name": "slime-green hi", "hex": "#a8f5b9" },
+    { "name": "slime-blue lo", "hex": "#2d5fa8" },
+    { "name": "slime-blue mid", "hex": "#4f8fe0" },
+    { "name": "slime-blue hi", "hex": "#aed0ff" },
+    { "name": "eye", "hex": "#f4f7f2" },
+    { "name": "wood lo", "hex": "#6b4423" },
+    { "name": "wood mid", "hex": "#9c6b3a" },
+    { "name": "wood hi", "hex": "#c99a5e" },
+    { "name": "iron", "hex": "#8a8f99" }
+  ]
+}

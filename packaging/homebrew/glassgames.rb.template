@@ -1,0 +1,29 @@
+# Homebrew formula template for the signed macOS binaries: a template, not a tap. To use it, fill the @@ values from the
+# release (the URLs of the signed ggd-darwin-* files and their SHA256SUMS lines), and put the result in a tap's Formula/.
+class Glassgames < Formula
+  desc "Terminal studio for small game teams, shared over your tailnet"
+  homepage "@@HOMEPAGE@@"
+  version "@@VERSION@@"
+  license "@@LICENSE@@"
+
+  on_macos do
+    on_arm do
+      url "@@BASE_URL@@/ggd-darwin-arm64"
+      sha256 "@@SHA256_DARWIN_ARM64@@"
+    end
+    on_intel do
+      url "@@BASE_URL@@/ggd-darwin-x64"
+      sha256 "@@SHA256_DARWIN_X64@@"
+    end
+  end
+
+  def install
+    # The download is one signed executable; it is installed under the command's name.
+    binary = Dir["ggd-darwin-*"].first || Dir["*"].first
+    bin.install binary => "ggd"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/ggd --version")
+  end
+end

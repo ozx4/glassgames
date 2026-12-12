@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "glassgames/live@1",
+  "title": "GlassGames live stream message, format glassgames/live@1",
+  "description": "One line of the stream (a line is one JSON value; lines are separated by a newline and are at most 16777216 characters). Rules the schema can't state are in docs/spec/live-1.md.",
+  "oneOf": [{ "$ref": "#/$defs/hello" }, { "$ref": "#/$defs/frame" }, { "$ref": "#/$defs/event" }],
+  "$defs": {
+    "hello": {
+      "type": "object",
+      "required": ["type", "format", "name", "w", "h", "fps", "palette"],
+      "properties": {
+        "type": { "const": "hello" },
+        "format": { "const": "glassgames/live@1" },
+        "name": { "type": "string" },
+        "w": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "h": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 240 },
+        "palette": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 255,
+          "items": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+        },
+        "clear": { "description": "Palette index drawn as transparent. A viewer uses 255 when this is absent or not an integer.", "default": 255 }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["type", "tick", "px"],
+      "properties": {
+        "type": { "const": "frame" },
+        "tick": { "type": "integer" },
+        "px": {
+          "description": "Base64 of raw deflate of exactly w*h bytes (the hello's size): palette indices, each XOR the same pixel of the previous frame. The first frame after a hello is XOR all zeros.",
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "state": {
+          "description": "Small flat JSON for people to read. A viewer keeps at most the first 16 keys; keys are cut to 32 characters and string values to 80; a value that is not a string, number or boolean is shown as its JSON text cut to 80.",
+          "type": "object"
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "required": ["type", "tick", "text"],
+      "properties": {
+        "type": { "const": "event" },
+        "tick": { "type": "integer" },
+        "text": { "description": "A viewer cuts it to 300 characters.", "type": "string" }
+      }
+    }
+  }
+}

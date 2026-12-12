@@ -1,0 +1,27 @@
+{
+  "protocol": 1,
+  "name": "file-items",
+  "version": "1.0.0",
+  "title": "File-backed test connector",
+  "description": "Keeps items in a JSON file; its `misbehave` setting makes it break the protocol in one chosen way, for the host's tests.",
+  "entry": ["node", "connector.mjs"],
+  "commands": {
+    "check": { "timeout_s": 30 },
+    "list": { "timeout_s": 30 },
+    "claim": { "timeout_s": 30 },
+    "release": { "timeout_s": 30 },
+    "move": { "timeout_s": 30 },
+    "open": { "timeout_s": 30 }
+  },
+  "config_schema": {
+    "type": "object",
+    "required": ["file"],
+    "properties": {
+      "file": { "type": "string", "description": "Where the items are kept." },
+      "calls": { "type": "string", "description": "A file that gets one line for every job (tests count jobs with it)." },
+      "pids": { "type": "string", "description": "A file that gets the pid of a process the job left running." },
+      "misbehave": { "type": "string", "enum": ["", "bad-id", "bad-parent", "duplicate", "no-title", "oversize", "garbage", "hang", "stubborn", "leak", "two-results", "exit-1", "no-result", "error", "grandchild", "bad-open-id", "too-many", "deep", "escaped"] }
+    }
+  },
+  "credentials": [{ "name": "token", "description": "A secret the connector is given in its start frame and must never echo." }]
+}

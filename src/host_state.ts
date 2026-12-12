@@ -1,0 +1,156 @@
+// What `ggd host` keeps on the host: ~/.config/glassgames/host/ (mode 0700), every file 0600. The people the shared
+// studio lets in, whether the background service should keep the container up, the settings to run it with, the
+// container's own config, and (only if the owner gave one) a Tailscale auth key.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Role } from "./config.ts";
+import type { RunSettings } from "./host_core.ts";
+
+export interface HostState {
+  /** `ggd host up` set it and `ggd host down` clears it: the service keeps the container up only while it is true. */
+  enabled: boolean;
+  people: Record<string, Role>;
+  /** Tagged devices that count as a person: tag to a login in people (hub.json's devices). */
+  devices?: Record<string, string>;
+  hostname?: string;
+  tags?: string[];
+  /** The absolute PATH of a file holding a Tailscale user API key, kept for invites (never the key itself). */
+  apiKeyFile?: string;
+  /** Share invites sent and not yet accepted. */
+  invites?: PendingInvite[];
+  /** An invite let someone in since the tailnet policy lines were last shown: `ggd host status` shows them once. */
+  policyDue?: boolean;
+  /** What `docker run` needs, so the service can make the container again without ggd's help. */
+  run?: RunSettings;
+}
+
+export interface PendingInvite {
+  /** Tailscale's id for the device invite. */
+  id: string;
+  role: Role;
+  email?: string;
+  github?: string;
+  /** ISO time. */
+  created: string;
+  /** The studio node's ID the invite is for (to look it up in the device's invite list). */
+  device?: string;
+  /** ISO time: Tailscale first answered 404 for it (it may be gone, or the key is for another tailnet). */
+  unknownSince?: string;
+}
+
+/** The pending invites as kept; anything malformed is dropped (a bad file lets nobody in). */
+export function cleanInvites(raw: unknown): PendingInvite[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PendingInvite[] = [];
+  for (const r of raw as Record<string, unknown>[]) {
+    if (!r || typeof r !== "object" || typeof r.id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(r.id)) continue;
+    if (r.role !== "viewer" && r.role !== "dev" && r.role !== "owner") continue;
+    out.push({ id: r.id, role: r.role, ...(typeof r.email === "string" ? { email: r.email } : {}), ...(typeof r.github === "string" ? { github: r.github } : {}), ...(typeof r.device === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(r.device) ? { device: r.device } : {}), ...(typeof r.unknownSince === "string" ? { unknownSince: r.unknownSince } : {}), created: typeof r.created === "string" ? r.created : "" });
+  }
+  return out.length ? out : undefined;
+}
+
+export function hostDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  const base = env.XDG_CONFIG_HOME && path.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : path.join(home, ".config");
+  return path.join(base, "glassgames", "host");
+}
+
+export const files = (dir: string) => ({ state: path.join(dir, "state.json"), hubJson: path.join(dir, "hub.json"), authKey: path.join(dir, "ts-authkey"), mirror: path.join(dir, "mirror.json") });
+
+/** The folder, made 0700 (and made so if it was looser). */
+export function ensureDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+}
+
+/**
+ * Write a file, 0600, whole or not at all: a new file (mode set before its bytes) renamed into place. The container
+ * reads its config and key only when it starts, and a start finds the file by its path, so replacing it is safe.
+ */
+export function writePrivate(file: string, data: string | Buffer): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.fchmodSync(fd, 0o600);
+      fs.writeSync(fd, typeof data === "string" ? Buffer.from(data) : data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+export function readState(dir: string): HostState {
+  try {
+    const j = JSON.parse(fs.readFileSync(files(dir).state, "utf8")) as Partial<HostState>;
+    const devices = cleanDevices(j.devices);
+    const invites = cleanInvites(j.invites);
+    return { enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}) };
+  } catch {
+    return { enabled: false, people: {} };
+  }
+}
+
+/**
+ * The claimed devices as kept, lowercased. Whatever is malformed (not text, or one tag twice in different cases) is
+ * dropped: a bad file lets fewer people in, never more. A tag that isn't a tag is left for the config's own check.
+ */
+export function cleanDevices(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  const twice = new Set<string>();
+  for (const [tag, login] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof login !== "string") continue;
+    const t = tag.toLowerCase();
+    if (Object.hasOwn(out, t)) twice.add(t);
+    out[t] = login.toLowerCase();
+  }
+  for (const t of twice) delete out[t];
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * `next`, made ready to write after a long wait (a build, Docker): what the service changed meanwhile is kept. People
+ * added since `prior` was read stay, and the invites, their key file's path and the policy flag are the file's own now.
+ */
+export function withFresh(dir: string, prior: HostState, next: HostState): HostState {
+  const now = readState(dir);
+  const people = { ...next.people };
+  for (const [login, role] of Object.entries(now.people)) if (!Object.hasOwn(prior.people, login) && !Object.hasOwn(people, login)) people[login] = role;
+  const { apiKeyFile: _k, invites: _i, policyDue: _p, ...rest } = next;
+  return { ...rest, people, ...(now.apiKeyFile ? { apiKeyFile: now.apiKeyFile } : {}), ...(now.invites ? { invites: now.invites } : {}), ...(now.policyDue ? { policyDue: true } : {}) };
+}
+
+/** Replace the state file whole and at once (the service reads it while ggd writes it). */
+export function writeState(dir: string, s: HostState): void {
+  ensureDir(dir);
+  writePrivate(files(dir).state, `${JSON.stringify(s, null, 2)}\n`);
+}
+
+export interface MirrorNote {
+  github: string;
+  sha: string;
+  /** Milliseconds since the epoch. */
+  at: number;
+}
+
+/** The bridge notes each fetch of the mirror, for `ggd host status`; only where the host's folder already exists. */
+export function recordMirror(github: string, sha: string, dir = hostDir(), now = Date.now()): void {
+  if (!fs.existsSync(dir)) return;
+  writePrivate(files(dir).mirror, `${JSON.stringify({ github, sha, at: now })}\n`);
+}
+
+export function readMirror(dir: string): MirrorNote | undefined {
+  try {
+    const j = JSON.parse(fs.readFileSync(files(dir).mirror, "utf8"));
+    return typeof j.github === "string" && typeof j.sha === "string" && typeof j.at === "number" ? j : undefined;
+  } catch {
+    return undefined;
+  }
+}

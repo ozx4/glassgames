@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "manifest.schema.json",
+  "title": "Work connector manifest (connector.json), protocol 1",
+  "type": "object",
+  "required": ["protocol", "name", "version", "entry", "commands"],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": { "const": 1 },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,23}$",
+      "not": { "enum": ["task", "ion", "repo", "phase", "parent", "kind", "by", "file", "card", "note", "host", "session"] },
+      "description": "The connector's id; the namespace of its item ids."
+    },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+([-+][0-9A-Za-z.-]+)?$" },
+    "title": { "type": "string", "maxLength": 100 },
+    "description": { "type": "string", "maxLength": 500 },
+    "author": { "type": "string", "maxLength": 100 },
+    "license": { "type": "string", "maxLength": 100 },
+    "entry": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "description": "An argument list, run from the connector's folder with no shell. The first element is \"node\" (the hub's own) or a file inside the folder (no leading \"/\", no \"..\")."
+    },
+    "commands": {
+      "type": "object",
+      "required": ["list"],
+      "additionalProperties": false,
+      "properties": {
+        "check": { "$ref": "#/$defs/command" },
+        "list": { "$ref": "#/$defs/command" },
+        "claim": { "$ref": "#/$defs/command" },
+        "release": { "$ref": "#/$defs/command" },
+        "move": { "$ref": "#/$defs/command" },
+        "open": { "$ref": "#/$defs/command" }
+      },
+      "description": "The commands it implements. spec is always there and isn't listed."
+    },
+    "config_schema": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "object" },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "additionalProperties": { "type": "boolean", "default": false },
+        "properties": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$" },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "type": { "enum": ["string", "number", "integer", "boolean", "array", "object"] },
+              "enum": { "type": "array" },
+              "maxLength": { "type": "integer", "minimum": 0 },
+              "description": { "type": "string" },
+              "default": {}
+            }
+          }
+        }
+      }
+    },
+    "credentials": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "required": { "type": "boolean", "default": false },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "timeout_s": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 } }
+    }
+  }
+}

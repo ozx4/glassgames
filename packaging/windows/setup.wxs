@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  GlassGames Setup for Windows: the .exe a person downloads and opens, built with WiX 5 by
+  packaging/windows/build-setup.sh.
+
+  It carries the signed MSI (glassgames.wxs) as it is and shows that MSI's own wizard: same pages, same license, same
+  last page that offers to start `ggd setup`. What the .exe adds is the look of the download itself. Windows draws
+  every .msi file with its own installer icon, whatever is inside; an .exe shows its own. So this one shows the
+  GlassGames tile in a Downloads folder or on a desktop, a GlassGames splash while it starts, and the tile again beside
+  its one entry in Apps & features (the MSI's own entry is hidden under it).
+
+  It installs per user like the MSI, with no administrator prompt. The UpgradeCode never changes: it is how a newer
+  GlassGames Setup finds and replaces this one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="GlassGames" Manufacturer="Drycraf, Inc." Version="$(Version)" UpgradeCode="be009e58-365d-491a-afb2-fa5b6957eba7"
+          IconSourceFile="glassgames.ico" SplashScreenSourceFile="splash.bmp"
+          AboutUrl="https://glassgames.dev" HelpUrl="https://github.com/ozx4/glassgames" DisableModify="yes">
+    <!-- No window of its own: the splash shows until the MSI's wizard opens. -->
+    <BootstrapperApplication>
+      <bal:WixInternalUIBootstrapperApplication />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage SourceFile="ggd-win-x64.msi" />
+    </Chain>
+  </Bundle>
+</Wix>

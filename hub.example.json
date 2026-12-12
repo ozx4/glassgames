@@ -1,0 +1,56 @@
+{
+  "name": "GlassGames",
+  "host": "127.0.0.1",
+  "port": 8787,
+  "localOwner": true,
+  "hostnames": [
+    "localhost",
+    "127.0.0.1"
+  ],
+  "people": {
+    "teammate@example.com": "dev",
+    "playtester@example.com": "viewer"
+  },
+  "sources": [
+    {
+      "id": "sample",
+      "name": "Sample art",
+      "repo": ".",
+      "command": [
+        "node",
+        "{repo}/examples/sample-art/art.mjs"
+      ],
+      "paths": [
+        "examples/sample-art"
+      ]
+    }
+  ],
+  "dataDir": "data",
+  "work": {
+    "kind": "local",
+    "refs": [
+      "repo:example-game"
+    ]
+  },
+  "project": {
+    "name": "Example Game",
+    "refs": [
+      "repo:example-game"
+    ],
+    "phases": [
+      {
+        "id": "0",
+        "name": "Foundations"
+      },
+      {
+        "id": "1",
+        "name": "Art and game rules"
+      }
+    ],
+    "buildtime": {
+      "repo": "../example-game",
+      "language": "csharp"
+    }
+  },
+  "github": "example-org/example-game"
+}

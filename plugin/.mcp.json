@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "glassgames": {
+      "command": "ggd",
+      "args": ["mcp"]
+    }
+  }
+}

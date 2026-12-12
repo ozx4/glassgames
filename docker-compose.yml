@@ -1,0 +1,43 @@
+# The GlassGames hub as its own Tailscale machine, on the host. The host itself is never shared: only this container.
+#
+# Before the first start (see docs/hosting.md, "Without ggd host up"):
+#   1. ggd bridge install                                       on the host (makes data/bridge.token, fetches the repo)
+#   2. docker/hub.json from docker/hub.example.json            (people, sources, project, github, shared)
+#   3. the Tailscale auth key in docker/secrets/ts-authkey     (mode 600, never committed)
+services:
+  hub:
+    build:
+      context: .
+      args:
+        # Toolchains for the sources' commands are opt-in (see the Dockerfile): HUB_DOTNET=1 docker compose up -d --build
+        DOTNET: "${HUB_DOTNET:-0}"
+    image: glassgames:latest
+    hostname: glassgames
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun]
+    # No IPv6 at all: the firewall's rules are written for IPv4, and Tailscale works over IPv4.
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    environment:
+      TS_HOSTNAME: glassgames
+      # The team works in the Terminal Studio (ssh studio@glassgames); 1 also serves the web viewers on 8790.
+      HUB_WEB: "0"
+      # The mirrors (folders of ../hub-mirror) the runner keeps a checkout of, under /var/lib/hub/src.
+      HUB_SYNC: example-game
+    volumes:
+      - hub-data:/data
+      - tailscale-state:/var/lib/tailscale
+      # Read-only: the Mac's git works in this folder, so nothing in the container may write to it.
+      # HUB_MIRROR: where `ggd bridge install` keeps the mirror (a packaged ggd: ~/.local/share/glassgames/hub-mirror).
+      - ${HUB_MIRROR:-../hub-mirror}:/mirror:ro
+      # Secrets under /root (0700): only root in the container can read them; it copies the token for the studio user.
+      - ./docker/secrets/ts-authkey:/root/secrets/ts-authkey:ro
+      - ${HUB_BRIDGE_TOKEN:-./data/bridge.token}:/root/secrets/bridge-token:ro
+      # The config lists people's logins: root copies it for the studio user, so builds (repo code) can't read it.
+      - ./docker/hub.json:/root/secrets/hub.json:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+volumes:
+  hub-data:
+  tailscale-state:

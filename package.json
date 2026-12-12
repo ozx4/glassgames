@@ -1,0 +1,25 @@
+{
+  "name": "glassgames",
+  "version": "0.1.0",
+  "description": "A game-dev collaboration hub on a Tailscale network: sprite, animation and scene viewers fed by the game's own art code",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/",
+    "check": "tsc -p .",
+    "hub": "node src/cli.ts",
+    "build": "node packaging/build.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "bin": {
+    "ggd": "./bin/ggd"
+  }
+}

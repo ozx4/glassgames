@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GlassGames</title>
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<header class="top">
+  <strong id="hubName">GlassGames</strong>
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button role="tab" id="t-sprites" data-tab="sprites" aria-selected="true">Sprites</button>
+    <button role="tab" id="t-anims" data-tab="anims" aria-selected="false">Animations</button>
+    <button role="tab" id="t-scenes" data-tab="scenes" aria-selected="false">Scenes</button>
+    <button role="tab" id="t-checks" data-tab="checks" aria-selected="false">Checks</button>
+    <button role="tab" id="t-diff" data-tab="diff" aria-selected="false">Diff</button>
+    <button role="tab" id="t-work" data-tab="work" aria-selected="false" hidden>Work</button>
+  </nav>
+  <div class="src">
+    <label for="source">Source</label>
+    <select id="source"></select>
+    <span id="commit" class="muted mono"></span>
+    <button id="rebuild" type="button" hidden>Rebuild</button>
+  </div>
+  <span id="live" class="live" title="Rebuilds when the source's files change">● live</span>
+  <span id="me" class="muted"></span>
+</header>
+
+<main>
+  <section id="tab-sprites" class="tab sprites" role="tabpanel" aria-labelledby="t-sprites">
+    <aside class="side">
+      <h2>Sets</h2>
+      <div id="groups" class="list"></div>
+      <h2>Plate</h2>
+      <div id="variants" class="list"></div>
+      <label for="sheetZoom">Zoom</label>
+      <select id="sheetZoom"><option value="1">1×</option><option value="2">2×</option><option value="3" selected>3×</option><option value="4">4×</option></select>
+    </aside>
+    <div id="sheet" class="sheet"></div>
+    <aside class="inspect">
+      <h2 id="inspectTitle">Pick a frame</h2>
+      <div class="inspectBox"><canvas id="inspectCanvas" width="320" height="320"></canvas></div>
+      <div class="row">
+        <label><input type="checkbox" id="grid" checked> Pixel grid</label>
+        <label><input type="checkbox" id="anchor" checked> Anchor</label>
+      </div>
+      <p id="pixel" class="mono">Point at a pixel to read its color.</p>
+      <p id="frameInfo" class="muted"></p>
+    </aside>
+  </section>
+
+  <section id="tab-anims" class="tab anims" role="tabpanel" aria-labelledby="t-anims" hidden>
+    <div class="controls">
+      <label>Set <select id="aGroup"></select></label>
+      <label>Animation <select id="aAnim"></select></label>
+      <label>Plate <select id="aVariant"></select></label>
+      <label>Ground <select id="aBg"><option value="dark">Dark</option><option value="light">Light</option><option value="checker">Checker</option></select></label>
+      <label><input type="checkbox" id="aOnion"> Onion skin</label>
+      <label><input type="checkbox" id="aMirror"> Face left</label>
+      <label><input type="checkbox" id="aAnchor"> Anchor</label>
+      <label><input type="checkbox" id="aLoop" checked> Loop</label>
+    </div>
+    <div id="aBox" class="stagebox dark"><canvas id="player"></canvas></div>
+    <div class="transport">
+      <button type="button" id="aPlay" aria-label="Play or pause (space)">Pause</button>
+      <button type="button" id="aPrev" aria-label="Previous frame (left arrow)">◀</button>
+      <button type="button" id="aNext" aria-label="Next frame (right arrow)">▶</button>
+      <input type="range" id="aScrub" min="0" max="0" value="0" aria-label="Frame">
+      <label>Speed <select id="aSpeed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+      <span id="aRead" class="mono"></span>
+    </div>
+  </section>
+
+  <section id="tab-scenes" class="tab scenes" role="tabpanel" aria-labelledby="t-scenes" hidden>
+    <div class="controls">
+      <label>Scene <select id="sScene"></select></label>
+      <label><input type="checkbox" id="sLoop" checked> Loop like the players do</label>
+    </div>
+    <div class="stagebox dark"><canvas id="scene"></canvas></div>
+    <div class="transport">
+      <button type="button" id="sPlay" aria-label="Play or pause (space)">Pause</button>
+      <button type="button" id="sPrev" aria-label="Previous frame (left arrow)">◀</button>
+      <button type="button" id="sNext" aria-label="Next frame (right arrow)">▶</button>
+      <input type="range" id="sScrub" min="0" max="0" value="0" aria-label="Frame">
+      <label>Speed <select id="sSpeed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+      <span id="sRead" class="mono"></span>
+    </div>
+  </section>
+  <section id="tab-checks" class="tab checks" role="tabpanel" aria-labelledby="t-checks" hidden>
+    <p id="checksSummary" class="muted">Running the checks…</p>
+    <ul id="findings" class="findings"></ul>
+  </section>
+
+  <section id="tab-diff" class="tab diffs" role="tabpanel" aria-labelledby="t-diff" hidden>
+    <div class="controls">
+      <label>From <select id="dFrom"></select></label>
+      <label>To <select id="dTo"></select></label>
+      <button type="button" id="dRun">Compare</button>
+      <span id="dSummary" class="muted"></span>
+    </div>
+    <div class="diffgrid">
+      <ul id="dList" class="dlist"></ul>
+      <div class="dview">
+        <p id="dTitle" class="muted">Pick a changed asset.</p>
+        <div class="controls" id="dFrames"></div>
+        <div class="stagebox dark"><img id="dImg" alt="Before, after, and what changed" hidden></div>
+        <p class="muted">Left: before. Middle: after. Right: what changed, in magenta.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-work" class="tab work" role="tabpanel" aria-labelledby="t-work" hidden>
+    <p id="workFrom" class="muted"></p>
+    <div id="board" class="board"></div>
+  </section>
+</main>
+
+<p id="status" class="status" role="status">Loading…</p>
+<script type="module" src="/web/app.js"></script>
+</body>
+</html>

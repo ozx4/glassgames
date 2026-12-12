@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  GlassGames for Windows: a per-user MSI (no administrator rights), built with WiX 5 by packaging/windows/build-msi.sh.
+
+  It installs the signed ggd.exe where install.ps1 does (%LOCALAPPDATA%\Programs\ggd), puts that folder on the user's
+  PATH, and adds GlassGames to the Start menu (`ggd open`: the studio, after setting up the first time). It carries
+  git too (MinGit, Git for Windows' portable build, in ggd\git): ggd uses it first, and its cmd folder goes at the end
+  of the PATH, so a git the person has comes first and a coding agent finds one either way. MinGit is GPL-2.0: its
+  LICENSE.txt is installed beside it, and its source is at https://github.com/git-for-windows/git (the release
+  build-msi.sh names). Its last page has "Open when installed", ticked: Finish then runs `ggd open` in a PowerShell
+  window that stays open, which joins a studio the first time (hosting one needs a Mac or Linux computer) and then
+  opens it. Uninstalling takes all of it away again.
+
+  The UpgradeCode and the component GUIDs never change: they are how a newer GlassGames MSI finds and replaces an older
+  one, and how Windows tracks what each component installed.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="GlassGames" Manufacturer="Drycraf, Inc." Version="$(Version)" UpgradeCode="c4c49932-ac22-4911-95bd-44ec36eba06e"
+           Scope="perUser" Language="1033" Compressed="yes" InstallerVersion="500">
+    <SummaryInformation Description="GlassGames $(Version): a terminal studio for making games together" />
+    <!-- A rebuilt release keeps its version (a re-cut of 0.1.0): it still replaces the one installed, not beside it. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer GlassGames is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="GlassGames.ico" SourceFile="glassgames.ico" />
+    <Property Id="ARPPRODUCTICON" Value="GlassGames.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://glassgames.dev" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/ozx4/glassgames" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="ggd">
+          <Directory Id="GitDir" Name="git" />
+          <!-- In the user's profile a component's key is a registry value, not a file (ICE38), and every folder the
+               installer may create is removed on uninstall when empty (ICE64). -->
+          <Component Id="Ggd" Guid="0bd4ef6f-7241-4670-b156-dfc491d57ca4">
+            <File Id="GgdExe" Source="ggd.exe" Name="ggd.exe" />
+            <RegistryValue Root="HKCU" Key="Software\Drycraf\GlassGames" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+            <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" Permanent="no" />
+            <Environment Id="GitPath" Name="PATH" Value="[INSTALLFOLDER]git\cmd" Part="last" Action="set" System="no" Permanent="no" />
+            <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="3e2a95fa-4718-4b90-a146-ffcdbf30e140">
+        <Shortcut Id="SetupShortcut" Name="GlassGames" Description="Open the GlassGames studio (the first time, join one)"
+                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
+                  Arguments="-NoExit -NoLogo -Command &quot;Set-Location $HOME; &amp; '[INSTALLFOLDER]ggd.exe' open&quot;"
+                  Icon="GlassGames.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Drycraf\GlassGames" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- MinGit, file by file (build-msi.sh unpacks it into git\ beside this file). -->
+    <ComponentGroup Id="Git" Directory="GitDir">
+      <Files Include="git\**" />
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="GlassGames">
+      <ComponentRef Id="Ggd" />
+      <ComponentRef Id="StartMenu" />
+      <ComponentGroupRef Id="Git" />
+    </Feature>
+
+    <!-- The wizard: welcome and license, progress, and a last page that opens the studio ("Open when installed"). -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="dialog.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="ggd is installed and on your PATH. GlassGames is in the Start menu: it opens the studio whenever you want it." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed (the first time, you join a studio first)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartSetup" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+    <!-- A new PowerShell window that stays open, with ggd and its git on its PATH (this install's PATH change reaches
+         new windows only after the installer has finished): `ggd open` sets up if this PC isn't yet, then opens the
+         studio in it. -->
+    <CustomAction Id="StartSetup" Directory="INSTALLFOLDER" Return="asyncNoWait" Impersonate="yes"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoExit -NoLogo -Command &quot;$env:Path += ';[INSTALLFOLDER];[INSTALLFOLDER]git\cmd'; Set-Location $HOME; ggd open&quot;" />
+  </Package>
+</Wix>

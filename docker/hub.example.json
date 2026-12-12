@@ -1,0 +1,34 @@
+{
+  "name": "Example Game Studio",
+  "host": "0.0.0.0",
+  "port": 8790,
+  "localOwner": false,
+  "hostnames": ["glassgames", "glassgames.your-tailnet.ts.net"],
+  "people": {
+    "owner@github": "owner",
+    "codev-one@github": "dev",
+    "codev-two@github": "dev",
+    "playtester@github": "viewer"
+  },
+  "sources": [
+    { "id": "example-game", "name": "Example Game", "repo": "/var/lib/hub/src/example-game", "command": ["dotnet", "run", "--project", "{repo}/tools/Example Game.Headless", "--", "manifest"] }
+  ],
+  "dataDir": "/data",
+  "project": {
+    "name": "Example Game",
+    "refs": ["repo:example-game"],
+    "phases": [
+      { "id": "0", "name": "Foundations" },
+      { "id": "1", "name": "Art and game rules" },
+      { "id": "2", "name": "Endless world" },
+      { "id": "3", "name": "Multiplayer" },
+      { "id": "4", "name": "Playtest loop" }
+    ]
+  },
+  "github": "example-org/example-game",
+  "shared": {
+    "bridge": "http://host.docker.internal:8791",
+    "tokenFile": "/run/hub/bridge-token",
+    "live": ["127.0.0.1:7777"]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "item.schema.json",
+  "title": "A work item, as a connector returns it in a list result",
+  "type": "object",
+  "required": ["id", "title"],
+  "properties": {
+    "id": { "$ref": "#/$defs/itemId", "description": "The item's own id. The hub puts the connector's name in front of it." },
+    "title": { "type": "string" },
+    "state": { "enum": ["active", "ready", "blocked", "backlog", "done", "dropped"], "description": "Anything else is shown as backlog." },
+    "next": { "type": "string", "description": "The next action." },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "refs": { "type": "array", "items": { "type": "string", "pattern": "^[a-z]+:[\\w./:@-]{1,120}$" } },
+    "parent": { "$ref": "#/$defs/itemId", "description": "The own id of the item this is a sub-task of." },
+    "holders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["holder"],
+        "properties": {
+          "holder": { "type": "string" },
+          "until": { "type": "string", "format": "date-time", "description": "Leave out when the claim has no end." }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "itemId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" }
+  }
+}

@@ -1,0 +1,11 @@
+#!/bin/sh
+# ggd: GlassGames' command (`ggd workspace open`, `ggd studio`, `ggd features`, `ggd help`).
+# Linked into a folder on PATH (~/.local/bin/ggd); it follows its links to find the hub beside itself.
+f=$0
+while [ -L "$f" ]; do
+  d=$(cd "$(dirname "$f")" && pwd -P)
+  f=$(readlink "$f")
+  case "$f" in /*) ;; *) f="$d/$f" ;; esac
+done
+here=$(cd "$(dirname "$f")" && pwd -P) || exit 1
+exec node "$here/../src/cli.ts" "$@"

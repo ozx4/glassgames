@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "error.schema.json",
+  "title": "error frame: connector to hub, the job failed",
+  "type": "object",
+  "required": ["t", "message"],
+  "properties": {
+    "t": { "const": "error" },
+    "code": { "type": "string", "description": "Short and machine-readable (rate_limited, not_found, bad_config)." },
+    "message": { "type": "string", "description": "May be shown to people: no paths, no secrets." },
+    "retryable": { "type": "boolean", "default": false, "description": "Whether trying again might work. The hub repeats only reads." }
+  }
+}

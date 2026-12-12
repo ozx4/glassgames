@@ -1,0 +1,229 @@
+// The agent pane: the program in the workspace's "agent" pane. A selector (emblem, numbered agents, checkboxes),
+// then the chosen agent runs in this same pane; when it exits the selector comes back.
+// The state machine and the render are pure; the runtime at the bottom drives a real terminal.
+import { spawn } from "node:child_process";
+import { choices, findSpec, hubMcpConfig, onPath, type Choice } from "./agents.ts";
+import { selfArgv } from "../self.ts";
+import { bold, cleanText, COLORS, dim, paint, phaseAt, promptMark, titleLine, visibleWidth } from "./emblem.ts";
+import { loadSettings, saveSettings, type Settings } from "./saved.ts";
+import { fitBox, loadMark, MarkDisplay, probeImages, type Region } from "./mark.ts";
+import { effectiveBypass, fit, initial, parseKeys, press, result, type Key, type SelState } from "./select.ts";
+
+export interface PaneState {
+  sel: SelState;
+  phase: "select" | "running";
+}
+export type PaneAction = { kind: "run"; agent: string; bypass: boolean; makeDefault: boolean } | { kind: "close" };
+
+/**
+ * The first state, and (when the saved default is on and installed) the agent to start right away.
+ * Bypass is only ever pre-ticked, or used to start, for the saved default agent while the default is on.
+ */
+export function paneInit(list: Choice[], saved: Settings, o: { agent?: string; start?: boolean } = {}): { state: PaneState; action?: PaneAction } {
+  const wanted = (o.agent ? findSpec(o.agent)?.name : undefined) ?? saved.agent;
+  const bypass = saved.default === true && saved.bypass === true && wanted === saved.agent;
+  const sel = initial(list, { agent: wanted, bypass, makeDefault: saved.default === true });
+  const state: PaneState = { sel, phase: "select" };
+  const auto = (saved.default === true || o.start === true) && wanted !== undefined && list.some((c) => c.spec.name === wanted && c.installed);
+  if (!auto) return { state };
+  return { state: { sel, phase: "running" }, action: { kind: "run", agent: result(sel).agent, bypass: result(sel).bypass, makeDefault: sel.makeDefault } };
+}
+
+export function paneKey(s: PaneState, k: Key): { state: PaneState; action?: PaneAction } {
+  if (s.phase !== "select") return { state: s };
+  const sel = press(s.sel, k);
+  if (sel.done === "quit") return { state: { sel: { ...sel, done: undefined }, phase: "select" }, action: { kind: "close" } };
+  if (sel.done === "confirm") {
+    const r = result(sel);
+    return { state: { sel: { ...sel, done: undefined }, phase: "running" }, action: { kind: "run", agent: r.agent, bypass: r.bypass, makeDefault: r.makeDefault } };
+  }
+  return { state: { sel, phase: "select" } };
+}
+
+/** The agent exited (or failed to start): back to the selector, with the amber notice. */
+export function paneEnded(s: PaneState, label: string, how = "ended"): PaneState {
+  return { phase: "select", sel: { ...s.sel, done: undefined, message: `${cleanText(label)} ${how}. Choose again, or q to close this pane.` } };
+}
+
+/** What to save when an agent starts: the default when ticked, else switch an old default off. */
+export function settingsOnRun(a: Extract<PaneAction, { kind: "run" }>, prev: Settings): Settings | undefined {
+  if (a.makeDefault) return { agent: a.agent, bypass: a.bypass, default: true };
+  return prev.default || prev.bypass ? { default: false, bypass: false } : undefined;
+}
+
+export const noteFor = (c: Choice, hub = false): string =>
+  !c.installed ? `not installed (no ${cleanText(c.spec.bin)} on PATH)` : c.spec.name === "none" ? "a plain shell in the game folder" : c.spec.hubTools && hub ? "gets the hub's tools for this session" : "works in the game's folder";
+
+/** The key line. */
+export const keyLine = (n: number) => `↑↓ choose · ↵ start · 1-${n} pick · b bypass · d default · q close this pane`;
+
+/** The selector screen: `h` lines, each at most `w` visible columns. */
+type PaneScreenOpts = { w: number; h: number; phase: number; project: string; hubTools?: boolean; img?: { cellW: number; cellH: number } };
+export const paneScreen = (s: PaneState, o: PaneScreenOpts): string[] => paneLayout(s, o).lines;
+
+/** The screen, and (when the terminal draws images) the block of blank cells reserved for the real mark. */
+export function paneLayout(s: PaneState, o: PaneScreenOpts): { lines: string[]; image?: Region } {
+  const { w, h } = o;
+  const m = 2;
+  const sel = s.sel;
+  const body: string[] = [];
+  const name = fit(cleanText(o.project), Math.max(1, w - m));
+  body.push(bold(name), fit("Choose who works on the game with you.", w - m), "");
+  const labelW = Math.min(16, Math.max(...sel.choices.map((c) => [...c.spec.label].length)));
+  sel.choices.forEach((c, i) => {
+    const on = i === sel.index;
+    const label = [...cleanText(c.spec.label)].slice(0, labelW).join("").padEnd(labelW);
+    const head = `${on ? "▸" : " "} ${i + 1}  ${label}  `;
+    const room = Math.max(0, w - m - head.length);
+    const note = fit(noteFor(c, o.hubTools === true), room);
+    const head2 = on ? bold(paint(COLORS.mint, head)) : c.installed ? head : dim(head);
+    body.push(head2 + dim(note));
+  });
+  body.push("");
+  const can = sel.choices[sel.index].spec.bypassLabel;
+  const box = (on: boolean) => (on ? "[x]" : "[ ]");
+  const bl = fit(`${box(effectiveBypass(sel))} Bypass permissions mode${can ? `  (${cleanText(can)})` : "  (this agent has none)"}`, w - m);
+  body.push(can ? bl : dim(bl), fit(`${box(sel.makeDefault)} Make this the default`, w - m), "");
+  body.push(dim(fit(keyLine(sel.choices.length), w - m)));
+  if (sel.message) body.push(paint(COLORS.amber, fit(cleanText(sel.message), w - m)));
+
+  let head: string[];
+  let image: Region | undefined;
+  const imgRows = o.img ? Math.min(12, h - body.length - 2) : 0;
+  if (o.img && imgRows >= 8 && w >= m + 24) {
+    const mk = loadMark();
+    const box = fitBox(mk.w, mk.h, imgRows, o.img.cellW, o.img.cellH);
+    image = { x: m, y: 0, cols: box.cols, rows: imgRows };
+    const mid = Math.floor(imgRows / 2) - 1;
+    const room = Math.max(0, w - m - box.cols - 3);
+    const side = [titleLine(cleanText(o.project).toUpperCase(), o.phase, room), titleLine("STUDIO", o.phase, room), "", dim("agent workspace")];
+    head = Array.from({ length: imgRows }, (_, r) => (r >= mid && r - mid < side.length ? " ".repeat(box.cols + 3) + side[r - mid] : "")).concat("");
+  } else if (w >= m + 12 && h >= 6 + body.length) {
+    // No image here: the title alone, in its own lettering (no pixel copy of the hat).
+    const room = Math.max(0, w - m - 1);
+    head = ["", titleLine(cleanText(o.project).toUpperCase(), o.phase, room), titleLine("STUDIO", o.phase, room), "", dim("agent workspace"), ""];
+  } else if (h >= 3 + body.length) head = [`${promptMark()}  ${dim("agent workspace")}`, ""];
+  else head = [];
+  const lines = [...head, ...body].map((l, i) => (i < head.length && image ? (l ? " ".repeat(m) + l : "") : visibleWidth(l) === 0 ? "" : " ".repeat(m) + l)).slice(0, h);
+  return { lines, ...(image ? { image } : {}) };
+}
+
+// ---------- the runtime ----------
+
+/**
+ * What to write after an agent exits or crashes, so the selector (and the shell after it) isn't left in the agent's
+ * terminal modes: pop any Kitty keyboard flags, mouse and focus reporting, bracketed paste, application cursor keys,
+ * show the cursor, delete every Kitty image, and leave the alternate screen.
+ */
+export const TERMINAL_RESET = `${"\x1b[<u".repeat(8)}\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?2004l\x1b[?1l\x1b[?25h\x1b_Ga=d,d=A,q=2\x1b\\\x1b[0m\x1b[?1049l`;
+
+export interface PaneDeps {
+  repo: string;
+  project: string;
+  settingsFile?: string;
+  has?: (cmd: string) => boolean;
+  agent?: string;
+  start?: boolean;
+  /** hub.json, when there is one: Claude Code is started with the hub's MCP tools. */
+  config?: string;
+  cli?: string;
+}
+
+function selectLoop(initialState: PaneState, project: string, caps: Awaited<ReturnType<typeof probeImages>>, hubTools: boolean): Promise<{ state: PaneState; action: PaneAction }> {
+  return new Promise((resolve) => {
+    const { stdin, stdout } = process;
+    let s = initialState;
+    const t0 = Date.now();
+    const display = caps ? new MarkDisplay((x) => stdout.write(x), { w: caps.cellW, h: caps.cellH }) : undefined;
+    const draw = () => {
+      const ms = Date.now() - t0;
+      const r = paneLayout(s, { w: stdout.columns || 80, h: stdout.rows || 24, phase: phaseAt(ms), project, hubTools, ...(caps ? { img: { cellW: caps.cellW, cellH: caps.cellH } } : {}) });
+      stdout.write("\x1b[H" + r.lines.map((l) => `${l}\x1b[K`).join("\n") + "\x1b[J");
+      display?.update(r.image, ms);
+    };
+    const stop = () => {
+      clearInterval(timer);
+      stdin.off("data", onData);
+      stdout.off("resize", draw);
+      stdin.setRawMode(false);
+      stdin.pause();
+      display?.clear();
+      stdout.write("\x1b[?25h\x1b[?1049l");
+    };
+    const onData = (buf: Buffer) => {
+      for (const k of parseKeys(buf.toString("utf8"))) {
+        const r = paneKey(s, k);
+        s = r.state;
+        if (r.action) {
+          stop();
+          return resolve({ state: s, action: r.action });
+        }
+      }
+      draw();
+    };
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J");
+    stdin.on("data", onData);
+    stdout.on("resize", draw);
+    const timer = setInterval(draw, 70);
+    draw();
+  });
+}
+
+/** Run a command in this pane (inherited stdio). SIGTERM and SIGHUP go on to the child, so closing the pane doesn't orphan it. */
+export function runCommand(argv: string[], o: { cwd: string; env?: Record<string, string> }): Promise<"ended" | "could not start" | "terminated"> {
+  return new Promise((resolve) => {
+    let hit = false;
+    const keep = () => {};
+    const handlers = (["SIGTERM", "SIGHUP"] as const).map((sig) => {
+      const h = () => {
+        hit = true;
+        c.kill(sig);
+      };
+      process.on(sig, h);
+      return [sig, h] as const;
+    });
+    process.on("SIGINT", keep);
+    const done = (how: "ended" | "could not start" | "terminated") => {
+      process.off("SIGINT", keep);
+      for (const [sig, h] of handlers) process.off(sig, h);
+      resolve(hit ? "terminated" : how);
+    };
+    const c = spawn(argv[0], argv.slice(1), { cwd: o.cwd, stdio: "inherit", env: { ...process.env, ...o.env } });
+    c.on("error", () => done("could not start"));
+    c.on("exit", () => done("ended"));
+  });
+}
+
+export async function runAgentPane(d: PaneDeps): Promise<number> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("The agent pane needs a terminal.");
+  const list = choices(d.has ?? onPath);
+  const first = paneInit(list, loadSettings(d.settingsFile), { agent: d.agent, start: d.start });
+  const [mcpNode, mcpCli] = selfArgv([], { cli: d.cli });
+  const mcp = d.config ? hubMcpConfig(mcpNode, mcpCli, d.config) : undefined;
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  const caps = await probeImages();
+  process.stdin.setRawMode(false);
+  process.stdin.pause();
+  let state = first.state;
+  let action: PaneAction | undefined = first.action;
+  for (;;) {
+    if (!action) ({ state, action } = await selectLoop(state, d.project, caps, mcp !== undefined));
+    if (action.kind === "close") {
+      process.stdout.write(TERMINAL_RESET);
+      return 0;
+    }
+    const spec = findSpec(action.agent)!;
+    const save = settingsOnRun(action, loadSettings(d.settingsFile));
+    if (save) saveSettings(save, d.settingsFile);
+    process.stdout.write("\x1b[2J\x1b[H");
+    const l = spec.launch(action.bypass, mcp);
+    const how = await runCommand(l.argv, { cwd: d.repo, ...(l.env ? { env: l.env } : {}) });
+    process.stdout.write(TERMINAL_RESET);
+    if (how === "terminated") return 0;
+    state = paneEnded(state, spec.label, how);
+    action = undefined;
+  }
+}

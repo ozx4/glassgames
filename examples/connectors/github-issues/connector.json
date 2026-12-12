@@ -1,0 +1,27 @@
+{
+  "protocol": 1,
+  "name": "github-issues",
+  "version": "1.0.0",
+  "title": "GitHub Issues",
+  "description": "A GitHub repo's issues as the project's tasks, through the gh CLI. Claim is assign; state is carried by state:* labels; refs are labels.",
+  "license": "MIT",
+  "entry": ["node", "connector.mjs"],
+  "commands": {
+    "check": { "timeout_s": 30 },
+    "list": { "timeout_s": 60 },
+    "claim": { "timeout_s": 30 },
+    "release": { "timeout_s": 30 },
+    "move": { "timeout_s": 60 },
+    "open": { "timeout_s": 90 }
+  },
+  "config_schema": {
+    "type": "object",
+    "required": ["repo"],
+    "properties": {
+      "repo": { "type": "string", "maxLength": 201, "description": "The repository, owner/name." },
+      "implicit_refs": { "type": "array", "description": "Refs every issue of this repo carries, like [\"repo:example-game\"], so the hub's project refs find them without labels." },
+      "only_label": { "type": "string", "maxLength": 50, "description": "When set, only issues with this label are tasks, and new tasks get it." }
+    }
+  },
+  "credentials": [{ "name": "token", "description": "A GitHub token for gh (GH_TOKEN). Leave it out to use the gh sign-in of the user the hub runs as." }]
+}

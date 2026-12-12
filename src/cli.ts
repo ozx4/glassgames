@@ -1,0 +1,444 @@
+#!/usr/bin/env node
+// ggd: GlassGames' command line, for people and their agents.
+//
+//   ggd workspace open [--setup] [--reopen] [--agent X]  the multi-terminal Rex workspace: the agent and the studio
+//                      [--remote user@host --repo PATH | --local]   (remote: the shared studio over SSH; the agent in your own clone)
+//   ggd studio [--open ASSET] [--mode claims]            the studio: overview, phases, claims, features, assets, world…
+//   ggd features [--full]                                the Feature Dump, most liked first
+//   ggd feature add TITLE [--pitch TEXT]                 add an idea (you like it)
+//   ggd feature like|dislike|unvote ID                   vote on an idea (ID: its last 4+ characters)
+//   ggd feature comment ID TEXT                          comment on an idea
+//   ggd feature show ID                                  an idea with its votes and comments
+//   ggd task add TITLE [--next TEXT] [--phase N] [--parent ID]  add a task (--parent: a sub-task)
+//   ggd task list [--all] [--json]                       the tasks, who holds them (--all: done ones too)
+//   ggd task claim|release ID [--minutes N]              take a task for a while (a lease), or give it back
+//   ggd task move ID STATE [--next TEXT]                 STATE: active, ready, blocked, backlog, done, dropped
+//   ggd task status                                      where the tasks live, and whether that is set up
+//   ggd list [--at REF]                                  every asset, with its frames and timing
+//   ggd shot ASSET [--frame N] [--plate P] [--zoom N]    a PNG of a frame, a strip (--strip) or a scene moment (--time S)
+//   ggd check [--at REF] [--json]                        asset checks (exit 1 on an error)
+//   ggd diff [FROM] [TO] [--json] [--show N]             what changed in the art (default: HEAD → uncommitted)
+//   ggd export [--at REF] [-o DIR]                       sprite sheet: atlas.png + atlas.json
+//   ggd live [HOST:PORT]                                 watch a running game's stream in this terminal
+//   ggd view [--open ASSET]                              the asset viewer, in this terminal
+//   ggd bridge install|status|uninstall                  on the owner's Mac: the shared studio's bridge, as a service
+//   ggd host up [--people LOGIN=ROLE,…] [--devices TAG=LOGIN,…] [--auth-key-file F] [--hostname N] [--tags tag:x] [--no-open]
+//                      host the shared studio in the background: the service, the container, the Tailscale sign-in
+//   ggd host status [--json]                             the service, Docker, the container, Tailscale, the mirror, who may join
+//   ggd host down|logs [--follow]|remove [--purge]       stop the container; its log; remove it (--purge: its data too)
+//   ggd host people add LOGIN ROLE|remove LOGIN|list     who may join (roles: viewer, dev, owner)
+//   ggd host devices add TAG LOGIN|remove TAG|list       tagged devices that count as a person (a tailnet that tags them)
+//   ggd host invite ROLE [--email ADDR] [--github USER] [--tailscale-api-key-file F]
+//                      bring a co-dev in: a one-use Tailscale share invite (and a GitHub repo invite with --github), and the one line to send them
+//   ggd host invite list|revoke ID                       invites waiting (accepted ones are let in with their role); revoke one
+//   ggd open                                             the studio: your workspace, after setting up first if this computer isn't yet
+//   ggd setup [--host | --join HOST] [--invite URL] [--yes] [--json] [--open-studio]    the one setup: host a studio or join one; resumable; see ggd skill show for the flags
+//   ggd setup status [--json]                            each setup step: done, needed, blocked, and the command that does it
+//   ggd skill show                                       a guide for coding agents: setting up and using GlassGames
+//   ggd serve                                            the web hub
+//   ggd mcp                                              the MCP server, for agents
+//   ggd sources                                          the sources in hub.json
+//   ggd init [--game PATH] [--asset-command CMD]         write a starter hub.json (--people login=role,… --force)
+//   ggd doctor                                           what this computer has: node, git, gh, the config, optional tools
+//   ggd save [MESSAGE] [--dir PATH]                      keep what you changed in the game folder (no git needed)
+//   ggd sync [--mine F|--theirs F] [--dir PATH]          save, bring in everyone's saves, share yours (the studio or GitHub)
+//   ggd changes [--dir PATH]                             what changed since your last save, and what isn't shared yet
+//   ggd history [N] [--dir PATH]                         the last saves: when, whose, what
+//   ggd --version
+//
+// Every command takes --config FILE (default: hub.json beside this repo, or in ~/.config when installed) and --source ID (default: the first).
+// ASSET is set/animation (trooper/run, grunt/alert, effects/blast) or scene/ID (scene/enabled).
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { buildAtlas } from "./core/atlas.ts";
+import { diffAssets, diffPicture } from "./core/diff.ts";
+import { lintAssets, type Finding } from "./core/lint.ts";
+import { load } from "./core/load.ts";
+import { assetKeys, shot } from "./core/shot.ts";
+import { loadConfig } from "./config.ts";
+import { describeFeature, findByTail, findFeature, localDump } from "./project/features.ts";
+import { STATES, tree, Unavailable, type State } from "./project/provider.ts";
+import { describeItems, flatten, workProvider, workRefs } from "./project/work.ts";
+import { RunError } from "./run.ts";
+import { defaultConfig, packaged, readAsset, version } from "./self.ts";
+import { Sources } from "./sources.ts";
+import { png, type Ground } from "./view/draw.ts";
+
+
+export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
+  const pos: string[] = [];
+  const opt: Record<string, string | true> = {};
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio"]);
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    // After "--" every word is plain text (a comment that starts with "--").
+    if (a === "--") {
+      pos.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a === "-o") opt.o = argv[++i] ?? "";
+    else if (a.startsWith("--")) {
+      const [k, v] = a.slice(2).split(/=(.*)/s);
+      if (v !== undefined) opt[k] = v;
+      else if (flags.has(k) && !(k === "show" && /^\d+$/.test(argv[i + 1] ?? ""))) opt[k] = true;
+      else opt[k] = argv[++i] ?? "";
+    } else pos.push(a);
+  }
+  return { pos, opt };
+}
+
+/** Show a PNG in this terminal, if it draws Kitty images (Rex, Ghostty, Kitty, WezTerm). */
+export function inlineImage(bytes: Buffer): string {
+  const b64 = bytes.toString("base64");
+  let out = "";
+  for (let at = 0; at < b64.length; at += 4096) {
+    const more = at + 4096 < b64.length ? 1 : 0;
+    out += at === 0 ? `\x1b_Ga=T,f=100,q=2,m=${more};${b64.slice(at, at + 4096)}\x1b\\` : `\x1b_Gm=${more};${b64.slice(at, at + 4096)}\x1b\\`;
+  }
+  return `${out}\n`;
+}
+
+const canShow = () => process.stdout.isTTY && /^(rex|ghostty|kitty|wezterm)/i.test(process.env.TERM_PROGRAM ?? process.env.TERM ?? "");
+const num = (v: string | true | undefined): number | undefined => (typeof v === "string" && v !== "" && !Number.isNaN(Number(v)) ? Number(v) : undefined);
+const str = (v: string | true | undefined): string | undefined => (typeof v === "string" && v !== "" ? v : undefined);
+const GROUNDS = ["dark", "light", "checker"];
+
+function describe(f: Finding): string {
+  const mark = f.level === "error" ? "✗" : f.level === "warn" ? "!" : "·";
+  return `${mark} ${f.asset}${f.frames ? ` (frame${f.frames.length > 1 ? "s" : ""} ${f.frames.join(", ")})` : ""}: ${f.message} [${f.rule}]`;
+}
+
+/** `ggd task ...`: the project's work, in whatever provider holds it. A missing GlassWitness or connector is said in a line. */
+async function taskCommand(cfg: ReturnType<typeof loadConfig>, sub: string, pos: string[], opt: Record<string, string | true>): Promise<number> {
+  const work = workProvider(cfg);
+  const refs = workRefs(cfg);
+  try {
+    if (sub === "status") {
+      console.log(`Tasks live in: ${work.label ?? "the project's work source"}${refs.length ? ` (refs ${refs.join(", ")})` : ""}`);
+      console.log(work.check ? await work.check() : `${flatten(await work.list(refs)).length} tasks`);
+      return 0;
+    }
+    if (sub === "add") {
+      const title = pos.join(" ");
+      if (!title) throw new Error("ggd task add TITLE [--next TEXT] [--phase N] [--parent ID]");
+      const phase = str(opt.phase);
+      if (phase !== undefined && !/^[\w-]{1,20}$/.test(phase)) throw new Error("--phase is a phase id like 1");
+      const parent = str(opt.parent) ? findByTail(flatten(await work.list(refs)), str(opt.parent)!, "task").id : undefined;
+      const state = str(opt.state) ?? "ready";
+      if (!(STATES as readonly string[]).includes(state)) throw new Error(`--state is one of ${STATES.join(", ")}`);
+      const id = await work.open(title, [...refs, ...(phase ? [`phase:${phase}`] : []), ...(parent ? [`parent:${parent}`] : [])], state as State, str(opt.next));
+      console.log(`Added ${id}`);
+      return 0;
+    }
+    const all = flatten(await work.list(refs));
+    if (sub === "list") {
+      const shown = opt.all === true ? all : all.filter((i) => i.state !== "done" && i.state !== "dropped");
+      if (opt.json) console.log(JSON.stringify(shown.map(({ children: _c, ...i }) => i), null, 2));
+      else console.log(shown.length ? describeItems(tree(shown), work.holder).join("\n") : "No tasks yet: ggd task add \"Draw the first slime\"");
+      return 0;
+    }
+    if (sub === "claim" || sub === "release" || sub === "move") {
+      const target = findByTail(all, pos.shift() ?? "", "task");
+      if (sub === "claim") {
+        const minutes = num(opt.minutes);
+        await work.claim(target.id, minutes);
+        console.log(`Claimed ${target.id}: ${target.title}`);
+      } else if (sub === "release") {
+        await work.release(target.id);
+        console.log(`Released ${target.id}: ${target.title}`);
+      } else {
+        const state = pos.shift() ?? "";
+        if (!(STATES as readonly string[]).includes(state)) throw new Error(`ggd task move ID STATE (${STATES.join(", ")})`);
+        await work.move(target.id, state as State, str(opt.next));
+        console.log(`${target.id}: ${state}`);
+      }
+      return 0;
+    }
+    throw new Error(`Unknown: task ${sub}. See: ggd help`);
+  } catch (e) {
+    if (e instanceof Unavailable) {
+      console.error(e.message);
+      return 1;
+    }
+    throw e;
+  }
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const { pos, opt } = parseArgs(argv);
+  const cmd = pos.shift() ?? "help";
+  if (cmd === "--version" || cmd === "version" || opt.version) {
+    console.log(version());
+    return 0;
+  }
+  if (cmd === "help" || opt.help) {
+    // The help is this file's opening comment.
+    const lines = (readAsset("src/cli.ts") ?? fs.readFileSync(new URL(import.meta.url))).toString("utf8").split("\n").slice(1);
+    process.stdout.write(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.slice(3)).join("\n") + "\n");
+    return 0;
+  }
+  // Each of these is its own program: a child `node` from source; in this process when packaged (a single
+  // executable has no script files to start). `bridge-serve` is the bridge itself, what the service runs.
+  type Script = [file: string, load?: () => Promise<unknown>];
+  const scripts: Record<string, Script> = {
+    view: ["view.ts", () => import("./view.ts")],
+    serve: ["server.ts", () => import("./server.ts")],
+    studio: ["studio/app.ts", () => import("./studio/app.ts")],
+    live: ["live/view.ts", () => import("./live/view.ts")],
+    "bridge-serve": ["bridge.ts", () => import("./bridge.ts")],
+  };
+  if (Object.hasOwn(scripts, cmd)) {
+    const [file, load] = scripts[cmd];
+    if (packaged) {
+      if (!load) throw new Error(`${cmd} isn't part of the packaged build`);
+      process.argv = [process.argv[0], process.argv[1] ?? process.argv[0], ...argv.slice(1)];
+      (globalThis as { __ggdEntry?: string }).__ggdEntry = file; // what the build's `import.meta.main` compares with
+      await load();
+      return await new Promise<number>(() => undefined); // it runs until it exits the process itself
+    }
+    return await new Promise<number>((resolve) => {
+      const c = spawn(process.execPath, [path.resolve(import.meta.dirname, file), ...argv.slice(1)], { stdio: "inherit" });
+      // A service manager stops this process; the program under it goes too.
+      for (const sig of ["SIGTERM", "SIGHUP"] as const) process.on(sig, () => c.kill(sig));
+      c.on("error", () => resolve(1));
+      c.on("exit", (code) => resolve(code ?? 1));
+    });
+  }
+  if (cmd === "init") {
+    const { initCommand } = await import("./init.ts");
+    const file = await initCommand({ game: str(opt.game), command: str(opt["asset-command"]), name: str(opt.name), people: str(opt.people), force: opt.force === true }, path.resolve(str(opt.config) ?? defaultConfig()));
+    console.log(`Wrote ${file}. Next: ggd doctor, then ggd list`);
+    return 0;
+  }
+  if (cmd === "save" || cmd === "sync" || cmd === "changes" || cmd === "history") {
+    // The git-less commands (src/save.ts): plain words over the game folder's own git.
+    const g = await import("./save.ts");
+    const dir = path.resolve(str(opt.dir) ?? process.cwd());
+    if (cmd === "save") {
+      console.log((await g.save(dir, pos.join(" ") || undefined)).text);
+      return 0;
+    }
+    if (cmd === "sync") {
+      // One file, or several separated by commas.
+      const files = (v: string | undefined) => (v ? v.split(",").map((f) => f.trim()).filter(Boolean) : []);
+      const r = await g.sync(dir, { mine: files(str(opt.mine)), theirs: files(str(opt.theirs)) });
+      console.log(r.text);
+      return r.code;
+    }
+    if (cmd === "changes") {
+      console.log(await g.changes(dir));
+      return 0;
+    }
+    const n = pos[0] === undefined ? 20 : Number(pos[0]);
+    if (!Number.isInteger(n) || n < 1) throw new Error("ggd history [N]: how many saves to show");
+    console.log(await g.history(dir, n));
+    return 0;
+  }
+  if (cmd === "doctor") {
+    const { doctor } = await import("./doctor.ts");
+    const svc = await import("./bridge_service.ts");
+    const host = await import("./host.ts");
+    const report = await doctor({ config: path.resolve(str(opt.config) ?? defaultConfig()), ...(process.platform === "win32" ? {} : { service: () => svc.status(), host: () => host.summary(host.realDeps()) }) });
+    console.log(report.lines.join("\n"));
+    return report.ok ? 0 : 1;
+  }
+  if (cmd === "host") {
+    // Hosting the shared studio on this computer: the background service, its Docker container, its Tailscale sign-in.
+    const { hostCommand } = await import("./host.ts");
+    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]) });
+  }
+  // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
+  if (cmd === "setup" || cmd === "open") {
+    if (cmd === "open" && pos.length) throw new Error("ggd open takes no words: it opens the studio, setting up first if needed");
+    const { realDeps, setupCommand } = await import("./setup.ts");
+    const setupOpt = {
+      host: opt.host === true, join: str(opt.join), yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),
+      assetCommand: str(opt["asset-command"]), tasks: str(opt.tasks), people: str(opt.people), githubUsers: str(opt["github-users"]), hostname: str(opt.hostname), tags: str(opt.tags), authKeyFile: str(opt["auth-key-file"]),
+      noOpen: opt["no-open"] === true, inviteGithub: opt["invite-github"] === true, applyTailscalePolicy: opt["apply-tailscale-policy"] === true, tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), tailnet: str(opt.tailnet),
+      invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, newWorkspace: opt["new-workspace"] === true,
+      openStudio: cmd === "open" || opt["open-studio"] === true,
+    };
+    // `--join` without a name is a typo, not "ask me": it would swallow the next flag.
+    if (opt.join === "" || opt.join === true) throw new Error("--join HOST: the studio's machine name");
+    return setupCommand(pos[0], setupOpt, realDeps());
+  }
+  if (cmd === "skill") {
+    if ((pos[0] ?? "show") !== "show") throw new Error("ggd skill show");
+    const { skillText } = await import("./skill.ts");
+    process.stdout.write(skillText());
+    return 0;
+  }
+  if (cmd === "mcp") {
+    const { serveMcp } = await import("./mcp.ts");
+    await serveMcp(str(opt.config));
+    return 0;
+  }
+  if (cmd === "bridge") {
+    // The owner's computer (a Mac or Linux): what the shared studio's container asks for, as a background service.
+    const svc = await import("./bridge_service.ts");
+    const sub = pos[0] ?? "status";
+    const config = path.resolve(str(opt.config) ?? defaultConfig());
+    if (sub === "install") {
+      const cfg = loadConfig(config);
+      console.log(`Installed ${svc.install({ config, ...(cfg.github ? { github: cfg.github } : {}) })}`);
+      if (process.platform === "linux") console.log(svc.LINGER_HINT);
+      // docker-compose.yml mounts ../hub-mirror beside a source checkout; anywhere else, it needs to be told.
+      if (cfg.github && packaged) console.log(`For docker compose: export HUB_MIRROR=${svc.mirrorRoot()}`);
+      await new Promise((r) => setTimeout(r, 1500));
+    } else if (sub === "uninstall") {
+      svc.uninstall();
+      console.log("Removed the bridge service.");
+      return 0;
+    } else if (sub !== "status") throw new Error("ggd bridge install|status|uninstall");
+    console.log(await svc.status());
+    return 0;
+  }
+  if (cmd === "workspace") {
+    const { projectInfo, runWorkspace } = await import("./workspace/run.ts");
+    const info = projectInfo(str(opt.config), loadConfig);
+    if (pos[0] === "setup") {
+      const { runSetup } = await import("./workspace/setup.ts");
+      await runSetup();
+      return 0;
+    }
+    // `ggd workspace open` opens it (as `ggd workspace` does); `ggd workspace setup` asks for the layout again.
+    if (pos[0] === "open") pos.shift();
+    if (pos[0] === "agent-pane") {
+      const { runAgentPane } = await import("./workspace/pane.ts");
+      const repo = str(opt.repo) ? path.resolve(str(opt.repo)!) : info.repo;
+      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}) }); // --repo means remote mode: no hub MCP
+    }
+    return runWorkspace({ agent: str(opt.agent), start: opt.start === true, reset: opt.reset === true, setup: opt.setup === true, reopen: opt.reopen === true, remote: str(opt.remote), local: opt.local === true, repo: str(opt.repo) }, info);
+  }
+  const cfg = loadConfig(str(opt.config) ?? defaultConfig());
+  const sources = new Sources(cfg);
+  if (cmd === "sources") {
+    for (const s of cfg.sources) console.log(`${s.id}\t${s.name}\t${s.repo}`);
+    return 0;
+  }
+  if (cmd === "task" || cmd === "tasks") return taskCommand(cfg, cmd === "tasks" ? "list" : (pos.shift() ?? "list"), pos, opt);
+  if (cmd === "features" || cmd === "feature") {
+    const f = localDump(cfg);
+    if (!f) throw new Error("hub.json has no project, so there is no Feature Dump.");
+    const sub = cmd === "features" ? "list" : (pos.shift() ?? "list");
+    const list = await f.dump.list(f.me);
+    if (sub === "list") {
+      console.log(list.length ? list.map((x) => describeFeature(x, opt.full === true)).join(opt.full === true ? "\n\n" : "\n") : "The Feature Dump is empty: ggd feature add \"a weapon crafting system\"");
+      return 0;
+    }
+    if (sub === "add") {
+      const title = pos.join(" ");
+      if (!title) throw new Error("ggd feature add TITLE [--pitch TEXT]");
+      console.log(`Added ${await f.dump.add(title, f.me, str(opt.pitch) ?? "")}`);
+      return 0;
+    }
+    const target = findFeature(list, pos.shift() ?? "");
+    if (sub === "show") return console.log(describeFeature(target, true)), 0;
+    if (sub === "like" || sub === "dislike" || sub === "unvote") {
+      const fb = await f.dump.vote(target.id, f.me, sub === "like" ? 1 : sub === "dislike" ? -1 : 0);
+      console.log(`${target.title}: ▲${[...fb.votes.values()].filter((v) => v === 1).length} ▼${[...fb.votes.values()].filter((v) => v === -1).length}`);
+      return 0;
+    }
+    if (sub === "comment") {
+      const t = pos.join(" ");
+      if (!t) throw new Error("ggd feature comment ID TEXT");
+      await f.dump.comment(target.id, f.me, t);
+      console.log(`Commented on ${target.title}.`);
+      return 0;
+    }
+    throw new Error(`Unknown: feature ${sub}. See: ggd help`);
+  }
+  const id = str(opt.source) ?? cfg.sources[0]?.id;
+  if (!id || !sources.find(id)) throw new Error(`No source "${id ?? ""}" in hub.json. See: ggd sources`);
+  const at = str(opt.at);
+
+  if (cmd === "list") {
+    const { assets, built } = await load(sources, id, at, { build: true });
+    console.log(`${assets.name} at ${built.commit}`);
+    for (const it of assets.items) {
+      if (it.kind === "header") console.log(`\n${it.label}`);
+      else if (it.kind === "anim") console.log(`  ${it.anim.key.padEnd(26)} ${String(it.anim.frames[0].length).padStart(3)} frames · ${Math.round(it.anim.secs * 1000)} ms${it.anim.loop ? " · loops" : ""}${it.anim.variants.length > 1 ? ` · ${it.anim.variants.length} plates` : ""}`);
+      else console.log(`  ${it.scene.key.padEnd(26)} ${String(it.scene.count).padStart(3)} frames · ${it.scene.fps} fps · ${it.scene.w} × ${it.scene.h}`);
+    }
+    return 0;
+  }
+
+  if (cmd === "shot") {
+    const key = pos[0];
+    if (!key) throw new Error("Which asset? For example: ggd shot trooper/run --strip");
+    const ground = str(opt.ground);
+    if (ground && !GROUNDS.includes(ground)) throw new Error(`--ground is one of ${GROUNDS.join(", ")}`);
+    const { assets } = await load(sources, id, at, { build: true });
+    const { pic, label } = shot(assets, key, { frame: num(opt.frame), plate: str(opt.plate), zoom: num(opt.zoom), mirror: !!opt.mirror, strip: !!opt.strip, time: num(opt.time), ground: ground as Ground | undefined });
+    const bytes = png(pic);
+    const file = path.resolve(str(opt.o) ?? path.join(os.tmpdir(), `glassgames-${key.replace(/[^\w-]+/g, "-")}${opt.strip ? "-strip" : ""}.png`));
+    fs.writeFileSync(file, bytes);
+    if (opt.show || canShow()) process.stdout.write(inlineImage(bytes));
+    console.log(`${file}\n${label}, ${pic.w} × ${pic.h} px`);
+    return 0;
+  }
+
+  if (cmd === "check") {
+    const { assets, manifest, built } = await load(sources, id, at, { build: true });
+    const findings = lintAssets(assets, manifest.palette);
+    if (opt.json) console.log(JSON.stringify({ commit: built.commit, findings }, null, 2));
+    else {
+      console.log(`${assets.name} at ${built.commit}: ${findings.filter((f) => f.level === "error").length} errors, ${findings.filter((f) => f.level === "warn").length} warnings, ${findings.filter((f) => f.level === "info").length} notes`);
+      for (const f of findings) console.log(describe(f));
+    }
+    return findings.some((f) => f.level === "error") ? 1 : 0;
+  }
+
+  if (cmd === "diff") {
+    const from = pos[0] ?? "HEAD";
+    const to = pos[1];
+    const before = await load(sources, id, from, { build: true });
+    const after = await load(sources, id, to, { build: true });
+    const d = diffAssets(before.assets, after.assets, before.manifest.palette, after.manifest.palette);
+    if (opt.json) {
+      console.log(JSON.stringify({ from: before.built.commit, to: after.built.commit, ...d }, null, 2));
+      return 0;
+    }
+    console.log(`${from} (${before.built.commit.slice(0, 7)}) → ${to ?? "uncommitted changes"} (${after.built.commit.slice(0, 7)}): ${d.changes.length} changed, ${d.unchanged} unchanged${d.paletteChanged ? `, ${d.paletteChanged} palette colors changed` : ""}`);
+    for (const c of d.changes) {
+      const where = c.top.length ? ` (most: frame ${c.top[0].frame}${c.top[0].variant ? `, plate ${c.top[0].variant}` : ""}, ${c.top[0].changedPixels} px)` : "";
+      console.log(`  ${c.status.padEnd(8)} ${c.key.padEnd(26)} ${c.changedFrames}/${c.totalFrames} frames${where}`);
+    }
+    const show = opt.show === true ? 3 : num(opt.show) ?? (canShow() ? 2 : 0);
+    for (const c of d.changes.filter((c) => c.status === "changed").slice(0, show)) {
+      const pic = diffPicture(before.assets, after.assets, c.key, c.top[0].frame, c.top[0].variant, c.kind === "scene" ? 2 : 4);
+      if (!pic) continue;
+      console.log(`\n${c.name}, frame ${c.top[0].frame}: before · after · what changed`);
+      process.stdout.write(inlineImage(png(pic)));
+    }
+    return 0;
+  }
+
+  if (cmd === "export") {
+    const { assets, built } = await load(sources, id, at, { build: true });
+    const dir = path.resolve(str(opt.o) ?? path.join(process.cwd(), "atlas"));
+    fs.mkdirSync(dir, { recursive: true });
+    const atlas = buildAtlas(assets);
+    fs.writeFileSync(path.join(dir, "atlas.png"), atlas.png);
+    fs.writeFileSync(path.join(dir, "atlas.json"), `${JSON.stringify(atlas.json, null, 1)}\n`);
+    const unique = new Set(Object.values(atlas.json.frames).map((f) => `${f.frame.x},${f.frame.y}`)).size;
+    console.log(`${dir}/atlas.png (${atlas.json.meta.size.w} × ${atlas.json.meta.size.h}) and atlas.json: ${Object.keys(atlas.json.frames).length} frames (${unique} distinct), ${atlas.json.meta.frameTags.length} tags, from ${built.commit.slice(0, 7)}`);
+    return 0;
+  }
+
+  throw new Error(`Unknown command "${cmd}". See: ggd help`);
+}
+
+if (import.meta.main) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (e) => {
+      console.error(e instanceof RunError ? `${e.message}\n  ${e.detail.slice(0, 600)}` : (e as Error).message);
+      process.exit(2);
+    },
+  );
+}
+
+export { assetKeys };

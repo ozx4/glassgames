@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "log.schema.json",
+  "title": "log frame: connector to hub",
+  "type": "object",
+  "required": ["t", "msg"],
+  "properties": {
+    "t": { "const": "log" },
+    "level": { "enum": ["debug", "info", "warn", "error"], "default": "info" },
+    "msg": { "type": "string" }
+  }
+}

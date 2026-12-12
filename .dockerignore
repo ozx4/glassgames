@@ -1,0 +1,7 @@
+.git
+node_modules
+data
+hub.json
+docker/hub.json
+docker/secrets
+test

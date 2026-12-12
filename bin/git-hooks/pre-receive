@@ -1,0 +1,5 @@
+#!/bin/sh
+# The one hook of a push into the shared studio (src/studio/session.ts runs git receive-pack with this folder as its
+# hooks): the new commits go to the host through the bridge (src/shared_hook.ts), which applies them or says why not.
+# The push is accepted here only when the host has taken it.
+exec /usr/local/bin/node /app/src/shared_hook.ts

@@ -1,0 +1,17 @@
+# On a Linux host, with docker-compose.yml:
+#
+#   ggd bridge install          first: it makes the socket's folder (Docker would make a root-owned one)
+#   export STUDIO_UID=$(id -u)
+#   docker compose -f docker-compose.yml -f docker/compose.linux.yml up -d --build
+#
+# A container on Linux can't reach the host's loopback, where the bridge listens on a Mac. There `ggd bridge install`
+# makes the bridge listen on a socket in your runtime folder instead ($XDG_RUNTIME_DIR/glassgames/bridge.sock, mode
+# 0600), and this mounts that folder. The studio user is built with your uid, so it can open the socket; the builder
+# (code from the game's repo) can't. In docker/hub.json set "shared": { "bridge": "unix:/run/bridge/bridge.sock", … }.
+services:
+  hub:
+    build:
+      args:
+        STUDIO_UID: "${STUDIO_UID:?set STUDIO_UID to your uid: export STUDIO_UID=$(id -u)}"
+    volumes:
+      - "${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR isn't set: log in to a desktop or SSH session, or enable lingering}/glassgames:/run/bridge:ro"

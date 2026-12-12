@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "glassgames/assets@1",
+  "title": "GlassGames asset manifest, format glassgames/assets@1",
+  "description": "What a game's art exporter prints on stdout. JSON Schema covers the shape; the rules in docs/spec/assets-1.md (picture sizes, palette use, id uniqueness, totals) need code and are listed there.",
+  "type": "object",
+  "required": ["format", "name", "palette", "groups", "scenes"],
+  "properties": {
+    "format": { "const": "glassgames/assets@1" },
+    "name": { "$ref": "#/$defs/text120" },
+    "clear": {
+      "description": "The palette index that means transparent. Default 255. Must be at least the palette's length.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255,
+      "default": 255
+    },
+    "palette": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 255,
+      "items": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+    },
+    "paletteNames": {
+      "description": "Optional. Exactly one name per palette color.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/text64" }
+    },
+    "groups": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/group" } },
+    "scenes": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/scene" } }
+  },
+  "$defs": {
+    "text120": {
+      "description": "At most 120 UTF-16 code units; no control, invisible formatting, line or paragraph separator, or surrogate characters.",
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}]*$"
+    },
+    "text64": {
+      "description": "Like text120, at most 64.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}]*$"
+    },
+    "text80": {
+      "description": "Like text120, at most 80.",
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}]*$"
+    },
+    "id": {
+      "description": "Letters, digits, underscore and dash (ASCII), at most 64.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "repoPath": {
+      "description": "A path inside the game repo, at most 200 characters, with no '..' segment (the '..' rule is in the prose).",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$"
+    },
+    "group": {
+      "type": "object",
+      "required": ["id", "name", "variants", "anims"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id", "not": { "const": "scene" } },
+        "name": { "$ref": "#/$defs/text120" },
+        "variants": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/text64" } },
+        "anims": { "type": "array", "minItems": 1, "maxItems": 512, "items": { "$ref": "#/$defs/anim" } },
+        "source": { "$ref": "#/$defs/repoPath" }
+      }
+    },
+    "anim": {
+      "type": "object",
+      "required": ["id", "name", "secs", "loop", "frames"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/text120" },
+        "secs": { "description": "Seconds per frame.", "type": "number", "minimum": 0.001, "maximum": 60 },
+        "loop": { "type": "boolean" },
+        "frames": {
+          "description": "One list of frames per variant, in the group's variants order. The count must equal the group's variants count.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "type": "array", "minItems": 1, "maxItems": 1024, "items": { "$ref": "#/$defs/frame" } }
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "required": ["w", "h", "ax", "ay", "px"],
+      "properties": {
+        "w": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "h": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "ax": { "description": "Anchor x, in pixels from the frame's left edge: the point that stands on the ground.", "type": "integer", "minimum": -4096, "maximum": 8192 },
+        "ay": { "description": "Anchor y, in pixels from the frame's top edge.", "type": "integer", "minimum": -4096, "maximum": 8192 },
+        "px": {
+          "description": "Base64 of raw deflate (RFC 1951, no zlib or gzip header) of exactly w*h bytes, one palette index per pixel, row by row from the top left.",
+          "type": "string",
+          "maxLength": 67108864,
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "scene": {
+      "type": "object",
+      "required": ["id", "name", "w", "h", "fps", "frames", "delta", "pixels"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/text120" },
+        "w": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "h": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "fps": { "type": "integer", "minimum": 1, "maximum": 240 },
+        "frames": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "loopFrom": { "description": "Frame (0-based) where playback restarts after the last. Must be less than frames.", "type": "integer", "minimum": 0 },
+        "delta": { "const": "xor" },
+        "pixels": {
+          "description": "Base64 of raw deflate of exactly w*h*frames bytes: every frame's w*h bytes one after another, each frame stored XOR the frame before it (the first against all zeros).",
+          "type": "string",
+          "maxLength": 268435456,
+          "contentEncoding": "base64"
+        },
+        "source": { "$ref": "#/$defs/repoPath" },
+        "markers": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": ["frame", "label"],
+            "properties": {
+              "frame": { "description": "0-based; must be less than the scene's frames.", "type": "integer", "minimum": 0 },
+              "label": { "$ref": "#/$defs/text80" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

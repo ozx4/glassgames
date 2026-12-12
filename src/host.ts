@@ -1,0 +1,637 @@
+// `ggd host`: host the shared studio in the background, like a server that is just there.
+//
+//   ggd host up        make sure everything is running (first run: the container, its config, the sign-in)
+//   ggd host status    one line each: service, Docker, container, Tailscale, mirror, people
+//   ggd host down      stop the container (everything else stays)
+//   ggd host logs      the container's log
+//   ggd host remove    remove the container and the host state
+//   ggd host people    add LOGIN ROLE | remove LOGIN | list
+//   ggd host devices   add TAG LOGIN | remove TAG | list    (a tailnet that tags its people's devices)
+//   ggd host invite    ROLE [--email A] [--github U] [--tailscale-api-key-file F] | list | revoke ID    (a one-line invite for a co-dev)
+//
+// Docker stays the isolation boundary (SECURITY.md); this only drives it, so hosting is one command. Every call to
+// Docker or the system goes through deps.run, and the pieces that decide (host_core.ts) are pure. What is on disk
+// (the host state) is in host_state.ts; the service that keeps the container up is host_supervisor.ts.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline/promises";
+import { ensure as ensureService, linuxSocket, mirrorRoot, probe, type Probe } from "./bridge_service.ts";
+import { loadConfig, parseConfig, type HubConfig } from "./config.ts";
+import {
+  buildArgs, buildStatus, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
+  runArgs, runKey, TAILSCALE_VOLUME, validLogin, validRole, validTag, type Inspected, type RunSettings, type StatusReport, type TailscaleView,
+} from "./host_core.ts";
+import { firstLine, realRun, type Run } from "./host_run.ts";
+import { ensureDir, files, hostDir, readMirror, readState, withFresh, writePrivate, writeState, type HostState } from "./host_state.ts";
+import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
+import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
+import { realFetch, type Fetch } from "./setup_tailscale.ts";
+import { contextFiles, contextHash, CONTEXT_ASSET, decodeContext, extractContext, type ContextFile } from "./host_context.ts";
+import { HUB_ROOT, packaged, readAsset, version } from "./self.ts";
+
+const PORT = 8791;
+
+export interface HostOptions {
+  /** The owner's hub.json. */
+  config: string;
+  people?: string;
+  /** "tag:a=login,...": tagged devices that count as a person. */
+  devices?: string;
+  authKeyFile?: string;
+  hostname?: string;
+  tags?: string;
+  noOpen?: boolean;
+  json?: boolean;
+  follow?: boolean;
+  purge?: boolean;
+  /** `ggd host invite`: who it is for, and the Tailscale user API key file (its path is kept, never the key). */
+  email?: string;
+  github?: string;
+  tailscaleApiKeyFile?: string;
+  /** Setup has recorded the tailnet policy as done: `up` doesn't print the lines to add. */
+  policyDone?: boolean;
+}
+
+export interface HostDeps {
+  run: Run;
+  /** The Tailscale API (invites). */
+  fetch: Fetch;
+  out: (line: string) => void;
+  platform: "darwin" | "linux";
+  home: string;
+  env: NodeJS.ProcessEnv;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  /** A person is at the terminal: ask a question, open a link. */
+  tty: boolean;
+  ask: (question: string) => Promise<string>;
+  uid: number;
+  packaged: boolean;
+  version: string;
+  /** The image's build context: the source tree, or (packaged) the folder the embedded context is extracted to. `hash` names the code in it. */
+  context: { dir: () => string; hash: () => string };
+  /** The folder the bridge keeps the game repo's mirror in (the container mounts it read-only). */
+  mirrorRoot: string;
+  service: { ensure: (t: { config: string; game?: string }) => Promise<"unchanged" | "installed">; probe: () => Promise<Probe> };
+  /** How long to wait, in milliseconds: for Docker to start, the bridge to answer, a person to sign in. */
+  wait: { docker: number; service: number; login: number; poll: number };
+}
+
+/** The build context: the source tree, or the files embedded in the executable, extracted on first use. */
+function realContext(): HostDeps["context"] {
+  let files: ContextFile[] | undefined;
+  const load = (): ContextFile[] => {
+    if (files) return files;
+    if (!packaged) return (files = contextFiles(HUB_ROOT));
+    const asset = readAsset(CONTEXT_ASSET);
+    if (!asset) throw new Error("this ggd has no embedded build context: it was built wrong");
+    return (files = decodeContext(asset.toString("utf8")));
+  };
+  return { dir: () => (packaged ? extractContext(load()) : HUB_ROOT), hash: () => contextHash(load()) };
+}
+
+export function realDeps(): HostDeps {
+  const platform = process.platform;
+  if (platform !== "darwin" && platform !== "linux") throw new Error("ggd host is for a Mac or Linux computer");
+  return {
+    run: realRun,
+    fetch: realFetch,
+    out: (l) => console.log(l),
+    platform,
+    home: os.homedir(),
+    env: process.env,
+    now: Date.now,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    tty: !!process.stdin.isTTY && !!process.stdout.isTTY,
+    ask: async (q) => {
+      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        return (await rl.question(q)).trim();
+      } finally {
+        rl.close();
+      }
+    },
+    uid: process.getuid?.() ?? -1,
+    packaged,
+    version: version(),
+    context: realContext(),
+    mirrorRoot: mirrorRoot(os.homedir()),
+    service: { ensure: (t) => ensureService({ ...t, port: PORT }), probe: () => probe({ port: PORT }) },
+    wait: { docker: 120_000, service: 30_000, login: 120_000, poll: 2_000 },
+  };
+}
+
+const must = (r: { ok: boolean; err: string }, what: string): void => {
+  if (!r.ok) throw new Error(`${what}: ${firstLine(r.err) || "failed"}`);
+};
+
+// ---------- Docker ----------
+
+type RunDeps = Pick<HostDeps, "run">;
+
+const dockerUp = async (d: RunDeps): Promise<boolean> => (await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 })).ok;
+
+async function inspect(d: RunDeps): Promise<Inspected> {
+  const r = await d.run("docker", ["inspect", "--type", "container", CONTAINER], { timeoutMs: 20_000 });
+  return r.ok ? parseInspect(r.out) : { state: "missing" };
+}
+
+/** Docker reachable, or an error that says what to do. On a Mac a Docker Desktop that isn't running is started. */
+async function ensureDocker(d: HostDeps): Promise<void> {
+  const first = await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 });
+  if (first.ok) return;
+  if (first.missing) throw new Error(d.platform === "darwin" ? "Docker isn't installed: install Docker Desktop (https://www.docker.com/products/docker-desktop/), then run ggd host up again" : "Docker isn't installed: install Docker Engine (https://docs.docker.com/engine/install/), then run ggd host up again");
+  if (d.platform !== "darwin") throw new Error("Docker isn't running (or you can't use it). Start the engine: sudo systemctl enable --now docker; and let your user use it: sudo usermod -aG docker $USER (then log in again)");
+  d.out("Docker Desktop isn't running: starting it (open -a Docker)...");
+  must(await d.run("open", ["-a", "Docker"]), "couldn't start Docker Desktop");
+  const until = d.now() + d.wait.docker;
+  while (d.now() < until) {
+    await d.sleep(d.wait.poll);
+    if (await dockerUp(d)) {
+      d.out("Docker is up. Turn on \"Start Docker Desktop when you sign in\" (Docker Desktop > Settings > General), so the studio comes back after a restart.");
+      return;
+    }
+  }
+  throw new Error(`Docker Desktop didn't come up within ${Math.round(d.wait.docker / 1000)} seconds: open it by hand, then run ggd host up again`);
+}
+
+// ---------- the container's config ----------
+
+/** Write the container's hub.json (0600, in place, since the container mounts it); whether it changed. */
+function writeContainerConfig(dir: string, cfg: HubConfig, s: { people: HostState["people"]; devices?: HostState["devices"]; tags?: string[]; hostname: string; platform: "darwin" | "linux"; port: number }): boolean {
+  const config = containerConfig(cfg, s);
+  parseConfig(config, "/"); // what the container's own loader will accept
+  const text = `${JSON.stringify(config, null, 2)}\n`;
+  const file = files(dir).hubJson;
+  const same = fs.existsSync(file) && fs.readFileSync(file, "utf8") === text;
+  if (!same) writePrivate(file, text);
+  return !same;
+}
+
+const tagList = (v: string | undefined): string[] | undefined => (v === undefined ? undefined : v.split(",").map((t) => t.trim()).filter(Boolean));
+
+// ---------- host up ----------
+
+export async function up(o: HostOptions, d: HostDeps): Promise<number> {
+  if (!fs.existsSync(o.config)) throw new Error(`no hub.json at ${o.config}: ggd init writes one`);
+  const cfg = loadConfig(o.config);
+  if (!cfg.project) throw new Error("hub.json has no \"project\": the bridge has nothing to serve the shared studio");
+  const game = gameOf(cfg);
+  const dir = hostDir(d.env, d.home);
+  ensureDir(dir);
+  const prior = readState(dir);
+
+  // The people: what the owner passes, else what was kept, else the owner's own hub.json, else ask.
+  const people = { ...prior.people, ...(o.people ? parsePeople(o.people) : {}) };
+  if (Object.keys(people).length === 0) Object.assign(people, cfg.people);
+  if (Object.keys(people).length === 0 && d.tty) {
+    const answer = await d.ask("Who may join the studio? Tailscale logins and roles, like name@github=owner,friend@github=dev (empty for nobody yet): ");
+    if (answer) Object.assign(people, parsePeople(answer));
+  }
+  if (Object.keys(people).length === 0) d.out("Nobody is allowed in yet: ggd host people add LOGIN ROLE (roles: viewer, dev, owner).");
+  const hostname = o.hostname ?? prior.hostname ?? cfg.hosting?.hostname ?? DEFAULT_HOSTNAME;
+  const tags = tagList(o.tags) ?? prior.tags ?? cfg.hosting?.tags ?? [];
+  // The tagged devices that count as a person: what the owner passes, else what was kept, else the owner's hub.json.
+  const devices: Record<string, string> = { ...(prior.devices ?? {}), ...(o.devices ? parseDevices(o.devices) : {}) };
+  if (Object.keys(devices).length === 0) Object.assign(devices, cfg.devices ?? {});
+  for (const [tag, login] of Object.entries(devices)) {
+    if (tags.some((t) => t.toLowerCase() === tag.toLowerCase())) throw new Error(`${tag} is the studio's own tag, not a person's device`);
+    if (!Object.hasOwn(people, login)) d.out(`Devices tagged ${tag} are claimed for ${login}, who isn't among the people: they count for nobody.`);
+  }
+
+  await ensureDocker(d);
+
+  // The background service: the bridge, which also keeps this container up.
+  const ensured = await d.service.ensure({ config: o.config, game: game.name });
+  if (ensured === "installed") d.out("Installed the GlassGames service (the bridge).");
+  const bridge = await waitFor(d, d.wait.service, async () => (await d.service.probe()).answers);
+  if (!bridge) throw new Error(`the bridge isn't answering (${(await d.service.probe()).logs})`);
+  const tokenFile = path.join(cfg.dataDir, "bridge.token");
+  if (!(await waitFor(d, d.wait.service, async () => fs.existsSync(tokenFile)))) throw new Error(`the bridge hasn't made its token (${tokenFile})`);
+
+  // The image: built from the Dockerfile's context (the source tree, or the one inside a packaged ggd); a prebuilt one
+  // is pulled only once it is published.
+  const pull = d.packaged && PREBUILT_PUBLISHED;
+  const image = pull ? `${PREBUILT_IMAGE}:${d.version}` : `glassgames:${d.version}`;
+  if (pull) must(await d.run("docker", ["pull", image], { inherit: true }), "docker pull");
+  else {
+    d.out("Building the studio's image (the first build takes a few minutes)...");
+    must(await d.run("docker", buildArgs({ image, context: d.context.dir(), contextHash: d.context.hash(), platform: d.platform, uid: d.uid, ...(cfg.hosting ? { hosting: cfg.hosting } : {}) }), { inherit: true }), "docker build");
+  }
+  const imageId = (await d.run("docker", ["image", "inspect", "--format", "{{.Id}}", image])).out.trim();
+
+  // The config, and the auth key if the owner gave one (never printed; mounted as a file only root in the container sees).
+  // The service may have let someone in while Docker and the build ran: they stay.
+  Object.assign(people, withFresh(dir, prior, { enabled: false, people }).people);
+  const configChanged = writeContainerConfig(dir, cfg, { people, devices, tags, hostname, platform: d.platform, port: PORT });
+  if (o.authKeyFile) {
+    const key = fs.readFileSync(path.resolve(o.authKeyFile));
+    if (key.toString("utf8").trim().length === 0) throw new Error("the auth key file is empty");
+    writePrivate(files(dir).authKey, key);
+  }
+  const root = d.mirrorRoot;
+  fs.mkdirSync(root, { recursive: true });
+  const settings: RunSettings = {
+    image, platform: d.platform, hostname, tags, port: PORT, mirrorRoot: root, mirrorNames: [game.name], hubJson: files(dir).hubJson, tokenFile,
+    ...(fs.existsSync(files(dir).authKey) ? { authKeyFile: files(dir).authKey } : {}),
+    ...(d.platform === "linux" ? { socketDir: path.dirname(linuxSocket(d.home, d.env)) } : {}),
+  };
+
+  // The container: made when missing or when its image or settings changed; the volumes stay. The service must not
+  // make one meanwhile, so it is switched off while this does.
+  const next: HostState = { enabled: false, people, ...(Object.keys(devices).length ? { devices } : {}), ...(o.hostname ? { hostname: o.hostname } : prior.hostname ? { hostname: prior.hostname } : {}), ...(o.tags !== undefined ? { tags } : prior.tags ? { tags: prior.tags } : {}), run: settings };
+  // Read again at each write: the service may have accepted an invite meanwhile (people, pending invites).
+  writeState(dir, withFresh(dir, prior, next));
+  try {
+    await makeItRun(d, settings, configChanged, imageId);
+  } catch (e) {
+    // A failed step leaves the service as it was: a studio that was up stays looked after.
+    writeState(dir, withFresh(dir, prior, { ...next, enabled: prior.enabled }));
+    throw e;
+  }
+  writeState(dir, withFresh(dir, prior, { ...next, enabled: true }));
+
+  if (tags.length && !settings.authKeyFile) d.out(`The machine asks for ${tags.join(", ")}: your tailnet policy must let you own it (tagOwners, below) or the sign-in is refused.`);
+  await signIn(d, o);
+  return await printStatus(d, o, dir, o.policyDone ? [] : policy(people, devices, hostname, tags));
+}
+
+/** Make the container run with these settings: made when missing or stale, started when stopped, restarted for a new config. */
+async function makeItRun(d: HostDeps, settings: RunSettings, configChanged: boolean, imageId: string): Promise<void> {
+  const now = await inspect(d);
+  const stale = now.state !== "missing" && (now.key !== runKey(settings) || (imageId !== "" && now.imageId !== imageId));
+  if (now.state === "missing" || stale) {
+    if (stale) {
+      d.out(`Recreating ${CONTAINER} (its image or settings changed; the volumes stay)...`);
+      await d.run("docker", ["stop", CONTAINER], { timeoutMs: 60_000 });
+      must(await d.run("docker", ["rm", CONTAINER]), "docker rm");
+    } else d.out(`Starting ${CONTAINER}...`);
+    must(await d.run("docker", runArgs(settings), { timeoutMs: 120_000 }), "docker run");
+  } else if (now.state === "stopped") {
+    d.out(`Starting ${CONTAINER}...`);
+    must(await d.run("docker", ["start", CONTAINER]), "docker start");
+  } else if (configChanged) {
+    d.out("The config changed: restarting the container (this ends every session in the studio).");
+    must(await d.run("docker", ["restart", CONTAINER], { timeoutMs: 60_000 }), "docker restart");
+  }
+}
+
+async function waitFor(d: HostDeps, ms: number, ok: () => Promise<boolean>): Promise<boolean> {
+  const until = d.now() + ms;
+  for (;;) {
+    if (await ok()) return true;
+    if (d.now() >= until) return false;
+    await d.sleep(d.wait.poll);
+  }
+}
+
+/** Until the machine is online on the tailnet: show the sign-in link `tailscale up` makes, and open it if a person is here. */
+async function signIn(d: HostDeps, o: HostOptions): Promise<void> {
+  const until = d.now() + d.wait.login;
+  let shown: string | undefined;
+  for (;;) {
+    const ts = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+    if (ts?.online) return;
+    let url = ts?.authUrl;
+    if (!url && ts?.loginNeeded) {
+      const log = await d.run("docker", ["logs", "--tail", "200", CONTAINER], { timeoutMs: 20_000 });
+      url = loginUrl(`${log.out}\n${log.err}`);
+    }
+    if (url && url !== shown) {
+      shown = url;
+      d.out(`Sign the studio's machine in to your tailnet: ${url}`);
+      if (d.tty && !o.noOpen) await d.run(d.platform === "darwin" ? "open" : "xdg-open", [url]);
+    }
+    if (d.now() >= until) {
+      d.out(`Still waiting for the sign-in after ${Math.round(d.wait.login / 1000)} seconds: ggd host up carries on from here (or ggd host status).`);
+      return;
+    }
+    await d.sleep(d.wait.poll);
+  }
+}
+
+const policy = (people: HostState["people"], devices: HostState["devices"], hostname: string, tags: string[]): string[] => policyLines({ hostname, tags, sources: policySources(people, devices) });
+
+// ---------- host status ----------
+
+async function gather(d: HostDeps, dir: string): Promise<StatusReport> {
+  const state = readState(dir);
+  const docker = await dockerUp(d);
+  const container = docker ? await inspect(d) : ({ state: "missing" } as Inspected);
+  let tailscale: TailscaleView | undefined;
+  if (container.state === "running") tailscale = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+  const sv = await d.service.probe();
+  const mirror = readMirror(dir);
+  let contextHash: string | undefined;
+  let contextMissing = false;
+  try {
+    contextHash = d.context.hash();
+  } catch {
+    contextMissing = true;
+  }
+  return buildStatus({ ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker }, container, ...(tailscale ? { tailscale } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
+}
+
+async function printStatus(d: HostDeps, o: HostOptions, dir: string, extra: string[] = []): Promise<number> {
+  const report = await gather(d, dir);
+  if (o.json) {
+    const pending = readState(dir).invites ?? [];
+    d.out(JSON.stringify(pending.length ? { ...report.json, invites: pending } : report.json, null, 2));
+    return report.ok ? 0 : 1;
+  }
+  d.out("");
+  const pending = readState(dir).invites ?? [];
+  const lines = pending.length ? [...report.lines.slice(0, -1), `invites      ${pending.length} pending (ggd host invite list)`, ...report.lines.slice(-1)] : report.lines;
+  for (const l of lines) d.out(l);
+  if (extra.length) {
+    d.out("");
+    for (const l of extra) d.out(l);
+  }
+  return report.ok ? 0 : 1;
+}
+
+export async function status(o: HostOptions, d: HostDeps): Promise<number> {
+  const dir = hostDir(d.env, d.home);
+  const prior = readState(dir);
+  // Pending invites are looked at here, so an accepted one is let in the next time the host looks.
+  if (prior.invites?.length && prior.apiKeyFile) await checkNow(d, o, dir);
+  // People let in by an invite since the policy lines were last shown: show them once.
+  const s = readState(dir);
+  let extra: string[] = [];
+  if (s.policyDue && !o.json) {
+    extra = policy(s.people, s.devices, s.run?.hostname ?? s.hostname ?? DEFAULT_HOSTNAME, s.run?.tags ?? s.tags ?? []);
+    writeState(dir, { ...s, policyDue: false });
+  }
+  return printStatus(d, { ...o }, dir, extra);
+}
+
+// ---------- down, logs, remove ----------
+
+async function stopContainer(d: HostDeps): Promise<"stopped" | "not running" | "no docker"> {
+  if (!(await dockerUp(d))) return "no docker";
+  if ((await inspect(d)).state !== "running") return "not running";
+  must(await d.run("docker", ["stop", CONTAINER], { timeoutMs: 60_000 }), "docker stop");
+  return "stopped";
+}
+
+export async function down(_o: HostOptions, d: HostDeps): Promise<number> {
+  const dir = hostDir(d.env, d.home);
+  const s = readState(dir);
+  // First, so the service doesn't start it again.
+  if (s.enabled) writeState(dir, { ...s, enabled: false });
+  const r = await stopContainer(d);
+  d.out(r === "stopped" ? `Stopped ${CONTAINER}.` : r === "not running" ? `${CONTAINER} wasn't running.` : "Docker isn't reachable, so the container is as it was; the service will no longer start it.");
+  d.out("Its data, its Tailscale sign-in and the GlassGames service stay. ggd host up starts it again.");
+  return 0;
+}
+
+export async function logs(o: HostOptions, d: HostDeps): Promise<number> {
+  const r = await d.run("docker", ["logs", ...(o.follow ? ["--follow"] : []), "--tail", "500", CONTAINER], { inherit: true });
+  return r.ok ? 0 : 1;
+}
+
+export async function remove(o: HostOptions, d: HostDeps): Promise<number> {
+  const dir = hostDir(d.env, d.home);
+  if (!(await dockerUp(d))) {
+    d.out("Docker isn't reachable, so the container can't be removed: start Docker and run this again.");
+    return 1;
+  }
+  const s = readState(dir);
+  if (s.enabled) writeState(dir, { ...s, enabled: false });
+  if ((await inspect(d)).state !== "missing") {
+    await d.run("docker", ["stop", CONTAINER], { timeoutMs: 60_000 });
+    must(await d.run("docker", ["rm", CONTAINER]), "docker rm");
+    d.out(`Removed ${CONTAINER}.`);
+  }
+  if (o.purge) {
+    for (const v of [DATA_VOLUME, TAILSCALE_VOLUME]) {
+      const r = await d.run("docker", ["volume", "rm", v]);
+      if (r.ok) d.out(`Removed the volume ${v}.`);
+    }
+  } else d.out(`The volumes ${DATA_VOLUME} and ${TAILSCALE_VOLUME} stay (the studio's data and its Tailscale sign-in): --purge removes them too.`);
+  // Only a folder that is a host state: its state file is there.
+  if (path.basename(dir) === "host" && fs.existsSync(files(dir).state)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    d.out("Removed the host state (people, config, any auth key).");
+  }
+  d.out("The GlassGames service (the bridge) stays: your own studio uses it. ggd bridge uninstall removes it.");
+  return 0;
+}
+
+// ---------- host people ----------
+
+export async function people(sub: string, pos: string[], o: HostOptions, d: HostDeps): Promise<number> {
+  const dir = hostDir(d.env, d.home);
+  ensureDir(dir);
+  const s = readState(dir);
+  if (sub === "list") {
+    const all = Object.entries(s.people);
+    const tagsOf = (l: string): string => Object.entries(s.devices ?? {}).filter(([, x]) => x === l).map(([tag]) => tag).join(",");
+    d.out(all.length ? all.map(([l, r]) => `${l}\t${r}${tagsOf(l) ? `\ton devices ${tagsOf(l)}` : ""}`).join("\n") : "Nobody yet: ggd host people add LOGIN ROLE");
+    return 0;
+  }
+  if (sub === "add") {
+    const [login, role] = pos;
+    if (!login || !role) throw new Error("ggd host people add LOGIN ROLE (roles: viewer, dev, owner)");
+    s.people[validLogin(login)] = validRole(role);
+    d.out(`${validLogin(login)} may join as ${role}.`);
+  } else if (sub === "remove") {
+    const login = validLogin(pos[0]);
+    if (!Object.hasOwn(s.people, login)) throw new Error(`${login} isn't in the list (ggd host people list)`);
+    delete s.people[login];
+    // Their devices go with them: a claim for nobody would come back to life if the login were added again.
+    for (const [tag, l] of Object.entries(s.devices ?? {})) if (l === login) delete s.devices![tag];
+    if (s.devices && Object.keys(s.devices).length === 0) delete s.devices;
+    d.out(`${login} may no longer join.`);
+  } else throw new Error("ggd host people add LOGIN ROLE | remove LOGIN | list");
+  writeState(dir, s);
+  return applyPeople(d, o, dir, s, sub === "add");
+}
+
+// ---------- host devices ----------
+
+/** Tagged devices that count as a person: for a tailnet that tags its people's devices (they then have no login). */
+export async function devices(sub: string, pos: string[], o: HostOptions, d: HostDeps): Promise<number> {
+  const usage = "ggd host devices add TAG LOGIN | remove TAG | list";
+  const dir = hostDir(d.env, d.home);
+  ensureDir(dir);
+  const s = readState(dir);
+  const claims: Record<string, string> = { ...(s.devices ?? {}) };
+  if (sub === "list") {
+    const all = Object.entries(claims);
+    d.out(all.length ? all.map(([tag, l]) => `${tag}\t${l}`).join("\n") : `None: every person joins from an untagged device signed in as them (${usage})`);
+    return 0;
+  }
+  if (sub === "add") {
+    if (!pos[0] || !pos[1]) throw new Error(usage);
+    const tag = validTag(pos[0]);
+    const login = validLogin(pos[1]);
+    if (!Object.hasOwn(s.people, login)) throw new Error(`${login} isn't among the people: ggd host people add ${login} ROLE first`);
+    if ([...(s.run?.tags ?? s.tags ?? []), ...ownTagsIn(o.config)].some((t) => t.toLowerCase() === tag)) throw new Error(`${tag} is the studio's own tag, not a person's device`);
+    claims[tag] = login;
+    d.out(`Devices tagged ${tag} count as ${login}, who is now known only on the devices claimed for them.`);
+  } else if (sub === "remove") {
+    const tag = validTag(pos[0]);
+    if (!Object.hasOwn(claims, tag)) throw new Error(`${tag} isn't claimed (ggd host devices list)`);
+    delete claims[tag];
+    d.out(`Devices tagged ${tag} no longer count as anyone.`);
+  } else throw new Error(usage);
+  if (Object.keys(claims).length) s.devices = claims;
+  else delete s.devices;
+  writeState(dir, s);
+  return applyPeople(d, o, dir, s, sub === "add");
+}
+
+/** hub.json's hosting.tags, if it has any and loads. */
+function ownTagsIn(config: string): string[] {
+  try {
+    return loadConfig(config).hosting?.tags ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/** Write the container's config from the state, and restart the container if it changed and is running. */
+export async function applyPeople(d: Pick<HostDeps, "run" | "out">, o: Pick<HostOptions, "config">, dir: string, s: HostState, showPolicy: boolean): Promise<number> {
+  if (!s.run) {
+    d.out("Saved. ggd host up starts the studio with them.");
+    return 0;
+  }
+  // The container copies its config when it starts, and a studio session keeps its role until it ends.
+  const cfg = loadConfig(o.config);
+  const hostname = s.run.hostname;
+  if (writeContainerConfig(dir, cfg, { people: s.people, ...(s.devices ? { devices: s.devices } : {}), tags: s.run.tags, hostname, platform: s.run.platform, port: s.run.port }) && (await dockerUp(d)) && (await inspect(d)).state === "running") {
+    must(await d.run("docker", ["restart", CONTAINER], { timeoutMs: 60_000 }), "docker restart");
+    d.out("Restarted the container to apply it (this ended every session in the studio).");
+  } else d.out("Applied.");
+  if (showPolicy) {
+    d.out("");
+    for (const l of policy(s.people, s.devices, hostname, s.run.tags)) d.out(l);
+  }
+  return 0;
+}
+
+// ---------- host invite ----------
+
+/** Look at the pending invites now: an accepted one is added with its role and applied (the way `people add` applies it). */
+async function checkNow(d: HostDeps, o: HostOptions, dir: string): Promise<void> {
+  try {
+    await checkInvites({
+      dir, fetch: d.fetch, now: d.now, log: d.out,
+      apply: async (s) => {
+        await applyPeople(d, o, dir, s, true); // which shows the policy lines
+        const { policyDue: _shown, ...rest } = readState(dir);
+        writeState(dir, rest);
+      },
+    });
+  } catch (e) {
+    d.out(`invites: couldn't check: ${firstLine((e as Error).message)}`);
+  }
+}
+
+/** The studio's node ID, from its own Tailscale, or a plain reason it can't be had. */
+async function studioNodeId(d: HostDeps): Promise<string> {
+  if (!(await dockerUp(d))) throw new Error("Docker isn't reachable, so the studio can't be asked: start Docker, then run this again");
+  if ((await inspect(d)).state !== "running") throw new Error("the studio isn't running: ggd host up starts it, then run this again");
+  const ts = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+  if (!ts?.online) throw new Error("the studio's Tailscale isn't signed in yet: ggd host up shows the sign-in link, then run this again");
+  if (!ts.selfId) throw new Error("the studio's Tailscale didn't give its node ID (tailscale status --json has no Self.ID)");
+  return ts.selfId;
+}
+
+/** `ggd host invite ROLE [--email A] [--github U]`, `invite list`, `invite revoke ID`. */
+export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promise<number> {
+  const usage = "ggd host invite ROLE [--email ADDR] [--github GHUSER] [--tailscale-api-key-file PATH] | list | revoke ID";
+  const dir = hostDir(d.env, d.home);
+  ensureDir(dir);
+  const [first, second] = pos;
+  if (first === "list") {
+    if (readState(dir).apiKeyFile) await checkNow(d, o, dir);
+    const s = readState(dir);
+    d.out(s.invites?.length ? s.invites.map(describeInvite).join("\n") : "No invites waiting: ggd host invite ROLE makes one");
+    return 0;
+  }
+  const s = readState(dir);
+  if (first === "revoke") {
+    if (!second) throw new Error(usage);
+    validInviteId(second);
+    const k = keyFor(s, o.tailscaleApiKeyFile, path.resolve);
+    await revokeDeviceInvite({ fetch: d.fetch, key: k.key }, second);
+    dropInvite(dir, second);
+    d.out(`Revoked invite ${second}.`);
+    return 0;
+  }
+
+  // Running this is the person's explicit consent to create the share invite.
+  const role = validRole(first);
+  if (role === "owner") d.out("Warning: an owner can do everything in the studio, and whoever opens this link becomes one. Unless you really mean it, use dev: ggd host invite dev");
+  const email = o.email === undefined ? undefined : validEmail(o.email);
+  if (o.github !== undefined && !GH_USER.test(o.github)) throw new Error("--github is a GitHub username");
+  const cfg = loadConfig(o.config);
+  const k = keyFor(s, o.tailscaleApiKeyFile, path.resolve);
+  if (k.warn) d.out(`Warning: ${k.warn}`);
+  const nodeId = await studioNodeId(d);
+  const made = await createDeviceInvite({ fetch: d.fetch, key: k.key }, nodeId, email);
+  const hostname = s.run?.hostname ?? s.hostname ?? cfg.hosting?.hostname ?? DEFAULT_HOSTNAME;
+  // Recorded first: a failing GitHub invite below must not lose the Tailscale one.
+  recordInvite(dir, { id: made.id, device: nodeId, role, ...(email ? { email } : {}), ...(o.github ? { github: o.github } : {}), created: new Date(d.now()).toISOString() }, k.file);
+  d.out(`Made a single-use Tailscale invite for the studio's machine (${role}${email ? `, emailed to ${email}` : ""}). Whoever accepts it is added as a ${role} the next time ggd host looks (status, invite list, or the service within a few minutes).`);
+  d.out("Accepting it restarts the container, which ends every session in the studio.");
+  d.out("Anyone who holds the link can accept it and gets this role, so send it only to the person it is for.");
+  const permission = githubPermission(role);
+  if (o.github && permission) {
+    if (!cfg.github) d.out("hub.json has no \"github\": the repo invite wasn't sent.");
+    else {
+      const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", cfg.github, o.github, permission);
+      d.out(r.ok ? `Invited ${o.github} to ${cfg.github} on GitHub (${permission}): GitHub emails them.` : `GitHub refused the repo invite for ${o.github} (${firstLine(r.err) || "failed"}): send it yourself.`);
+    }
+  } else if (o.github) d.out(`${o.github}: an owner has the repo already, so no GitHub invite.`);
+  const shared = (() => {
+    try {
+      const g = gameOf(cfg);
+      return g.shared ? g.name : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const lines = joinLines({ hostname, ...(cfg.github ? { repo: cfg.github } : shared ? { shared } : {}), invite: made.url });
+  d.out("");
+  d.out("Send them this line:");
+  d.out(`  ${lines.unix}`);
+  d.out("On Windows:");
+  d.out(`  ${lines.windows}`);
+  // A new person may need the policy's rules (the lines are shown again, with their login, when they accept).
+  d.out("");
+  for (const l of policy(s.people, s.devices, hostname, s.run?.tags ?? s.tags ?? [])) d.out(l);
+  return 0;
+}
+
+// ---------- ggd doctor's line ----------
+
+/** One line for `ggd doctor`: whether host mode is set up and what the container is doing. Reads only. */
+export async function summary(d: HostDeps): Promise<string> {
+  const s = readState(hostDir(d.env, d.home));
+  if (!s.run) return "host mode: not set up (ggd host up makes a shared studio)";
+  if (!(await dockerUp(d))) return `host mode: ${s.enabled ? "on" : "off"}, Docker isn't reachable`;
+  const c = await inspect(d);
+  return `host mode: ${s.enabled ? "on" : "off"}; container ${c.state === "missing" ? "not made" : c.state}; ${Object.keys(s.people).length} allowed (ggd host status)`;
+}
+
+// ---------- the command ----------
+
+export async function hostCommand(pos: string[], o: HostOptions, d: HostDeps = realDeps()): Promise<number> {
+  const sub = pos[0] ?? "status";
+  switch (sub) {
+    case "up": return up(o, d);
+    case "status": return status(o, d);
+    case "down": return down(o, d);
+    case "logs": return logs(o, d);
+    case "context": return d.out(d.context.dir()), 0;
+    case "remove": return remove(o, d);
+    case "people": return people(pos[1] ?? "list", pos.slice(2), o, d);
+    case "devices": return devices(pos[1] ?? "list", pos.slice(2), o, d);
+    case "invite": return invite(pos.slice(1), o, d);
+    default: throw new Error("ggd host up | status | down | logs | context | remove | people | devices | invite");
+  }
+}

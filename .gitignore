@@ -1,0 +1,7 @@
+node_modules/
+data/
+# Names people and their roles: kept out of git. hub.example.json is the template.
+hub.json
+.DS_Store
+docker/secrets/
+dist/

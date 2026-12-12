@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+// A stand-in for the gh CLI that keeps a repo's issues in state.json beside it, and logs every call (as the argument
+// list it got) to calls.jsonl: the GitHub connector's test checks what the connector asks of gh, not GitHub itself.
+import fs from "node:fs";
+
+const dir = new URL(".", import.meta.url);
+const stateFile = new URL("state.json", dir);
+const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { next: 1, labels: [], issues: [] };
+const args = process.argv.slice(2);
+// One line a call, appended: the connector runs some calls at the same time.
+fs.appendFileSync(new URL("calls.jsonl", dir), `${JSON.stringify({ args, token: process.env.GH_TOKEN ?? null, env: Object.keys(process.env).sort() })}\n`);
+const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
+const flag = (name) => args.filter((a) => a.startsWith(`--${name}=`)).map((a) => a.slice(name.length + 3));
+const fail = (m) => (process.stderr.write(`${m}\n`), process.exit(1));
+const issue = (n) => state.issues.find((i) => String(i.number) === n) ?? fail(`GraphQL: Could not resolve to an issue or pull request with the number of ${n}.`);
+const csv = (v) => v.flatMap((x) => x.split(","));
+const known = (names) => names.forEach((n) => state.labels.includes(n) || fail(`'${n}' not found`));
+
+const [a, b] = args;
+if (a === "api" && b === "user") process.stdout.write("octo\n");
+else if (a === "repo" && b === "view") process.stdout.write('{"name":"game"}\n');
+else if (a === "label" && b === "create") {
+  if (!state.labels.includes(args[2])) state.labels.push(args[2]);
+  save();
+} else if (a === "issue" && b === "list") {
+  const label = flag("label")[0];
+  const shown = state.issues.filter((i) => !label || i.labels.includes(label)).slice(0, Number(flag("limit")[0]));
+  process.stdout.write(JSON.stringify(shown.map((i) => ({ number: i.number, title: i.title, body: i.body, state: i.state, updatedAt: "2026-12-10T00:00:00Z", labels: i.labels.map((name) => ({ name })), assignees: i.assignees.map((login) => ({ login })) }))));
+} else if (a === "issue" && b === "view") process.stdout.write(JSON.stringify({ labels: issue(args[2]).labels.map((name) => ({ name })) }));
+else if (a === "issue" && b === "create") {
+  const labels = csv(flag("label"));
+  known(labels);
+  const i = { number: state.next++, title: flag("title")[0], body: flag("body")[0] ?? "", state: "OPEN", labels, assignees: [] };
+  state.issues.push(i);
+  save();
+  process.stdout.write(`https://github.com/${flag("repo")[0]}/issues/${i.number}\n`);
+} else if (a === "issue" && b === "edit") {
+  const i = issue(args[2]);
+  const add = csv(flag("add-label"));
+  const del = csv(flag("remove-label"));
+  known(add);
+  del.forEach((l) => i.labels.includes(l) || fail(`'${l}' is not on the issue`));
+  i.labels = [...i.labels.filter((l) => !del.includes(l)), ...add];
+  if (flag("add-assignee")[0] === "@me") i.assignees = [...new Set([...i.assignees, "octo"])];
+  if (flag("remove-assignee")[0] === "@me") i.assignees = i.assignees.filter((x) => x !== "octo");
+  save();
+} else if (a === "issue" && (b === "close" || b === "reopen")) {
+  const i = issue(args[2]);
+  if (b === "reopen" && i.state === "OPEN") fail("Issue is already open");
+  i.state = b === "close" ? "CLOSED" : "OPEN";
+  save();
+} else if (a === "issue" && b === "comment") {
+  issue(args[2]).comments = [...(issue(args[2]).comments ?? []), flag("body")[0]];
+  save();
+} else fail(`unknown command: ${args.join(" ")}`);

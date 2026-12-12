@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "start.schema.json",
+  "title": "start frame: hub to connector, the first and only line on stdin",
+  "type": "object",
+  "required": ["t", "protocol", "command", "job_id", "deadline", "config", "credentials", "input"],
+  "additionalProperties": false,
+  "properties": {
+    "t": { "const": "start" },
+    "protocol": { "const": 1 },
+    "command": { "enum": ["spec", "check", "list", "claim", "release", "move", "open"] },
+    "job_id": { "type": "string" },
+    "deadline": { "type": "string", "format": "date-time", "description": "When the hub gives up and stops the process." },
+    "config": { "type": "object", "description": "The settings from hub.json, checked against the manifest's config_schema." },
+    "credentials": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 6, "maxLength": 4096 },
+      "description": "The secrets the manifest names and hub.json binds. They are in no other place."
+    },
+    "input": {
+      "type": "object",
+      "description": "The command's input.",
+      "oneOf": [
+        { "$comment": "spec, check", "maxProperties": 0 },
+        {
+          "$comment": "list",
+          "required": ["refs", "limit"],
+          "properties": { "refs": { "type": "array", "items": { "type": "string" } }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }
+        },
+        {
+          "$comment": "claim, release",
+          "required": ["id", "holder"],
+          "properties": { "id": { "type": "string" }, "holder": { "type": "string" }, "minutes": { "type": "integer", "minimum": 1, "maximum": 1440 } }
+        },
+        {
+          "$comment": "move",
+          "required": ["id", "state"],
+          "properties": { "id": { "type": "string" }, "state": { "enum": ["active", "ready", "blocked", "backlog", "done", "dropped"] }, "next": { "type": "string" } }
+        },
+        {
+          "$comment": "open",
+          "required": ["title", "state", "refs"],
+          "properties": {
+            "title": { "type": "string" },
+            "state": { "enum": ["active", "ready", "blocked", "backlog", "done", "dropped"] },
+            "next": { "type": "string" },
+            "refs": { "type": "array", "items": { "type": "string" } },
+            "parent": { "type": "string", "description": "The own id of the parent item." }
+          }
+        }
+      ]
+    }
+  }
+}

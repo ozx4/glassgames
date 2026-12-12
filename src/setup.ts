@@ -67,8 +67,10 @@ export interface SetupOptions {
   noAgent?: boolean;
   /** Claim this computer's Tailscale tags for the studio's one owner (the devices step); a terminal asks instead. */
   claimDevices?: boolean;
-  /** No game repo (or no GitHub): start a local workspace in ~/GlassGames/workspace-ID; a terminal offers it instead. */
+  /** No game repo (or no GitHub): start a local workspace in ~/GlassGames/NAME (--name) or workspace-ID. */
   newWorkspace?: boolean;
+  /** Host: the new local workspace's name (its folder under ~/GlassGames). */
+  name?: string;
   /**
    * Open the studio once setup is complete, without asking (`ggd open`, and the installers' "Open when installed"):
    * the workspace in Rex, else the studio in this terminal. A run that finds everything done opens it at once.
@@ -553,40 +555,34 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
     case "repo": {
       let dir = a.repo;
       let made = false;
-      if (!dir && o.newWorkspace) (dir = await newWorkspace(c)), (made = true);
+      if (!dir && o.newWorkspace) (dir = await newWorkspace(c, o.name)), (made = true);
+      // A GitHub repo and no checkout named: clone it under ~/GlassGames (again: the clone made last time).
+      if (!dir && a.github) dir = await cloneGame(c, a.github);
       if (!dir) {
         if (await isGit(c, d.cwd)) {
           if (!c.interactive || (await confirm(c, `Use this folder as the game's repo (${d.cwd})?`, true))) dir = d.cwd;
         }
         if (!dir && c.interactive) {
-          const t = (await d.ask("Path to the game's git checkout (Enter: start a new local workspace): ")).trim();
-          dir = t ? expand(t, d.home, d.cwd) : ((made = true), await newWorkspace(c));
+          // One question: a name starts a local game; owner/name is a GitHub repo, cloned here.
+          const t = (await d.ask("Name your game (a local game), or give its GitHub repo as owner/name: ")).trim();
+          if (REPO_SPEC.test(t) && !SKIP_DOTS(t) && t.includes("/")) (a.github = t), (dir = await cloneGame(c, t));
+          else (dir = await newWorkspace(c, t || undefined)), (made = true);
         }
       }
-      if (!dir) return say("This folder isn't a git checkout: pass --repo PATH, or --new-workspace to start a local one.");
+      if (!dir) return say("Name the game: --new-workspace --name NAME for a local game, or --github OWNER/NAME for one on GitHub (or --repo PATH for a checkout you have).");
       if (!(await isGit(c, dir))) return say(`${dir} isn't a git checkout.`);
       a.repo = dir;
       const r = await d.run("git", ["-C", dir, "remote", "get-url", "origin"], { timeoutMs: 10_000 });
       const g = a.github ?? (r.ok ? githubOf(r.out) : undefined);
       if (g) a.github = g;
-      else if (c.interactive && !made) {
-        const typed = (await d.ask("The game's GitHub repo, owner/name (Enter: none, keep it local): ")).trim();
-        if (REPO_SPEC.test(typed) && !SKIP_DOTS(typed)) a.github = typed;
-      }
-      say(`Game repo: ${dir}${a.github ? ` (GitHub ${a.github})` : ""}`);
-      if (!a.github) say("Keeping the game local, with no GitHub: the studio mirrors this folder and its GitHub tab stays off. To use GitHub instead: --github OWNER/NAME.");
+      say(`Game repo: ${dir}${a.github ? ` (GitHub ${a.github})` : made ? " (local)" : ""}`);
       return;
     }
     case "config": {
       if (fs.existsSync(c.configFile)) return say(`${c.configFile} exists but names no game (a "project" with its "repo", or "github"): add them by hand; setup never replaces a hub.json you wrote.`);
       if (!a.repo) return say("needs the game's repo first.");
-      if (a.tasks === undefined && c.interactive && (await d.run(d.env.GLASSWITNESS_BIN ?? "glasswitness", ["--version"], { timeoutMs: 10_000 })).ok) {
-        const t = (await d.ask("Keep tasks in GlassGames' built-in list, or use GlassWitness? [list/glasswitness] ")).toLowerCase();
-        a.tasks = t.startsWith("g") ? "glasswitness" : "list";
-      }
-      let command = a.assetCommand;
-      if (command === undefined && c.interactive) command = await d.ask("Command that prints the art manifest, with {repo} for the repo (empty for none): ");
-      a.assetCommand = command ?? "";
+      // No questions here: tasks in the built-in list and no art, unless the flags say otherwise (--tasks, --asset-command).
+      a.assetCommand = a.assetCommand ?? "";
       if (!a.github && !a.shared) {
         // No GitHub: the team's commits meet in a shared repo beside the game, which co-devs reach through the studio.
         const name = path.basename(a.repo).replace(/[^\w.-]+/g, "-").replace(/^[.-]+|\.git$/g, "").slice(0, 60) || "game";
@@ -614,11 +610,12 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
     case "people": {
       // Whoever runs setup on the host owns the studio: their login, when this computer is signed in to the tailnet as them.
       const me = (await thisComputer(c))?.login;
-      if (a.people === undefined && c.interactive) {
-        const t = await d.ask(me ? `Who else may join? You (${me}) are the owner. Tailscale logins and roles, like friend@github=dev (empty for nobody else yet): ` : "Who may join? Tailscale logins and roles, like name@github=dev,friend@github=viewer (empty for nobody yet): ");
-        if (t || me) a.people = { ...(me ? { [me]: "owner" as Role } : {}), ...(t ? parsePeople(t) : {}) };
-        else st.marks.people = "done";
-      } else if (a.people === undefined && me) a.people = { [me]: "owner" };
+      if (a.people === undefined && me) a.people = { [me]: "owner" };
+      else if (a.people === undefined && c.interactive) {
+        // This computer's login isn't known (it is tagged, or Tailscale isn't signed in here): ask whose studio it is.
+        const t = (await d.ask("Your Tailscale login, as the studio's owner (like you@example.com): ")).trim();
+        if (t) a.people = { [validLogin(t)]: "owner" as Role };
+      }
       if (a.people && me && a.people[me] === "owner" && Object.keys(a.people).length === 1) say(`You (${me}) are the studio's owner. Add co-devs any time: ggd host people add LOGIN ROLE`);
       if (a.people && !Object.keys(a.people).length) st.marks.people = "done";
       if (a.people === undefined && st.marks.people !== "done") say("This computer isn't signed in to Tailscale as a person (or Tailscale isn't here): pass --people login=role,... with your own login as owner (or --done people to start with nobody).");
@@ -716,10 +713,22 @@ const namesGame = (cfg: Parameters<typeof gameOf>[0]): boolean => {
  * A new local workspace for the game: ~/GlassGames/workspace-ID, a git repo with a README and a first commit (the
  * shared studio mirrors a repo's commits, so it needs one). For a host or a co-dev with no game repo, or no GitHub.
  */
-async function newWorkspace(c: Ctx): Promise<string> {
+/** A game's folder name from what a person typed: letters, digits, dots, dashes and underscores; "" when nothing is left. */
+export function gameFolderName(typed: string): string {
+  return typed.trim().replace(/[^\w.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 60);
+}
+
+async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
   const { d, say } = c;
-  const name = `workspace-${crypto.randomUUID().slice(0, 8)}`;
+  const named = wanted !== undefined ? gameFolderName(wanted) : "";
+  if (wanted !== undefined && wanted.trim() && !named) throw new Error(`"${wanted.trim().slice(0, 60)}" isn't a usable name for a game's folder: use letters, digits, dots and dashes`);
+  const name = named || `workspace-${crypto.randomUUID().slice(0, 8)}`;
   const dir = path.join(d.home, "GlassGames", name);
+  // Run again (setup is resumable): the game made last time, as it is. Anything else already there is left alone.
+  if (fs.existsSync(dir)) {
+    if (await isGit(c, dir)) return say(`The game's folder: ${dir}`), dir;
+    throw new Error(`${dir} is already there and isn't a game folder: pick another name`);
+  }
   fs.mkdirSync(dir, { recursive: true });
   const git = async (args: string[]) => {
     const r = await d.run("git", ["-C", dir, ...args], { timeoutMs: 30_000 });
@@ -746,6 +755,25 @@ async function newWorkspace(c: Ctx): Promise<string> {
   return dir;
 }
 
+/** A GitHub game's checkout for the host: ~/GlassGames/NAME, cloned the first time (gh when it's signed in, else git). */
+async function cloneGame(c: Ctx, repo: string): Promise<string> {
+  const { d, say } = c;
+  const dir = path.join(d.home, "GlassGames", gameFolderName(repo.split("/")[1] ?? "") || "game");
+  if (fs.existsSync(dir)) {
+    if (await isGit(c, dir)) return say(`The game's checkout: ${dir}`), dir;
+    throw new Error(`${dir} is already there and isn't a checkout of ${repo}: move it aside, or pass --repo PATH`);
+  }
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  const gh = (await d.run("gh", ["auth", "status"], { timeoutMs: 20_000 })).ok;
+  const r = gh ? await d.run("gh", ["repo", "clone", repo, dir, "--", "--quiet"], { timeoutMs: 1_800_000 }) : await d.run("git", ["clone", "--quiet", "--", `https://github.com/${repo}.git`, dir], { timeoutMs: 1_800_000 });
+  if (!r.ok) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error(`Couldn't clone ${repo}: ${firstLine(r.err) || "failed"}${gh ? "" : " (for a private repo, sign in to GitHub first: gh auth login)"}`);
+  }
+  say(`Cloned ${repo} into ${dir}`);
+  return dir;
+}
+
 function writeHubJson(file: string, a: Answers): void {
   const dir = path.dirname(file);
   const repo = a.repo!;
@@ -757,8 +785,8 @@ function writeHubJson(file: string, a: Answers): void {
   const id = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "game";
   if (a.github) cfg.github = a.github;
   cfg.project = { name, refs: [`repo:${id}`], phases: [], repo, ...(a.shared ? { shared: a.shared } : {}) };
-  // The studio's machine is tagged, so the policy can name it and co-devs can be let in (an untagged machine is its signer's).
-  cfg.hosting = { tags: ["tag:glassgames"] };
+  // No tag: the studio's machine is an ordinary one of the person who signs it in, so a tailnet as Tailscale sets it up
+  // needs no policy for it (a tagged studio, for a tailnet whose policy names the tag: "hosting": { "tags": [...] }).
   if (a.tasks === "glasswitness") cfg.work = { kind: "glasswitness-local", refs: [`repo:${id}`] };
   parseConfig(cfg, dir);
   fs.mkdirSync(dir, { recursive: true });

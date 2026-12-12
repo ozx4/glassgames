@@ -311,7 +311,8 @@ async function signIn(d: HostDeps, o: HostOptions): Promise<void> {
   }
 }
 
-const policy = (people: HostState["people"], devices: HostState["devices"], hostname: string, tags: string[]): string[] => policyLines({ hostname, tags, sources: policySources(people, devices) });
+/** A tagged studio's tailnet policy lines; an untagged one (the default) needs none, so there are none to show. */
+const policy = (people: HostState["people"], devices: HostState["devices"], hostname: string, tags: string[]): string[] => (tags.length ? policyLines({ hostname, tags, sources: policySources(people, devices) }) : []);
 
 // ---------- host status ----------
 

@@ -1,0 +1,45 @@
+# The studio's door: OpenSSH in the studio's own machine, started by docker/entrypoint.sh once the machine is on the
+# tailnet. It replaces Tailscale SSH, so no tailnet policy is needed for co-devs to reach it.
+#
+# - Only over the tailnet: the entrypoint's firewall drops port 22 on every other interface.
+# - Only the studio user, and only its login shell (bin/studio-shell): it starts the studio, one known view of it, or
+#   git for the team's shared repo, and nothing a client asks for beyond that.
+# - Who is connecting is the door's question (src/studio/session.ts asks Tailscale whose address it is, and turns away
+#   anyone not in the studio's people). So SSH itself asks nothing: the "none" method, which docker/pam-sshd allows for
+#   the studio user alone. Its password stays locked, so nothing inside the machine can su to it.
+# - No forwarding of any kind, no subsystems (sftp), no environment from the client, no user rc files.
+
+Port 22
+AddressFamily any
+# Kept with the machine's Tailscale state (the tailscale volume, root's alone): the same keys across restarts and
+# rebuilds, and the ones a studio already had under Tailscale SSH, so co-devs' known_hosts still match.
+HostKey /var/lib/tailscale/ssh/ssh_host_ed25519_key
+HostKey /var/lib/tailscale/ssh/ssh_host_ecdsa_key
+HostKey /var/lib/tailscale/ssh/ssh_host_rsa_key
+PidFile /run/sshd.pid
+
+AllowUsers studio
+PermitRootLogin no
+UsePAM yes
+PasswordAuthentication yes
+PermitEmptyPasswords yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication no
+HostbasedAuthentication no
+MaxAuthTries 2
+
+DisableForwarding yes
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+PermitTTY yes
+PrintMotd no
+PrintLastLog no
+UseDNS no
+
+MaxSessions 4
+MaxStartups 10:30:60
+LoginGraceTime 20
+ClientAliveInterval 30
+ClientAliveCountMax 4
+LogLevel INFO

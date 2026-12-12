@@ -520,3 +520,45 @@ test("the bridge won't start on a token file that is empty or that others can re
   }
 });
 
+
+test("the studio's door is its own SSH server: the tailnet only, the studio user only, its login shell only, nothing forwarded", () => {
+  // The no-policy design (owner, 2026-12-12): Tailscale SSH is off, so this server and the door's whois are the gate.
+  const root = path.join(import.meta.dirname, "..");
+  const conf = fs.readFileSync(path.join(root, "docker/sshd_config"), "utf8");
+  const setting = (k: string) => [...conf.matchAll(new RegExp(`^${k}\\s+(.+)$`, "gm"))].map((m) => m[1].trim());
+  assert.deepEqual(setting("AllowUsers"), ["studio"]);
+  assert.deepEqual(setting("PermitRootLogin"), ["no"]);
+  assert.deepEqual(setting("DisableForwarding"), ["yes"]);
+  assert.deepEqual(setting("PermitTunnel"), ["no"]);
+  assert.deepEqual(setting("PermitUserEnvironment"), ["no"]);
+  assert.deepEqual(setting("PermitUserRC"), ["no"]);
+  assert.deepEqual(setting("PubkeyAuthentication"), ["no"]);
+  assert.deepEqual(setting("KbdInteractiveAuthentication"), ["no"]);
+  assert.deepEqual(setting("UsePAM"), ["yes"], "PAM decides who may use the empty password: the studio user alone");
+  assert.equal(setting("Subsystem").length, 0, "no sftp");
+  assert.equal(setting("AcceptEnv").length, 0, "nothing from the client's environment");
+  assert.equal(setting("ForceCommand").length, 0);
+  assert.ok(setting("HostKey").every((k) => k.startsWith("/var/lib/tailscale/ssh/")), "host keys kept with the machine's state");
+  // PAM: the studio user, and nobody else, gets in without a password.
+  const pam = fs.readFileSync(path.join(root, "docker/pam-sshd"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#")).map((l) => l.trim().split(/\s+/));
+  for (const kind of ["auth", "account"]) {
+    const rows = pam.filter((r) => r[0] === kind);
+    assert.deepEqual(rows.map((r) => r[1] === "[success=1" ? r.slice(1, 3).join(" ") + " " + r.slice(3).join(" ") : r.slice(1).join(" ")), ["[success=1 default=ignore] pam_succeed_if.so quiet user = studio", "requisite pam_deny.so", "required pam_permit.so"], kind);
+  }
+  assert.deepEqual(pam.filter((r) => r[0] === "password").map((r) => r.slice(1).join(" ")), ["requisite pam_deny.so"]);
+  assert.ok(!pam.some((r) => /pam_(env|motd|unix|loginuid|limits)\.so/.test(r.join(" "))), "nothing read from the user's files or the client");
+  // The entrypoint: Tailscale SSH off, port 22 from tailscale0 alone (v4 and v6), the door started after the sign-in.
+  const entry = fs.readFileSync(path.join(root, "docker/entrypoint.sh"), "utf8");
+  assert.doesNotMatch(entry, /--ssh\b/);
+  for (const ipt of ["iptables", "ip6tables"]) {
+    const accept = entry.indexOf(`${ipt} -A INPUT -p tcp --dport 22 -i tailscale0 -j ACCEPT`);
+    const reject = entry.indexOf(`${ipt} -A INPUT -p tcp --dport 22 -j REJECT`);
+    assert.ok(accept > 0 && reject > accept, `${ipt}: 22 from the tailnet, then refused`);
+  }
+  assert.ok(entry.indexOf("/usr/sbin/sshd -D") > entry.indexOf("tailscale up $TS_UP"), "the door opens once the machine is on the tailnet");
+  // The image: the studio user's password locked (nothing inside can su to it), no host keys baked into the image.
+  const docker = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");
+  assert.match(docker, /usermod --lock studio/);
+  assert.match(docker, /rm -f \/etc\/ssh\/ssh_host_\*/);
+  assert.match(docker, /COPY docker\/pam-sshd \/etc\/pam\.d\/sshd/);
+});

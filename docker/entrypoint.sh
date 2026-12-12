@@ -16,6 +16,14 @@ if [ -z "$HOST_IPS" ]; then
   echo "host.docker.internal doesn't resolve: not starting without the firewall (see docker-compose.yml extra_hosts)." >&2
   exit 1
 fi
+# The live streams hub.json names on other machines (shared.live, "host:port"): the only ports of the tailnet the studio
+# may open a connection to. A stream on this machine (127.0.0.1, the default) needs none.
+LIVE_PORTS="$(node -e '
+  const c = JSON.parse(require("fs").readFileSync("/root/secrets/hub.json", "utf8"));
+  for (const t of (c.shared && c.shared.live) || []) {
+    const m = /^(.*):([0-9]{1,5})$/.exec(String(t));
+    if (m && !/^(127\.|localhost$|\[?::1\]?$)/.test(m[1]) && +m[2] > 0 && +m[2] < 65536) console.log(m[2]);
+  }' 2>/dev/null | sort -u || true)"
 iptables -F OUTPUT
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
@@ -24,8 +32,14 @@ for ns in $(awk '/^nameserver/{print $2}' /etc/resolv.conf | grep -v ':'); do
   iptables -A OUTPUT -d "$ns" -p udp --dport 53 -j ACCEPT
   iptables -A OUTPUT -d "$ns" -p tcp --dport 53 -j ACCEPT
 done
-# The tailnet, except for builds (the owner's other machines are on it).
+# The tailnet: tailscaled itself (root), Tailscale's DNS, and for the studio only the live streams' ports. Nothing else here
+# opens a connection to the tailnet's other machines: in a tailnet as Tailscale sets it up all of them are reachable, and
+# the studio's machine is its owner's (found in review, 2026-12-12). Replies to the door's sessions are ESTABLISHED above.
+iptables -A OUTPUT -o tailscale0 -d 100.100.100.100 -p udp --dport 53 -j ACCEPT
+iptables -A OUTPUT -o tailscale0 -d 100.100.100.100 -p tcp --dport 53 -j ACCEPT
+for port in $LIVE_PORTS; do iptables -A OUTPUT -o tailscale0 -p tcp --dport "$port" -m owner --uid-owner "$STUDIO" -j ACCEPT; done
 iptables -A OUTPUT -o tailscale0 -m owner --uid-owner "$BUILDER" -j REJECT
+iptables -A OUTPUT -o tailscale0 -m owner --uid-owner "$STUDIO" -j REJECT
 iptables -A OUTPUT -o tailscale0 -j ACCEPT
 for ip in $HOST_IPS; do
   iptables -A OUTPUT -d "$ip" -p tcp --dport "${BRIDGE_PORT:-8791}" -m owner --uid-owner "$STUDIO" -j ACCEPT
@@ -39,8 +53,13 @@ done
 # What's left is the internet (Tailscale's servers, package feeds for builds).
 # In: the door (SSH, port 22) answers on the tailnet alone. Docker publishes no port of this machine, but another
 # container on its network could still try; that, and anything not from tailscale0, is refused.
+# Not over loopback either: a connection to the machine's own tailnet address arrives on lo, and nothing here has a reason
+# to open the door to itself (found in review: the builder could have, as the machine's owner). At most 16 connections at
+# once from one address (where the kernel has connlimit).
 iptables -F INPUT
+iptables -A INPUT -i lo -p tcp --dport 22 -j REJECT
 iptables -A INPUT -i lo -j ACCEPT
+iptables -A INPUT -p tcp --dport 22 -i tailscale0 -m connlimit --connlimit-above 16 --connlimit-mask 32 -j REJECT || echo "No connlimit in this kernel: the door has no per-address limit." >&2
 iptables -A INPUT -p tcp --dport 22 -i tailscale0 -j ACCEPT
 iptables -A INPUT -p tcp --dport 22 -j REJECT
 if ! ip6tables -L OUTPUT >/dev/null 2>&1; then
@@ -53,12 +72,18 @@ else
   ip6tables -F OUTPUT
   ip6tables -A OUTPUT -o lo -j ACCEPT
   ip6tables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  ip6tables -A OUTPUT -o tailscale0 -d fd7a:115c:a1e0::53 -p udp --dport 53 -j ACCEPT
+  ip6tables -A OUTPUT -o tailscale0 -d fd7a:115c:a1e0::53 -p tcp --dport 53 -j ACCEPT
+  for port in $LIVE_PORTS; do ip6tables -A OUTPUT -o tailscale0 -p tcp --dport "$port" -m owner --uid-owner "$STUDIO" -j ACCEPT; done
   ip6tables -A OUTPUT -o tailscale0 -m owner --uid-owner "$BUILDER" -j REJECT
+  ip6tables -A OUTPUT -o tailscale0 -m owner --uid-owner "$STUDIO" -j REJECT
   ip6tables -A OUTPUT -o tailscale0 -j ACCEPT
   ip6tables -A OUTPUT -p udp -m owner --uid-owner 0 -j ACCEPT
   for net in fc00::/7 fe80::/10 ::ffff:0:0/96; do ip6tables -A OUTPUT -d "$net" -j REJECT; done
   ip6tables -F INPUT
+  ip6tables -A INPUT -i lo -p tcp --dport 22 -j REJECT
   ip6tables -A INPUT -i lo -j ACCEPT
+  ip6tables -A INPUT -p tcp --dport 22 -i tailscale0 -m connlimit --connlimit-above 16 --connlimit-mask 128 -j REJECT || echo "No connlimit in this kernel (IPv6): the door has no per-address limit." >&2
   ip6tables -A INPUT -p tcp --dport 22 -i tailscale0 -j ACCEPT
   ip6tables -A INPUT -p tcp --dport 22 -j REJECT
 fi
@@ -88,6 +113,8 @@ chmod 750 /data
 # ---------- the runner, and each source's checkout ----------
 # Everything root makes lives in folders root owns, never under /data (the studio user's): no link there can steer it.
 install -d -o root -g root -m 755 /var/lib/hub /var/lib/hub/src /var/log/hub
+# The logs keep their last 5 MB or so (a busy door writes a few lines per connection): a full one moves to .1.
+( while sleep 300; do for f in /var/log/hub/*.log; do [ "$(stat -c %s "$f" 2>/dev/null || echo 0)" -gt 5242880 ] && cp "$f" "$f.1" && : > "$f"; done; done ) &
 SYNC=""
 for name in ${HUB_SYNC:-example-game}; do
   case "$name" in *[!A-Za-z0-9._-]*|.*) echo "bad HUB_SYNC name: $name" >&2; exit 1 ;; esac

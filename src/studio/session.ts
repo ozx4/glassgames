@@ -13,14 +13,18 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../config.ts";
 import { selfArgv } from "../self.ts";
-import { makeIdentify, plainAddress, tailscaleWhois, type Person, type Whois } from "../identity.ts";
+import { makeIdentify, plainAddress, tailnetSelf, tailscaleWhois, type Person, type Whois } from "../identity.ts";
 
 /** Who is at the keys of this SSH session, or why they can't come in. */
-export async function whoIsHere(sshClient: string | undefined, cfg: Parameters<typeof makeIdentify>[0], whois: Whois): Promise<Person | string> {
+export async function whoIsHere(sshClient: string | undefined, cfg: Parameters<typeof makeIdentify>[0], whois: Whois, self: ReadonlySet<string>): Promise<Person | string> {
   const addr = plainAddress((sshClient ?? "").split(" ")[0]);
   if (!addr) return "This door is for SSH sessions over Tailscale.";
+  // The machine's own tailnet addresses are a program here, not a person: the studio's machine belongs to whoever signed it
+  // in, so Tailscale would name them as that person (found in review: the builder, running the game's code, could have
+  // come in as the owner). Without them, nobody comes in.
+  if (self.size === 0) return "This door can't learn its own tailnet addresses, so it lets nobody in. Try again in a moment.";
   // Never the local owner: a session on the container itself is nobody.
-  const identify = makeIdentify({ ...cfg, localOwner: false }, whois);
+  const identify = makeIdentify({ ...cfg, localOwner: false }, whois, { selfAddresses: self });
   const person = await identify(addr);
   return person ?? "You're not on this hub's list. Ask its owner to add your Tailscale login.";
 }
@@ -130,7 +134,7 @@ export function studioEnv(person: Person, from: NodeJS.ProcessEnv): Record<strin
 if (import.meta.main) {
   const config = process.env.GLASSGAMES_CONFIG ?? "/run/hub/hub.json";
   const cfg = loadConfig(config);
-  const who = await whoIsHere(process.env.SSH_CLIENT, cfg, tailscaleWhois());
+  const who = await whoIsHere(process.env.SSH_CLIENT, cfg, tailscaleWhois(), tailnetSelf());
   if (typeof who === "string") {
     process.stderr.write(`${who}\n`);
     process.exit(1);

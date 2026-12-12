@@ -2,7 +2,7 @@
 // names a person. It asks Tailscale who owns the address the connection came from (`tailscale whois`), and looks
 // that login up in hub.json. A tagged device has no login of its own: it is refused unless hub.json's devices claims
 // every tag it carries for one person, and a person who claims devices is known only on them.
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import net from "node:net";
 import type { HubConfig, Role } from "./config.ts";
 
@@ -110,4 +110,18 @@ export function makeIdentify(cfg: Pick<HubConfig, "localOwner" | "people" | "dev
     return person;
   };
   return Object.assign(identify, { cacheSize: () => cache.size });
+}
+
+/**
+ * This machine's own tailnet addresses (`tailscale ip`). A connection from one of them is a program on this machine, not
+ * a person: the shared studio's machine belongs to whoever signed it in, so Tailscale names its own addresses as them.
+ * Empty when they can't be learned: callers fail closed then.
+ */
+export function tailnetSelf(): Set<string> {
+  try {
+    const out = execFileSync(process.env.TAILSCALE_BIN ?? "tailscale", ["ip"], { timeout: 3000, encoding: "utf8" });
+    return new Set(out.split(/\s+/).map((a) => plainAddress(a)).filter((a): a is string => !!a));
+  } catch {
+    return new Set();
+  }
 }

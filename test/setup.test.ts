@@ -136,7 +136,10 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
   assert.ok(shared.includes(`-C ${dir}.git config receive.denyNonFastForwards true`) && shared.includes(`-C ${dir}.git config receive.denyDeletes true`));
   assert.ok(shared.includes(`-C ${dir} remote add origin ${dir}.git`) && shared.includes(`-C ${dir} config glassgames.remote origin`));
 
-  const steps = Object.fromEntries(JSON.parse(h.out.join("\n")).steps.map((s: { id: string }) => [s.id, s]));
+  const report = JSON.parse(h.out.join("\n"));
+  const steps = Object.fromEntries(report.steps.map((s: { id: string }) => [s.id, s]));
+  // The line for co-devs comes with the report, for the Mac app to show as it is.
+  assert.match(report.joinLine, /^curl -fsSL https:\/\/glassgames\.dev\/install\.sh \| sh -s -- --join glassgames --repo studio:workspace-[0-9a-f]{8}$/);
   assert.equal(steps.repo.status, "done");
   assert.equal(steps.config.status, "done");
   assert.equal(steps.service.status, "done");

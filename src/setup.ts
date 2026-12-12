@@ -525,7 +525,10 @@ async function report(c: Ctx, f: Facts, statusOnly: boolean): Promise<number> {
   const done = complete(steps);
   const next = steps.find((s) => s.status === "needed") ?? steps.find((s) => s.status === "blocked");
   if (c.o.json) {
-    c.d.out(JSON.stringify({ mode: c.mode, complete: done, steps, urls: c.urls, ...(next?.command ? { next: next.command } : {}) }, null, 2));
+    // A host's report carries the line for co-devs (what the finish step prints), once the game is known: the Mac app
+    // shows it without rebuilding it.
+    const line = c.mode === "host" && c.a.repo ? coDevLine(c) : undefined;
+    c.d.out(JSON.stringify({ mode: c.mode, complete: done, steps, urls: c.urls, ...(next?.command ? { next: next.command } : {}), ...(line ? { joinLine: line } : {}) }, null, 2));
     return done ? 0 : 1;
   }
   c.d.out("");
@@ -682,7 +685,7 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       const rc = await d.host.status({ config: c.configFile }, { out: say });
       const hs = readState(hostDir(d.env, d.home));
       const name = hostName(c);
-      const line = joinLines({ hostname: name, ...(a.github ? { repo: a.github } : a.shared ? { shared: path.basename(a.shared).replace(/\.git$/, "") } : {}) }).unix;
+      const line = coDevLine(c);
       say("");
       say("Send each co-dev this line (it installs GlassGames and walks them through joining):");
       say(`  ${line}`);
@@ -724,9 +727,14 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
   if (wanted !== undefined && wanted.trim() && !named) throw new Error(`"${wanted.trim().slice(0, 60)}" isn't a usable name for a game's folder: use letters, digits, dots and dashes`);
   const name = named || `workspace-${crypto.randomUUID().slice(0, 8)}`;
   const dir = path.join(d.home, "GlassGames", name);
-  // Run again (setup is resumable): the game made last time, as it is. Anything else already there is left alone.
+  // Run again (setup is resumable): the game made last time, as it is: a folder with no origin, or one sharing to its own
+  // ~/GlassGames/NAME.git. Another repo that happens to have the name is left alone, never shared with the team.
   if (fs.existsSync(dir)) {
-    if (await isGit(c, dir)) return say(`The game's folder: ${dir}`), dir;
+    if (await isGit(c, dir)) {
+      const origin = await d.run("git", ["-C", dir, "remote", "get-url", "origin"], { timeoutMs: 10_000 });
+      if (!origin.ok || path.resolve(origin.out.trim()) === path.resolve(`${dir}.git`)) return say(`The game's folder: ${dir}`), dir;
+      throw new Error(`${dir} is already there and is another repo (its origin is ${firstLine(origin.out).slice(0, 120)}): pick another name`);
+    }
     throw new Error(`${dir} is already there and isn't a game folder: pick another name`);
   }
   fs.mkdirSync(dir, { recursive: true });
@@ -759,8 +767,10 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
 async function cloneGame(c: Ctx, repo: string): Promise<string> {
   const { d, say } = c;
   const dir = path.join(d.home, "GlassGames", gameFolderName(repo.split("/")[1] ?? "") || "game");
+  // Run again: the clone made last time, when its origin is that repo; anything else there is left alone.
   if (fs.existsSync(dir)) {
-    if (await isGit(c, dir)) return say(`The game's checkout: ${dir}`), dir;
+    const origin = (await isGit(c, dir)) ? await d.run("git", ["-C", dir, "remote", "get-url", "origin"], { timeoutMs: 10_000 }) : undefined;
+    if (origin?.ok && githubOf(origin.out)?.toLowerCase() === repo.toLowerCase()) return say(`The game's checkout: ${dir}`), dir;
     throw new Error(`${dir} is already there and isn't a checkout of ${repo}: move it aside, or pass --repo PATH`);
   }
   fs.mkdirSync(path.dirname(dir), { recursive: true });
@@ -805,6 +815,12 @@ async function lingers(c: Ctx): Promise<boolean | undefined> {
   const r = await c.d.run("loginctl", ["show-user", user, "--property=Linger", "--value"], { timeoutMs: 10_000 });
   const v = r.ok ? r.out.trim() : "";
   return v === "yes" ? true : v === "no" ? false : undefined;
+}
+
+/** The one line a co-dev runs to install GlassGames and join this studio: the game by GitHub repo, or through the studio. */
+function coDevLine(c: Ctx): string {
+  const a = c.a;
+  return joinLines({ hostname: hostName(c), ...(a.github ? { repo: a.github } : a.shared ? { shared: path.basename(a.shared).replace(/\.git$/, "") } : {}) }).unix;
 }
 
 const splitWords = (line: string): string[] => [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);

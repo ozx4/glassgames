@@ -575,7 +575,7 @@ test("the studio's door is its own SSH server: the tailnet only, the studio user
     const studioOut = entry.indexOf(`${ipt} -A OUTPUT -o tailscale0 -m owner --uid-owner "$STUDIO" -j REJECT`);
     const allOut = entry.indexOf(`${ipt} -A OUTPUT -o tailscale0 -j ACCEPT`);
     assert.ok(studioOut > 0 && allOut > studioOut, `${ipt}: the studio's new connections on the tailnet refused before the rest is accepted`);
-    assert.match(entry, new RegExp(`${ipt} -A INPUT -p tcp --dport 22 -i tailscale0 -m connlimit`), `${ipt}: a per-address limit`);
+    assert.match(entry, new RegExp(`${ipt} -A INPUT -p tcp --dport 22 -i tailscale0 -m conntrack --ctstate NEW -m connlimit`), `${ipt}: a per-address limit on new connections`);
   }
   // The image: the studio user's password locked (nothing inside can su to it), no host keys baked into the image.
   const docker = fs.readFileSync(path.join(root, "Dockerfile"), "utf8");

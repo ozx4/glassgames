@@ -11,6 +11,7 @@
 //     with OSC 7501), focus, and the studio pane's label.
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import { noteOpenedPane } from "../workspace/guard.ts";
 
 const CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const seg = (s: string, max = 32) => s.replace(/[^A-Za-z0-9_.+-]/g, "-").slice(0, max);
@@ -86,15 +87,27 @@ export function readStatus(raw: unknown): AgentStatus | undefined {
   return { state: state as AgentStatus["state"], msg: clean(agent.msg ?? agent.title, 200), ...(agent.kind ? { kind: clean(agent.kind, 20) } : {}), ...(typeof agent.progress === "number" ? { progress: agent.progress } : {}), ...(agent.updated_at ? { updatedAt: clean(agent.updated_at, 40) } : {}) };
 }
 
+/** A pane the studio opened, noted for its window's guard; a note that can't be written leaves the pane as it is. */
+export function notePane(block: string): void {
+  try {
+    noteOpenedPane(block);
+  } catch {
+    // the pane stays open; only the guard might close it
+  }
+}
+
 export class RexLocal {
   /** The studio's own pane. */
   readonly block: string;
   readonly #exec: Exec;
+  /** Told of every pane the studio opens in its window, so the window's guard keeps it (src/workspace/guard.ts). */
+  readonly #opened: (block: string) => void;
 
-  constructor(block: string, exec: Exec = run) {
+  constructor(block: string, exec: Exec = run, opened: (block: string) => void = notePane) {
     if (!BLOCK.test(block)) throw new Error("not a Rex pane");
     this.block = block;
     this.#exec = exec;
+    this.#opened = opened;
   }
 
   /** The studio's pane when Rex runs it on this computer (and the rex command answers), else nothing. */
@@ -117,6 +130,7 @@ export class RexLocal {
     const out = JSON.parse(await this.#exec(args)) as { block_ids?: string[] };
     const block = out.block_ids?.[0];
     if (!block || !BLOCK.test(block)) throw new Error("Rex didn't say which pane it opened");
+    if (o.where !== "tab") this.#opened(block);
     return block;
   }
 

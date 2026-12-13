@@ -96,8 +96,10 @@ There is also a multi-pane **workspace**: your coding agent in the middle, and t
 there and prints the command for the agent pane.
 
 A workspace window of its own (the Mac app opens one in Rex or tmux when setup is done) holds only the game's panes:
-a pane another tool opens there when your agent starts, such as a sidecar from a session-start hook, is closed, and
-the layout is put back. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json` to keep them.
+the layout, and the panes the studio opens (your editor, a worker agent). Any other pane there is closed within a few
+seconds and the layout is put back: a sidecar another tool opens when your agent starts, and also a pane you split by
+hand, so open your own terminals in another window. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json`
+to keep them.
 
 ## Install and set up
 

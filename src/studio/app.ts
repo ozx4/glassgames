@@ -40,7 +40,7 @@ import { brief, claudeCommand, type BriefInput } from "./brief.ts";
 import { findCharacter, NO_INPUT, World, type Input, type Sprites } from "./world.ts";
 import { kittyPlace } from "../workspace/mark.ts";
 import { LAYOUT_NAMES, loadSettings, saveSettings, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
-import { notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
+import { notePane, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
 import { defaultConfig, selfArgv } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
 import type { ProjectConfig } from "../config.ts";
@@ -744,7 +744,16 @@ function openEditor(file: string, line: number) {
   if (process.env.REX_BLOCK) {
     // $EDITOR may carry its own arguments ("code -w"): the shell splits it as the person wrote it; the file is passed
     // as arguments, never spliced into the command.
-    spawn("rex", ["split", "-b", process.env.REX_BLOCK, "--split=below", "--ratio", "55", `--label=${path.basename(file)}`, "--", "/bin/sh", "-c", `${editor} "$@"`, "sh", `+${line + 1}`, abs], { stdio: "ignore", detached: true }).unref();
+    // The pane it opens is noted, so the workspace window's guard keeps it (src/workspace/guard.ts).
+    const child = spawn("rex", ["split", "-b", process.env.REX_BLOCK, "--split=below", "--ratio", "55", `--label=${path.basename(file)}`, "--json", "--", "/bin/sh", "-c", `${editor} "$@"`, "sh", `+${line + 1}`, abs], { stdio: ["ignore", "pipe", "ignore"], detached: true });
+    let said = "";
+    child.stdout?.on("data", (d: Buffer) => (said += d.toString("utf8")));
+    child.on("error", () => {});
+    child.on("close", () => {
+      const block = /block:[0-9a-f-]{36}/.exec(said)?.[0];
+      if (block) notePane(block);
+    });
+    child.unref();
     st.status = `Opened ${file}:${line + 1} in ${editor} below.`;
   } else st.status = `Open it with: ${editor} +${line + 1} ${abs}`;
 }

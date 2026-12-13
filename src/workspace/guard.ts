@@ -2,8 +2,14 @@
 // GlassWitness sidecar, the BuildTime sidecar, anything else hooked onto a session start) do not get to split it
 // (owner, 2026-12-13: "do the same as TerminalSOC does"). The agent pane, the one GlassGames program that runs in
 // every layout (a co-dev's studio panes are SSH sessions), watches its window and closes any tiled pane GlassGames
-// did not open there. Kept: the panes GlassGames laid out (recorded when the window was laid out) and any pane
-// labeled "GlassGames …". Floating layers are never touched. Off with "ownWindows": false in workspace.json.
+// did not open there. Kept: the panes GlassGames laid out (recorded when the window was laid out), the panes the
+// studio opens later (an editor, a worker Claude: noted as it opens them, see noteOpenedPane), and any pane labeled
+// "GlassGames …". Everything else tiled in the window goes, a pane the person split by hand included: the window is the
+// game's, as a TerminalSOC window is TerminalSOC's. Floating layers are never touched. Off with "ownWindows": false in
+// workspace.json.
+//
+// A pane is closed only when two sweeps in a row find it foreign: a pane the studio has just opened, and not yet
+// noted, is never caught in between (found in review: the editor and worker panes the studio splits off its own).
 //
 // The launcher passes the agent pane a fresh id (--own-window ID) and, once the layout is done, writes the panes it
 // opened to windows/ID.json, the agent's pane first. The record is trusted only by the pane it names first: a pane
@@ -79,7 +85,8 @@ export function loadWindowRecord(id: string, file?: string): WindowRecord | unde
     const mux = o.mux;
     const blocks = Array.isArray(o.blocks) ? o.blocks.filter((b): b is string => typeof b === "string" && PANE[mux].test(b)) : [];
     if (!blocks.length) return undefined;
-    return { mux, blocks, ...(typeof o.bin === "string" && path.isAbsolute(o.bin) ? { bin: o.bin } : {}), ...(typeof o.layout === "string" && o.layout && o.layout.length <= 20_000 ? { layout: o.layout } : {}) };
+    const bin = typeof o.bin === "string" && path.isAbsolute(o.bin) && path.basename(o.bin) === mux ? o.bin : undefined;
+    return { mux, blocks, ...(bin ? { bin } : {}), ...(typeof o.layout === "string" && o.layout && o.layout.length <= 20_000 ? { layout: o.layout } : {}) };
   } catch {
     return undefined;
   }
@@ -91,6 +98,44 @@ export function removeWindowRecord(id: string, file?: string): void {
   } catch {
     // not a window id: nothing was written
   }
+}
+
+const OPENED = "opened";
+const OPENED_KEEP = 200;
+
+/**
+ * Note a pane GlassGames opened after the layout (the studio's editor or worker panes), so no window's guard closes it.
+ * Rex block ids are unique, so one list serves every window; it keeps the newest 200.
+ */
+export function noteOpenedPane(block: string, file?: string): void {
+  if (!PANE.rex.test(block)) return;
+  const dir = recordDir(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const list = path.join(dir, OPENED);
+  fs.appendFileSync(list, `${block}\n`, { mode: 0o600 });
+  const lines = fs.readFileSync(list, "utf8").split("\n").filter(Boolean);
+  if (lines.length > OPENED_KEEP * 2) {
+    const tmp = `${list}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${lines.slice(-OPENED_KEEP).join("\n")}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, list);
+  }
+}
+
+/** The panes GlassGames opened after a layout, by noteOpenedPane. */
+export function openedPanes(file?: string): string[] {
+  try {
+    return fs.readFileSync(path.join(recordDir(file), OPENED), "utf8").split("\n").filter((l) => PANE.rex.test(l));
+  } catch {
+    return [];
+  }
+}
+
+/** A window's record with the panes opened since added: what its guard keeps. The agent's pane stays first. */
+export function liveRecord(id: string, file?: string): WindowRecord | undefined {
+  const rec = loadWindowRecord(id, file);
+  if (!rec || rec.mux !== "rex") return rec;
+  const more = [...new Set(openedPanes(file))].filter((b) => !rec.blocks.includes(b));
+  return more.length ? { ...rec, blocks: [...rec.blocks, ...more] } : rec;
 }
 
 /** The panes in the order the record keeps them: the agent's first. */
@@ -155,9 +200,12 @@ export interface GuardDeps {
   restore?: (mux: GuardMux, bin: string | undefined, pane: string, layout: string) => Promise<void>;
 }
 
-/** What a guard remembers between sweeps: the window's layout the last time only the game's panes were in it. */
+/** What a guard remembers between sweeps. */
 export interface GuardMemory {
+  /** The window's layout the last time only the game's panes were in it. */
   clean?: string;
+  /** The panes the last sweep found foreign: one is closed when the next sweep finds it foreign again. */
+  seen?: string[];
 }
 
 /**
@@ -169,15 +217,20 @@ export async function sweepWindow(rec: WindowRecord | undefined, me: string | un
   const blocks = await deps.window(rec.mux, rec.bin, me);
   if (!blocks) return [];
   const foreign = foreignBlocks(blocks, rec.blocks);
+  const before = new Set(mem.seen ?? []);
+  mem.seen = foreign.map((b) => b.id);
   if (!foreign.length) {
     // Only the game's panes: this is the layout to come back to (the person's own resizing included).
     if (deps.layout && blocks.some((b) => b.id === me)) mem.clean = (await deps.layout(rec.mux, rec.bin, me)) ?? mem.clean;
     return [];
   }
-  for (const b of foreign) await deps.close(rec.mux, rec.bin, b.id);
+  const due = foreign.filter((b) => before.has(b.id));
+  if (!due.length) return [];
+  for (const b of due) await deps.close(rec.mux, rec.bin, b.id);
+  mem.seen = mem.seen.filter((id) => !due.some((b) => b.id === id));
   const back = mem.clean ?? rec.layout;
   if (back && deps.restore) await deps.restore(rec.mux, rec.bin, me, back);
-  return foreign;
+  return due;
 }
 
 /** This pane's own id in the terminal the record is for. */
@@ -226,6 +279,20 @@ export function realGuardDeps(env: NodeJS.ProcessEnv = process.env): GuardDeps {
     layout: async (mux, bin, pane) => (mux === "tmux" ? (await run(binOf(mux, bin), ["display-message", "-p", "-t", pane, "#{window_layout}"], 5_000))?.trim() || undefined : undefined),
     restore: async (mux, bin, pane, layout) => void (mux === "tmux" ? await run(binOf(mux, bin), ["select-layout", "-t", pane, layout], 5_000) : undefined),
   };
+}
+
+/**
+ * Run `body` with the window guard on, when the launcher gave this pane a window (`own`) and the person hasn't turned
+ * it off; the guard stops and the record goes when `body` ends, however it ends.
+ */
+export async function withWindowGuard<T>(own: string | undefined, o: { settingsFile?: string; enabled: boolean; env: NodeJS.ProcessEnv; start?: typeof startWindowGuard; deps?: GuardDeps }, body: () => Promise<T>): Promise<T> {
+  const stop = own && o.enabled ? (o.start ?? startWindowGuard)({ record: () => liveRecord(own, o.settingsFile), env: o.env, deps: o.deps ?? realGuardDeps(o.env) }) : undefined;
+  try {
+    return await body();
+  } finally {
+    stop?.();
+    if (own) removeWindowRecord(own, o.settingsFile);
+  }
 }
 
 /**

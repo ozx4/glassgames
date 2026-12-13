@@ -45,15 +45,19 @@ test("work on it opens Claude Code beside the studio with the brief as one argum
   const calls: string[][] = [];
   const exec = async (args: string[]) => {
     calls.push(args);
-    if (args[0] === "split") return JSON.stringify({ block_ids: [OTHER] });
+    if (args[0] === "split" || (args[0] === "window" && args[1] === "new")) return JSON.stringify({ block_ids: [OTHER] });
     if (args[0] === "block" && args[1] === "call") return JSON.stringify({ records: [{ state: "working", app: "claude-code", msg: "Reading CLAUDE.md" }] });
     return "{}";
   };
-  const rex = new RexLocal(BLOCK, exec);
+  const noted: string[] = [];
+  const rex = new RexLocal(BLOCK, exec, (b) => noted.push(b));
   const text = brief({ project: "Example Game", kind: "task", ref: "ion:01M9ES4", title: "Boats; rm -rf ~", detail: "Sail between islands", person: "Alex" });
   assert.equal(await rex.openClaude({ label: "Claude · Boats", cwd: "/repo", brief: text }), OTHER);
   assert.deepEqual(calls[0].slice(0, 2), ["split", "-b"]);
   assert.deepEqual(calls[0].slice(-3), ["--", "claude", text], "the brief is one argument, never shell text");
+  assert.deepEqual(noted, [OTHER], "the pane it opened is noted, so the workspace window's guard keeps it");
+  await rex.openClaude({ label: "Claude · Tab", cwd: "/repo", brief: "x", where: "tab" });
+  assert.deepEqual(noted, [OTHER], "a window of its own isn't in the workspace's window");
   assert.deepEqual(await rex.status(OTHER), { state: "working", msg: "Reading CLAUDE.md" });
   await assert.rejects(rex.focus("block:../../x"), /not a Rex pane/);
   assert.throws(() => new RexLocal("not-a-block"));

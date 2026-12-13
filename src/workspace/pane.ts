@@ -6,7 +6,7 @@ import { needsStandUp, STAND_UP_PROMPT } from "../stage.ts";
 import { choices, findSpec, hubMcpConfig, onPath, type Choice } from "./agents.ts";
 import { selfArgv } from "../self.ts";
 import { bold, cleanText, COLORS, dim, paint, phaseAt, promptMark, titleLine, visibleWidth } from "./emblem.ts";
-import { loadWindowRecord, realGuardDeps, removeWindowRecord, startWindowGuard } from "./guard.ts";
+import { withWindowGuard } from "./guard.ts";
 import { loadSettings, saveSettings, type Settings } from "./saved.ts";
 import { fitBox, loadMark, MarkDisplay, probeImages, type Region } from "./mark.ts";
 import { effectiveBypass, fit, initial, parseKeys, press, result, type Key, type SelState } from "./select.ts";
@@ -214,9 +214,7 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
   let state = first.state;
   let action: PaneAction | undefined = first.action;
   // Other tools' panes (a sidecar a session-start hook opens) are closed in this window while the pane runs.
-  const own = d.ownWindow;
-  const stopGuard = own && loadSettings(d.settingsFile).ownWindows !== false ? startWindowGuard({ record: () => loadWindowRecord(own, d.settingsFile), env: process.env, deps: realGuardDeps() }) : undefined;
-  try {
+  return withWindowGuard(d.ownWindow, { settingsFile: d.settingsFile, enabled: loadSettings(d.settingsFile).ownWindows !== false, env: process.env }, async () => {
     for (;;) {
       if (!action) ({ state, action } = await selectLoop(state, d.project, caps, mcp !== undefined));
       if (action.kind === "close") {
@@ -235,8 +233,5 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
       state = paneEnded(state, spec.label, how);
       action = undefined;
     }
-  } finally {
-    stopGuard?.();
-    if (own) removeWindowRecord(own, d.settingsFile);
-  }
+  });
 }

@@ -489,9 +489,11 @@ async function observe(c: Ctx): Promise<Facts> {
       if (me.login) f.selfLogin = me.login;
     }
     // This computer can't say whose it is: the running studio's machine can (it belongs to whoever approved its sign-in).
-    if (!f.selfLogin && f.hostEnabled) {
-      const owner = await studioOwner(c);
-      if (owner) f.studioOwner = owner;
+    // Looked at only while the studio's people are undecided: nobody yet, and nobody chosen.
+    if (!f.selfLogin && f.hostEnabled && !Object.keys(f.hostPeople ?? {}).length && c.a.people === undefined && c.st.marks.people !== "done") {
+      const s = await studioOwnerOf(c);
+      if (s.owner) f.studioOwner = s.owner;
+      if (s.otherTailnet) f.studioOtherTailnet = s.otherTailnet;
     }
     f.devices = devicesOf(c);
     if (cfgOk) {
@@ -644,12 +646,17 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       if (a.people === undefined && me) a.people = { [me]: "owner" };
       else if (a.people === undefined) {
         // This computer can't say whose it is (tagged, or no Tailscale here): whoever approved the studio's sign-in owns
-        // it. The studio is up by now, so it takes them at once.
-        const owner = await studioOwner(c);
+        // it. The studio is up by now, so it takes them at once. They go in the studio's own list only, never in these
+        // answers (ggd host up merges those back in), and the step is kept as chosen: a later run never adds them back.
+        const { owner } = await studioOwnerOf(c);
         if (owner) {
-          a.people = { [owner]: "owner" };
-          await d.host.people(["add", owner, "owner"], { config: c.configFile }, { out: () => {} });
-          say(`${owner} approved the studio's sign-in, so they own it. Add co-devs any time: ggd host people add LOGIN ROLE`);
+          try {
+            await d.host.people(["add", owner, "owner"], { config: c.configFile }, { out: () => {} });
+          } catch (e) {
+            return say(`Couldn't add ${owner} as the studio's owner (${firstLine((e as Error).message) || "failed"}): ggd host people add ${owner} owner`);
+          }
+          st.marks.people = "done";
+          say(`${owner} approved the studio's sign-in, so they own it. Not them? ggd host people remove ${owner}. Add co-devs any time: ggd host people add LOGIN ROLE`);
         }
       }
       if (a.people && me && a.people[me] === "owner" && Object.keys(a.people).length === 1) say(`You (${me}) are the studio's owner. Add co-devs any time: ggd host people add LOGIN ROLE`);
@@ -831,9 +838,13 @@ async function createGame(c: Ctx, repo: string, pub: boolean): Promise<string> {
     // Run again: the game made last time, its origin the repo; pushed now if that push didn't finish.
     const o = await origin();
     if (!o?.ok || githubOf(o.out)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`${dir} is already there and isn't ${repo}'s game: pick another name, or move it aside`);
+    // Pushed only to the empty repo the last run made: anything already on GitHub is the team's, left to ggd sync.
     if (!(await d.run("git", ["-C", dir, "rev-parse", "--abbrev-ref", "@{upstream}"], { timeoutMs: 10_000 })).ok) {
-      const p = await d.run("git", ["-C", dir, "push", "--quiet", "-u", "origin", "HEAD"], { timeoutMs: 600_000 });
-      if (!p.ok) throw new Error(`Couldn't push the game to ${repo}: ${firstLine(p.err) || "failed"}`);
+      const empty = await d.run("gh", ["repo", "view", repo, "--json", "isEmpty", "--jq", ".isEmpty"], { timeoutMs: 30_000 });
+      if (empty.ok && empty.out.trim() === "true") {
+        const p = await d.run("git", ["-C", dir, "push", "--quiet", "-u", "origin", "HEAD"], { timeoutMs: 600_000 });
+        if (!p.ok) throw new Error(`Couldn't push the game to ${repo}: ${firstLine(p.err) || "failed"}`);
+      }
     }
     say(`The game's checkout: ${dir}`);
     return dir;
@@ -947,6 +958,8 @@ interface ThisComputer {
   tags: string[];
   /** How many other machines on the tailnet carry any of these tags. */
   peersWithTags: (tags: string[]) => number;
+  /** The tailnet it is on (its MagicDNS suffix, which no two tailnets share). */
+  tailnet?: string;
 }
 async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
   const ts = await tailscale(c, ["status", "--json"]);
@@ -954,8 +967,9 @@ async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
   const stopped: ThisComputer = { running: false, tags: [], peersWithTags: () => 0 };
   const tagsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase()) : []);
   try {
-    const j = JSON.parse(ts.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }>; Peer?: Record<string, { Tags?: unknown }> };
+    const j = JSON.parse(ts.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }>; Peer?: Record<string, { Tags?: unknown }>; CurrentTailnet?: { MagicDNSSuffix?: string } };
     if (j.BackendState !== "Running" || !j.Self) return stopped;
+    const tailnet = j.CurrentTailnet?.MagicDNSSuffix?.toLowerCase();
     const tags = tagsOf(j.Self.Tags);
     const peers = Object.values(j.Peer ?? {}).map((p) => tagsOf(p?.Tags));
     const login = tags.length ? undefined : j.User?.[String(j.Self.UserID)]?.LoginName;
@@ -964,6 +978,7 @@ async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
       tags,
       peersWithTags: (want) => peers.filter((pt) => pt.some((t) => want.includes(t))).length,
       ...(login && /^[^\s,=:]{1,100}$/.test(login) ? { login: login.toLowerCase() } : {}),
+      ...(tailnet ? { tailnet } : {}),
     };
   } catch {
     return stopped;
@@ -971,20 +986,36 @@ async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
 }
 
 /**
- * The login the running studio's own machine belongs to: whoever approved its sign-in. Undefined when the studio isn't
- * signed in, or is tagged (a tagged machine belongs to no person).
+ * Who the running studio's own machine belongs to: whoever approved its sign-in, and the tailnet they signed it in to.
+ * Undefined when the studio isn't signed in, or is tagged (a tagged machine belongs to no person).
  */
-async function studioOwner(c: Ctx): Promise<string | undefined> {
+async function studioSignIn(c: Ctx): Promise<{ login: string; tailnet?: string } | undefined> {
   const r = await c.d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 });
   if (!r.ok) return undefined;
   try {
-    const j = JSON.parse(r.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }> };
+    const j = JSON.parse(r.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }>; CurrentTailnet?: { MagicDNSSuffix?: string } };
     if (j.BackendState !== "Running" || !j.Self || (Array.isArray(j.Self.Tags) && j.Self.Tags.length)) return undefined;
     const login = j.User?.[String(j.Self.UserID)]?.LoginName?.toLowerCase();
-    return login && /^[^\s,=:]{1,100}$/.test(login) && login !== "tagged-devices" ? login : undefined;
+    if (!login || !/^[^\s,=:]{1,100}$/.test(login) || login === "tagged-devices") return undefined;
+    const tailnet = j.CurrentTailnet?.MagicDNSSuffix?.toLowerCase();
+    return { login, ...(tailnet ? { tailnet } : {}) };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The studio's owner for a host computer that can't say whose it is (tagged, or no Tailscale): whoever approved the
+ * studio's sign-in, but only when they signed it in to this computer's own tailnet. A sign-in link that reached someone
+ * else (a pasted log, a shared screen) would otherwise make them the owner (found in review, 2026-12-13). With no
+ * tailnet on this computer to compare, the approver is trusted.
+ */
+async function studioOwnerOf(c: Ctx): Promise<{ owner?: string; otherTailnet?: string }> {
+  const s = await studioSignIn(c);
+  if (!s) return {};
+  const mine = (await thisComputer(c))?.tailnet;
+  if (mine && s.tailnet && mine !== s.tailnet) return { otherTailnet: s.tailnet };
+  return { owner: s.login };
 }
 
 /** The tagged devices that count as a person: what `ggd host devices` kept, else the owner's hub.json. */

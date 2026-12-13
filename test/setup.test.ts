@@ -239,10 +239,11 @@ test("host: a GitHub game with no checkout is cloned under ~/GlassGames, by gh w
  * git and gh as a new GitHub game sees them: gh signed in, GitHub without the repo until gh repo create makes it (then
  * the folder's origin is it), and git as a new workspace has it.
  */
-const newRepoRuns = (h: () => Harness, o: { exists?: boolean; signedOut?: boolean; createFails?: "before" | "after-remote"; upstream?: boolean } = {}) => {
+const newRepoRuns = (h: () => Harness, o: { exists?: boolean; signedOut?: boolean; createFails?: "before" | "after-remote"; upstream?: boolean; empty?: boolean } = {}) => {
   let made = false;
   return (cmd: string, args: string[]): RunResult | undefined => {
     if (cmd === "gh" && args[0] === "auth") return o.signedOut ? bad("You are not logged into any GitHub hosts") : ok();
+    if (cmd === "gh" && args[0] === "repo" && args[1] === "view" && args.includes("isEmpty")) return ok(o.empty ? "true\n" : "false\n");
     if (cmd === "gh" && args[0] === "repo" && args[1] === "view") return o.exists || made ? ok('{"name":"x"}') : bad(`GraphQL: Could not resolve to a Repository with the name '${args[2]}'. (repository)`);
     if (cmd === "gh" && args[0] === "repo" && args[1] === "create") {
       if (o.createFails === "before") return bad("HTTP 422: name already exists on this account");
@@ -290,13 +291,19 @@ test("host --new-github refuses a repo GitHub has, a signed-out GitHub CLI, and 
   assert.ok(!fs.existsSync(path.join(h.home, "GlassGames", "star-fall")), "not made on GitHub: the folder goes too");
   h = await fails({ createFails: "after-remote" }, /the repo was made: run setup again to push the game to it/);
   assert.ok(fs.existsSync(path.join(h.home, "GlassGames", "star-fall", "AGENTS.md")), "made: the folder stays for the next run");
-  // The next run: the folder is the repo's game with nothing pushed yet, so it is pushed.
+  // The next run: the folder is the repo's game, and the repo on GitHub is still empty, so it is pushed.
   let r!: Harness;
-  r = harness({ run: newRepoRuns(() => r, { upstream: false }) });
+  r = harness({ run: newRepoRuns(() => r, { upstream: false, empty: true }) });
   fs.cpSync(path.join(h.home, "GlassGames"), path.join(r.home, "GlassGames"), { recursive: true });
   await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, r.deps);
   assert.ok(r.runs.some((x) => x.cmd === "git" && x.args.slice(2).join(" ") === "push --quiet -u origin HEAD"), r.say());
   assert.ok(!r.runs.some((x) => x.cmd === "gh" && x.args[1] === "create"));
+  // A repo that has the team's work already is never pushed to by setup (ggd sync shares; found in review).
+  let full!: Harness;
+  full = harness({ run: newRepoRuns(() => full, { upstream: false, empty: false }) });
+  fs.cpSync(path.join(h.home, "GlassGames"), path.join(full.home, "GlassGames"), { recursive: true });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, full.deps);
+  assert.ok(!full.runs.some((x) => x.cmd === "git" && x.args.includes("push")), full.say());
   // The flags that don't go together.
   for (const [o, want] of [[{ public: true }, /--public goes with --new-github/], [{ newGithub: "o/a", github: "o/b" }, /give one of them/], [{ newGithub: "o/a/b" }, /--new-github is owner\/name/]] as const) {
     const b = harness();
@@ -1068,9 +1075,10 @@ test("a tagged server nobody joins from finishes with no claim and no question, 
 test("a host computer that can't say whose it is (tagged): the owner is whoever approved the studio's sign-in, learned once it is up, with nothing asked", async () => {
   // The studio's machine is untagged, so it belongs to the person who approved its sign-in in their browser.
   let up = false;
+  const studioTailnet = { value: "tail1.ts.net" };
   const run = (cmd: string, a: string[]): RunResult | undefined => {
-    if (cmd === "tailscale" && a[0] === "status") return ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 7, Tags: ["tag:owner-mac"] }, Peer: {} }));
-    if (cmd === "docker" && a[0] === "exec" && a.slice(2).join(" ") === "tailscale status --json") return up ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 42, Tags: [] }, User: { "42": { LoginName: "Ada@Example.com" } } })) : bad("not running");
+    if (cmd === "tailscale" && a[0] === "status") return ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 7, Tags: ["tag:owner-mac"] }, Peer: {}, CurrentTailnet: { MagicDNSSuffix: "tail1.ts.net" } }));
+    if (cmd === "docker" && a[0] === "exec" && a.slice(2).join(" ") === "tailscale status --json") return up ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 42, Tags: [] }, User: { "42": { LoginName: "Ada@Example.com" } }, CurrentTailnet: { MagicDNSSuffix: studioTailnet.value } })) : bad("not running");
     return undefined;
   };
   const h = harness({ run });
@@ -1079,13 +1087,29 @@ test("a host computer that can't say whose it is (tagged): the owner is whoever 
   await setupCommand(undefined, args(h, { noOpen: true, noAgent: true }), h.deps);
   assert.equal(h.hostUps[0]?.people, undefined, "the studio starts with nobody: its owner isn't known yet");
   assert.deepEqual(h.peopleCalls, [["add", "ada@example.com", "owner"]], "then its sign-in's owner is added");
-  assert.match(h.say(), /ada@example\.com approved the studio's sign-in, so they own it/);
+  assert.match(h.say(), /ada@example\.com approved the studio's sign-in, so they own it\. Not them\? ggd host people remove ada@example\.com/);
   assert.match(h.say(), /people\s+done\s+ada@example\.com=owner/);
   assert.match(h.say(), /Setup is complete\./);
   // Before the studio is up, the step waits without holding anything up.
   const before = plan({ mode: "host", answers: { repo: "/g" }, repoIsGit: true, config: "ready", serviceRunning: true, marks: {}, selfTags: ["tag:owner-mac"], selfRunning: true });
   assert.equal(before.find((x) => x.id === "people")!.status, "skipped");
   assert.equal(before.find((x) => x.id === "host-up")!.status, "needed");
+  // The host removes everyone on purpose: a later run (the Mac app runs one on every refresh) never adds them back.
+  writeState(hostDir(h.deps.env, h.home), { ...readState(hostDir(h.deps.env, h.home)), people: {} });
+  await setupCommand(undefined, args(h, { noOpen: true, noAgent: true }), h.deps);
+  assert.equal(h.peopleCalls.length, 1, "not added again");
+  assert.match(h.say(), /people\s+done\s+nobody yet \(chosen\)/);
+  // A studio signed in to another tailnet than this computer's (its link reached someone else): nobody is made owner.
+  up = false;
+  studioTailnet.value = "tail9.ts.net";
+  let x!: Harness;
+  x = harness({ run });
+  const xUp = x.deps.host.up;
+  x.deps.host.up = async (ho, io) => ((up = true), xUp(ho, io));
+  await setupCommand(undefined, args(x, { noOpen: true, noAgent: true }), x.deps);
+  assert.deepEqual(x.peopleCalls, []);
+  assert.match(x.say(), /people\s+skipped\s+the studio was signed in to another tailnet \(tail9\.ts\.net\) than this computer's/);
+  studioTailnet.value = "tail1.ts.net";
   // A tagged studio belongs to no person: nobody is made its owner.
   let t!: Harness;
   t = harness({ run: (cmd, a) => (cmd === "docker" && a[0] === "exec" ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 9, Tags: ["tag:glassgames"] }, User: { "9": { LoginName: "tagged-devices" } } })) : run(cmd, a)) });

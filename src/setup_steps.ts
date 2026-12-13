@@ -106,6 +106,8 @@ export interface Facts {
    * only when this computer can't say whose it is (tagged, or no Tailscale here).
    */
   studioOwner?: string;
+  /** Host: the running studio was signed in to another tailnet than this computer's (its MagicDNS suffix). */
+  studioOtherTailnet?: string;
   /** This computer's tags, the studio's own left out; how many other machines carry them; whether Tailscale runs here. */
   selfTags?: string[];
   selfTagPeers?: number;
@@ -187,6 +189,7 @@ export function plan(f: Facts): Step[] {
     else if (mark("people") === "done") add("people", "done", "nobody yet (chosen)");
     else if (f.selfLogin) add("people", "needed", `nobody may join yet: you (${f.selfLogin}) own it`, cmd("people"));
     else if (f.studioOwner) add("people", "needed", `nobody may join yet: ${f.studioOwner} approved the studio's sign-in, so they own it`, cmd("people"));
+    else if (f.studioOtherTailnet) add("people", "skipped", `the studio was signed in to another tailnet (${f.studioOtherTailnet}) than this computer's, so its owner isn't added for you: ggd host people add LOGIN owner`);
     // This computer can't say whose it is (tagged, or no Tailscale here): the studio's machine says, once it signs in.
     // Nothing waits on it: the studio opens on this computer without it, and co-devs are added any time.
     else add("people", "skipped", "the studio's owner is whoever approves its sign-in (set once it signs in)");

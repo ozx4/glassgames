@@ -19,7 +19,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { ensure as ensureService, LINGER_HINT, probe, type Probe } from "./bridge_service.ts";
 import { loadConfig, parseConfig, TS_NAME, type Role } from "./config.ts";
-import { devices as hostDevices, type HostOptions, realDeps as realHostDeps, status as hostStatus, up as hostUp } from "./host.ts";
+import { devices as hostDevices, type HostOptions, people as hostPeople, realDeps as realHostDeps, status as hostStatus, up as hostUp } from "./host.ts";
 import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, policySources, SIGN_IN, validLogin } from "./host_core.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
@@ -110,6 +110,8 @@ export interface SetupDeps {
     status: (o: HostOptions, io: { out: (l: string) => void }) => Promise<number>;
     /** `ggd host devices SUB ...` */
     devices: (args: string[], o: HostOptions, io: { out: (l: string) => void }) => Promise<number>;
+    /** `ggd host people SUB ...` */
+    people: (args: string[], o: HostOptions, io: { out: (l: string) => void }) => Promise<number>;
   };
 }
 
@@ -147,6 +149,7 @@ export function realDeps(): SetupDeps {
       up: (o, io) => hostUp(o, { ...realHostDeps(), out: io.out, tty: io.tty }),
       status: (o, io) => hostStatus(o, { ...realHostDeps(), out: io.out }),
       devices: (args, o, io) => hostDevices(args[0] ?? "list", args.slice(1), o, { ...realHostDeps(), out: io.out }),
+      people: (args, o, io) => hostPeople(args[0] ?? "list", args.slice(1), o, { ...realHostDeps(), out: io.out }),
     },
   };
 }
@@ -320,7 +323,7 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     st.marks[id] = "done";
   }
   // A claim asked for now overrides an earlier no (left out): the step runs again and claims.
-  if (o.claimDevices && !(o.done ?? "").split(",").map((s) => s.trim()).includes("devices")) delete st.marks.devices;
+  if (o.claimDevices && !(o.done ?? "").split(",").map((s) => s.trim()).includes("devices")) st.marks.devices = "wanted";
   if (o.noAgent) st.marks.agent = "skipped";
   if (o.only !== undefined && !STEPS.some((s) => s.id === o.only && s.mode === mode)) throw new Error(`--only: no step "${o.only}" (ggd setup status lists them)`);
   st.mode = mode;
@@ -485,6 +488,11 @@ async function observe(c: Ctx): Promise<Facts> {
       f.selfTagPeers = me.peersWithTags(f.selfTags);
       if (me.login) f.selfLogin = me.login;
     }
+    // This computer can't say whose it is: the running studio's machine can (it belongs to whoever approved its sign-in).
+    if (!f.selfLogin && f.hostEnabled) {
+      const owner = await studioOwner(c);
+      if (owner) f.studioOwner = owner;
+    }
     f.devices = devicesOf(c);
     if (cfgOk) {
       try {
@@ -634,10 +642,15 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       // Whoever runs setup on the host owns the studio: their login, when this computer is signed in to the tailnet as them.
       const me = (await thisComputer(c))?.login;
       if (a.people === undefined && me) a.people = { [me]: "owner" };
-      else if (a.people === undefined && c.interactive) {
-        // This computer's login isn't known (it is tagged, or Tailscale isn't signed in here): ask whose studio it is.
-        const t = (await d.ask("Your Tailscale login, as the studio's owner (like you@example.com): ")).trim();
-        if (t) a.people = { [validLogin(t)]: "owner" as Role };
+      else if (a.people === undefined) {
+        // This computer can't say whose it is (tagged, or no Tailscale here): whoever approved the studio's sign-in owns
+        // it. The studio is up by now, so it takes them at once.
+        const owner = await studioOwner(c);
+        if (owner) {
+          a.people = { [owner]: "owner" };
+          await d.host.people(["add", owner, "owner"], { config: c.configFile }, { out: () => {} });
+          say(`${owner} approved the studio's sign-in, so they own it. Add co-devs any time: ggd host people add LOGIN ROLE`);
+        }
       }
       if (a.people && me && a.people[me] === "owner" && Object.keys(a.people).length === 1) say(`You (${me}) are the studio's owner. Add co-devs any time: ggd host people add LOGIN ROLE`);
       if (a.people && !Object.keys(a.people).length) st.marks.people = "done";
@@ -954,6 +967,23 @@ async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
     };
   } catch {
     return stopped;
+  }
+}
+
+/**
+ * The login the running studio's own machine belongs to: whoever approved its sign-in. Undefined when the studio isn't
+ * signed in, or is tagged (a tagged machine belongs to no person).
+ */
+async function studioOwner(c: Ctx): Promise<string | undefined> {
+  const r = await c.d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 });
+  if (!r.ok) return undefined;
+  try {
+    const j = JSON.parse(r.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }> };
+    if (j.BackendState !== "Running" || !j.Self || (Array.isArray(j.Self.Tags) && j.Self.Tags.length)) return undefined;
+    const login = j.User?.[String(j.Self.UserID)]?.LoginName?.toLowerCase();
+    return login && /^[^\s,=:]{1,100}$/.test(login) && login !== "tagged-devices" ? login : undefined;
+  } catch {
+    return undefined;
   }
 }
 

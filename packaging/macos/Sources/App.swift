@@ -50,7 +50,7 @@ enum Snapshot {
 
     @MainActor static func seed(_ m: SetupModel) {
         let side = Side(rawValue: Env.process["GG_SIDE"] ?? "host") ?? .host
-        m.bundledVersion = "ggd 0.2.0"
+        m.bundledVersion = "ggd 0.2.1"
         m.a.side = side
         m.tools = [
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: true, get: nil),
@@ -87,9 +87,9 @@ enum Snapshot {
             m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         }
         let step = SetupModel.Step(rawValue: Env.process["GG_STEP"] ?? "welcome") ?? .welcome
-        if step == .install && Env.process["GG_INSTALLED"] == "1" { m.installedVersion = "ggd 0.2.0" }
+        if step == .install && Env.process["GG_INSTALLED"] == "1" { m.installedVersion = "ggd 0.2.1" }
         if step == .install && Env.process["GG_INSTALLED"] == "older" { m.installedVersion = "ggd 0.0.9" }
-        if step == .run || step == .done { m.installedVersion = "ggd 0.2.0"; seedRun(m, side) }
+        if step == .run || step == .done { m.installedVersion = "ggd 0.2.1"; seedRun(m, side) }
         m.step = step
     }
 

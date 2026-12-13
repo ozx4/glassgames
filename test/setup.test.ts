@@ -12,6 +12,7 @@ import type { SetupRun } from "../src/setup_run.ts";
 import { complete, FLAGS, plan, STEPS, type Facts } from "../src/setup_steps.ts";
 import { diffLines, getPolicy, mergePolicy, parseStrictPolicy, setPolicy, validatePolicy, type Api, type Fetch } from "../src/setup_tailscale.ts";
 import { skillText } from "../src/skill.ts";
+import { checkSetupOptions, parseArgs, SETUP_OPTIONS } from "../src/cli.ts";
 import { STAND_UP_MARK } from "../src/stage.ts";
 import { INVITE_URL } from "../src/host_invite.ts";
 
@@ -478,6 +479,7 @@ interface Harness {
   runs: { cmd: string; args: string[] }[];
   hostUps: HostOptions[];
   deviceCalls: string[][];
+  peopleCalls: string[][];
   ensures: number;
   dir: string;
   home: string;
@@ -523,6 +525,7 @@ function harness(o: { tty?: boolean; answers?: string[]; run?: (cmd: string, arg
     runs,
     hostUps: [],
     deviceCalls: [],
+    peopleCalls: [],
     ensures: 0,
     dir,
     home,
@@ -564,6 +567,14 @@ function harness(o: { tty?: boolean; answers?: string[]; run?: (cmd: string, arg
           const s = readState(dir);
           if (args[0] === "add") writeState(dir, { ...s, devices: { ...s.devices, [args[1].toLowerCase()]: args[2] } });
           io.out(`claimed ${args[1]}`);
+          return 0;
+        },
+        people: async (args, _o, io) => {
+          h.peopleCalls.push(args);
+          const dir = hostDir(env, home);
+          const s = readState(dir);
+          if (args[0] === "add") writeState(dir, { ...s, people: { ...s.people, [args[1].toLowerCase()]: args[2] as never } });
+          io.out(`${args[1]} may join as ${args[2]}.`);
           return 0;
         },
       },
@@ -1022,18 +1033,23 @@ test("a tagged host computer is claimed for the one owner, and a tagged studio's
   assert.deepEqual(u.deviceCalls, [["add", "tag:owner-mac", "me@github"]]);
 });
 
-test("a claim is never made unasked: --yes alone leaves it to the person, and the step says how many other machines carry the tag", async () => {
+test("a tagged host computer needs no claim (it opens its studio directly): setup skips it and finishes; --claim-devices claims it", async () => {
+  // Found live on 2026-12-13: the Mac app stopped at "say whose it is" on a tagged Mac, with nowhere to answer.
   const shared = (cmd: string, a: string[]): RunResult | undefined =>
     cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 7, Tags: ["tag:server"] }, Peer: { p1: { Tags: ["tag:server"] }, p2: { Tags: ["tag:server", "tag:x"] }, p3: { Tags: ["tag:lab"] } } })) : undefined;
   const h = harness({ run: shared });
-  await setupCommand(undefined, args(h, { people: "me@github=owner", done: "tailscale-policy", noOpen: true }), h.deps);
-  assert.match(h.say(), /2 other machines on your tailnet carry this tag and would count as me@github too/);
-  assert.match(h.say(), /Pass --claim-devices/);
-  assert.equal(h.hostUps[0]?.devices, undefined, "nothing claimed");
-  assert.match(h.say(), /devices\s+needed\s+this computer is tagged tag:server \(2 other machines/);
+  await setupCommand(undefined, args(h, { people: "me@github=owner", noOpen: true, noAgent: true }), h.deps);
+  assert.equal(h.hostUps[0]?.devices, undefined, "nothing claimed unasked");
+  assert.match(h.say(), /devices\s+skipped\s+this computer is tagged tag:server, and opens the studio directly: it needs no claim/);
+  assert.match(h.say(), /Setup is complete\./);
+  assert.ok(!h.say().includes("?"), "nothing asked");
+  // Asked for: claimed for the owner.
+  await setupCommand(undefined, args(h, { people: "me@github=owner", noOpen: true, noAgent: true, claimDevices: true }), h.deps);
+  assert.deepEqual(h.deviceCalls, [["add", "tag:server", "me@github"]]);
+  assert.match(h.say(), /devices\s+done\s+this computer \(tag:server\) counts as me@github/);
 });
 
-test("a tagged server nobody joins from: --done devices leaves it out, setup finishes, and the policy never names its tag", async () => {
+test("a tagged server nobody joins from finishes with no claim and no question, and the policy never names its tag", async () => {
   // Found live on 2026-12-12: a Linux server tagged tag:builder could finish setup only by claiming its tag for the
   // owner, and the policy lines then let every builder in.
   const shared = (cmd: string, a: string[]): RunResult | undefined =>
@@ -1041,18 +1057,48 @@ test("a tagged server nobody joins from: --done devices leaves it out, setup fin
   const h = harness({ run: shared });
   await setupCommand(undefined, args(h, { people: "me@github=owner", done: "tailscale-policy,devices", noOpen: true, noAgent: true }), h.deps);
   assert.equal(h.hostUps[0]?.devices, undefined, "nothing claimed");
-  assert.match(h.say(), /devices\s+done\s+this computer \(tag:server\) counts as nobody: left out/);
   assert.doesNotMatch(h.say(), /"src":\s*\[[^\]]*tag:server/, "no policy line lets tag:server in");
   assert.doesNotMatch(h.say(), /devices\s+needed/);
-  // In a terminal, a no is the same answer, and it is kept.
-  const t = harness({ run: shared, tty: true, answers: ["n"] });
+  // In a terminal nothing is asked either.
+  const t = harness({ run: shared, tty: true, answers: [] });
   await setupCommand(undefined, args(t, { people: "me@github=owner", done: "tailscale-policy", noOpen: true, yes: false, only: "devices" }), t.deps);
-  assert.match(t.say(), /Not claimed: this computer counts as nobody/);
-  await setupCommand("status", args(t, { noOpen: true }), t.deps);
-  assert.match(t.say(), /devices\s+done\s+this computer \(tag:server\) counts as nobody/);
-  // A claim asked for later overrides the no.
-  await setupCommand(undefined, args(h, { people: "me@github=owner", done: "tailscale-policy", noOpen: true, noAgent: true, claimDevices: true }), h.deps);
-  assert.match(h.say(), /devices\s+done\s+this computer \(tag:server\) counts as me@github/);
+  assert.match(t.say(), /devices: skipped \(this computer is tagged tag:server, and opens the studio directly/);
+});
+
+test("a host computer that can't say whose it is (tagged): the owner is whoever approved the studio's sign-in, learned once it is up, with nothing asked", async () => {
+  // The studio's machine is untagged, so it belongs to the person who approved its sign-in in their browser.
+  let up = false;
+  const run = (cmd: string, a: string[]): RunResult | undefined => {
+    if (cmd === "tailscale" && a[0] === "status") return ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 7, Tags: ["tag:owner-mac"] }, Peer: {} }));
+    if (cmd === "docker" && a[0] === "exec" && a.slice(2).join(" ") === "tailscale status --json") return up ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 42, Tags: [] }, User: { "42": { LoginName: "Ada@Example.com" } } })) : bad("not running");
+    return undefined;
+  };
+  const h = harness({ run });
+  const realUp = h.deps.host.up;
+  h.deps.host.up = async (ho, io) => ((up = true), realUp(ho, io));
+  await setupCommand(undefined, args(h, { noOpen: true, noAgent: true }), h.deps);
+  assert.equal(h.hostUps[0]?.people, undefined, "the studio starts with nobody: its owner isn't known yet");
+  assert.deepEqual(h.peopleCalls, [["add", "ada@example.com", "owner"]], "then its sign-in's owner is added");
+  assert.match(h.say(), /ada@example\.com approved the studio's sign-in, so they own it/);
+  assert.match(h.say(), /people\s+done\s+ada@example\.com=owner/);
+  assert.match(h.say(), /Setup is complete\./);
+  // Before the studio is up, the step waits without holding anything up.
+  const before = plan({ mode: "host", answers: { repo: "/g" }, repoIsGit: true, config: "ready", serviceRunning: true, marks: {}, selfTags: ["tag:owner-mac"], selfRunning: true });
+  assert.equal(before.find((x) => x.id === "people")!.status, "skipped");
+  assert.equal(before.find((x) => x.id === "host-up")!.status, "needed");
+  // A tagged studio belongs to no person: nobody is made its owner.
+  let t!: Harness;
+  t = harness({ run: (cmd, a) => (cmd === "docker" && a[0] === "exec" ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 9, Tags: ["tag:glassgames"] }, User: { "9": { LoginName: "tagged-devices" } } })) : run(cmd, a)) });
+  await setupCommand(undefined, args(t, { noOpen: true, noAgent: true }), t.deps);
+  assert.deepEqual(t.peopleCalls, []);
+});
+
+test("ggd setup refuses a flag it doesn't know (an app newer than it), and knows every flag setup's guide gives", () => {
+  // Found live on 2026-12-13: an older ggd ran past --new-github, so the Mac app's new repo was never made.
+  assert.throws(() => checkSetupOptions(parseArgs(["--host", "--new-thing", "x"]).opt, "0.2.0"), /ggd setup doesn't know --new-thing: this is ggd 0\.2\.0/);
+  const named = new Set([...FLAGS.map((f) => f.flag), ...STEPS.map((s) => s.flags ?? "")].flatMap((t) => [...t.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1])));
+  for (const f of named) assert.ok(SETUP_OPTIONS.includes(f), `--${f} is in setup's guide but ggd setup would refuse it`);
+  for (const f of ["host", "no-open", "new-github", "public", "add-claude-mcp", "no-agent", "json", "yes", "only", "open-studio"]) assert.ok(SETUP_OPTIONS.includes(f), f);
 });
 
 test("the studio's own tag is never claimed, even when this computer carries it", async () => {

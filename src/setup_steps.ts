@@ -101,6 +101,11 @@ export interface Facts {
   hostPeople?: Record<string, Role>;
   /** This computer on its tailnet: its login when untagged, its tags when tagged (both absent: no Tailscale here). */
   selfLogin?: string;
+  /**
+   * Host: the login the running studio's own machine belongs to: whoever approved its sign-in, who owns the studio. Read
+   * only when this computer can't say whose it is (tagged, or no Tailscale here).
+   */
+  studioOwner?: string;
   /** This computer's tags, the studio's own left out; how many other machines carry them; whether Tailscale runs here. */
   selfTags?: string[];
   selfTagPeers?: number;
@@ -180,7 +185,11 @@ export function plan(f: Facts): Step[] {
     const missingMe = f.selfLogin && !Object.hasOwn(who, f.selfLogin) ? ` (you, ${f.selfLogin}, aren't in it: add ${f.selfLogin}=owner to join your own studio)` : "";
     if (Object.keys(who).length) add("people", "done", `${Object.entries(who).map(([l, r]) => `${l}=${r}`).join(", ")}${missingMe}`);
     else if (mark("people") === "done") add("people", "done", "nobody yet (chosen)");
-    else add("people", "needed", "nobody may join yet", cmd("people", "--people <login=role,...>   (or --done people to start with nobody)"));
+    else if (f.selfLogin) add("people", "needed", `nobody may join yet: you (${f.selfLogin}) own it`, cmd("people"));
+    else if (f.studioOwner) add("people", "needed", `nobody may join yet: ${f.studioOwner} approved the studio's sign-in, so they own it`, cmd("people"));
+    // This computer can't say whose it is (tagged, or no Tailscale here): the studio's machine says, once it signs in.
+    // Nothing waits on it: the studio opens on this computer without it, and co-devs are added any time.
+    else add("people", "skipped", "the studio's owner is whoever approves its sign-in (set once it signs in)");
 
     const tagged = f.selfTags ?? [];
     const owners = Object.entries(who).filter(([, r]) => r === "owner").map(([l]) => l);
@@ -189,6 +198,10 @@ export function plan(f: Facts): Step[] {
     const others = f.selfTagPeers ? ` (${f.selfTagPeers} other machine${f.selfTagPeers === 1 ? "" : "s"} on the tailnet carr${f.selfTagPeers === 1 ? "ies" : "y"} it too and would count as ${owners[0] ?? "them"})` : "";
     if (!tagged.length) add("devices", "skipped", f.selfRunning ? "this computer isn't tagged: it joins as the login signed in on it" : f.selfRunning === false ? "Tailscale isn't running on this computer (run setup again once it is, to join the studio from here)" : "Tailscale isn't on this computer (the studio has its own)");
     else if (claimants.size === 1 && claimant && Object.hasOwn(who, claimant)) add("devices", "done", `this computer (${tagged.join(", ")}) counts as ${claimant}`);
+    // The host opens its studio on this computer directly, as its owner: a claim is only for joining over SSH, asked for
+    // with --claim-devices (it trusts the tag: every machine carrying it would count as the owner). Found live,
+    // 2026-12-13: the Mac app stopped here on a tagged Mac, with nowhere to answer.
+    else if (mark("devices") !== "wanted") add("devices", "skipped", `this computer is tagged ${tagged.join(", ")}, and opens the studio directly: it needs no claim`);
     // Left out on purpose (a no in a terminal, or --done devices): a server nobody joins from, whose tag the policy never names.
     else if (mark("devices") === "done") add("devices", "done", `this computer (${tagged.join(", ")}) counts as nobody: left out (--done devices, or a no in a terminal; join from your own computer, or claim it any time: ggd setup --claim-devices)`);
     else if (owners.length === 1) add("devices", "needed", `this computer is tagged ${tagged.join(", ")}${others}: it counts as nobody until it is claimed for ${owners[0]} (asked in a terminal; an agent asks the person, then passes --claim-devices, or --done devices for a server nobody joins from)`, cmd("devices", "--claim-devices"));

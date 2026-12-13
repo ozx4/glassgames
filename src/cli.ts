@@ -89,6 +89,18 @@ export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, 
   return { pos, opt };
 }
 
+/**
+ * Every option `ggd setup` and `ggd open` take. Anything else is refused: an app or agent newer than this ggd that
+ * passes a flag it doesn't know is told so, instead of setup going on without it (found live, 2026-12-13: an older ggd
+ * ran past --new-github and made no game).
+ */
+export const SETUP_OPTIONS = ["host", "join", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
+
+export function checkSetupOptions(opt: Record<string, string | true>, ggdVersion: string): void {
+  const unknown = Object.keys(opt).find((k) => !SETUP_OPTIONS.includes(k));
+  if (unknown !== undefined) throw new Error(`ggd setup doesn't know --${unknown}: this is ggd ${ggdVersion}, and whatever passed it expects a newer one (install the newer GlassGames, then run setup again)`);
+}
+
 /** Show a PNG in this terminal, if it draws Kitty images (Rex, Ghostty, Kitty, WezTerm). */
 export function inlineImage(bytes: Buffer): string {
   const b64 = bytes.toString("base64");
@@ -252,6 +264,7 @@ export async function main(argv: string[]): Promise<number> {
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
   if (cmd === "setup" || cmd === "open") {
     if (cmd === "open" && pos.length) throw new Error("ggd open takes no words: it opens the studio, setting up first if needed");
+    checkSetupOptions(opt, version());
     const { realDeps, setupCommand } = await import("./setup.ts");
     const setupOpt = {
       host: opt.host === true, join: str(opt.join), yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),

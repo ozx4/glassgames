@@ -37,9 +37,10 @@ Optional: a coding agent, a GitHub account for the game, and [Rex](#optional-int
 
 ## You and a friend
 
-1. **You host.** Run `ggd setup --host`. Name a local game, or give a GitHub repo (`owner/name`); run inside a game's
-   git folder, it offers that folder. When setup shows a Tailscale sign-in link, approve the studio's machine in your
-   browser.
+1. **You host.** Run `ggd setup --host`. Name a local game, or give a GitHub repo (`owner/name`): one you have, or a
+   new one setup makes for you. Run inside a game's git folder, it offers that folder. When setup shows a Tailscale
+   sign-in link, approve the studio's machine in your browser. A new game starts empty, with a brief for your coding
+   agent: open the studio, and the agent builds the game with you.
 2. **Setup prints one line to send each co-dev.** Add them with `ggd host people add LOGIN ROLE` (or Invite in the
    Mac app).
 3. **They run it**, and both of you run `ggd open`.

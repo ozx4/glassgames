@@ -39,6 +39,8 @@ struct CheckEngine {
         check(GameName.folder("  My Game! ") == "My-Game", "a game's folder name from what was typed")
         check(GameName.folder("my-game") == "my-game" && GameName.folder("!!!") == "" && GameName.folder("..a..") == "a", "a folder name keeps letters, digits, dots, dashes; empty stays empty")
         check(GameName.isRepo("example/my-game") && !GameName.isRepo("my-game") && !GameName.isRepo("a/b/c"), "owner/name is a repo")
+        check(GitHubCLI.owners(me: "ada\n", orgs: "pixel-co\nADA\nbad name\n\n") == ["ada", "pixel-co"], "a new repo's owners: the person first, then their organizations, each once, only GitHub names")
+        check(GitHubCLI.owners(me: "", orgs: "") == [], "no owners when gh can't say")
 
         // What setup prints that the window acts on: the studio's sign-in link (Tailscale's own address only) and the line to send.
         check(SetupLines.signInURL("Sign the studio's machine in to your tailnet: https://login.tailscale.com/a/abc123") == "https://login.tailscale.com/a/abc123", "the studio's sign-in link is read")

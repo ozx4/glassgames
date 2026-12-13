@@ -19,7 +19,7 @@ export interface StepDef {
 }
 
 export const STEPS: StepDef[] = [
-  { id: "repo", mode: "host", title: "Find the game's repo", ask: "A local game (give it a name), or a GitHub repo (owner/name, cloned here)? The current folder is used when it is a git checkout.", flags: "--new-workspace --name NAME   (or --github OWNER/NAME, or --repo PATH)" },
+  { id: "repo", mode: "host", title: "Find the game's repo", ask: "A local game (give it a name), a GitHub repo you have (owner/name, cloned here), or a new GitHub repo (owner/name, made for you, private unless they say public)? The current folder is used when it is a git checkout.", flags: "--new-workspace --name NAME   (or --github OWNER/NAME, --new-github OWNER/NAME [--public], or --repo PATH)" },
   { id: "tasks", mode: "host", title: "Choose where tasks live", ask: "Keep tasks in GlassGames' built-in list (the default), or in GlassWitness (only if it is installed)?", flags: "--tasks list|glasswitness" },
   { id: "config", mode: "host", title: "Write hub.json", ask: "Does the game have a command that prints its art manifest? (optional)", flags: "[--asset-command \"CMD {repo}\"] [--config FILE]" },
   { id: "service", mode: "host", title: "Install the background service (the bridge)" },
@@ -53,6 +53,8 @@ export const FLAGS: { flag: string; text: string }[] = [
   { flag: "--new-workspace", text: "a local game, with no GitHub: start one in ~/GlassGames/NAME (--name; workspace-ID without one), a git repo with a first commit. A host's studio then shares it, and GitHub's parts are left out" },
   { flag: "--name NAME", text: "host: the new local game's name (its folder under ~/GlassGames)" },
   { flag: "--github OWNER/NAME", text: "host: the game's GitHub repo; with no --repo, it is cloned to ~/GlassGames/NAME" },
+  { flag: "--new-github OWNER/NAME", text: "host: a new game on GitHub: started in ~/GlassGames/NAME with a brief for the person's coding agent to stand the game up from (AGENTS.md), then made as OWNER/NAME with the GitHub CLI and pushed. OUTWARD: only after the person says yes" },
+  { flag: "--public", text: "host, with --new-github: the new repo is public (it is private without it)" },
   { flag: "--config FILE", text: "host: the hub.json to use or write" },
   { flag: "--people login=role,...", text: "host: who may join (roles viewer, dev, owner)" },
   { flag: "--github-users login=ghuser,...", text: "host: GitHub names for logins that aren't name@github" },
@@ -161,7 +163,7 @@ export function plan(f: Facts): Step[] {
 
   if (f.mode === "host") {
     if (a.repo && f.repoIsGit) add("repo", "done", `${a.repo}${a.github ? ` (GitHub ${a.github})` : " (local: no GitHub)"}`);
-    else add("repo", "needed", a.repo ? `${a.repo} isn't a git checkout` : "the game's repo isn't chosen yet", cmd("repo", "--new-workspace --name NAME   (or --github OWNER/NAME, or --repo PATH)"));
+    else add("repo", "needed", a.repo ? `${a.repo} isn't a git checkout` : "the game's repo isn't chosen yet", cmd("repo", "--new-workspace --name NAME   (or --github OWNER/NAME, --new-github OWNER/NAME, or --repo PATH)"));
 
     if (a.tasks === "glasswitness" && !f.glasswitness) add("tasks", "blocked", "GlassWitness was chosen but isn't installed (the built-in list needs nothing)", cmd("tasks", "--tasks list"));
     else add("tasks", "done", a.tasks === "glasswitness" ? "GlassWitness" : f.config === "ready" ? "as hub.json has it" : "the built-in task list (the default)");

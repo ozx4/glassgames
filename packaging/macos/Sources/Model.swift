@@ -23,9 +23,14 @@ struct Answers: Codable, Equatable {
     var cloneDir = ""
     /// The host chose a new local workspace (~/GlassGames/workspace-ID) instead of a game folder: no GitHub needed.
     var newWorkspace = false
-    /// The host's game: "local" (a name, in ~/GlassGames/NAME) or "github" (OWNER/NAME in `github`).
+    /// The host's game: "local" (a name, in ~/GlassGames/NAME) or "github" (OWNER/NAME in `github`, or a new repo).
     var gameKind: String?
     var localName: String?
+    /// Connect GitHub's "New repo": setup makes newRepoOwner/newRepoName on GitHub, instead of using a repo in the list.
+    var newRepo: Bool?
+    var newRepoOwner: String?
+    var newRepoName: String?
+    var newRepoPublic: Bool?
     /// The line setup printed for co-devs, when this window ran it.
     var hostLine: String?
 }
@@ -71,6 +76,8 @@ final class SetupModel {
     var gh: GitHubState = .unknown
     var ghCode: String?
     var ghRepos: [GHRepo] = []
+    /// Where a new repo can go: the person's GitHub account, then their organizations.
+    var ghOwners: [String] = []
     var ghLoading = false
     var ghNote: String?
     var repoQuery = ""
@@ -166,9 +173,33 @@ final class SetupModel {
         if fake { return true }
         switch a.gameKind {
         case "local": return !localFolder.isEmpty
-        case "github": return GameName.isRepo(a.github)
+        case "github": return creatingRepo ? GameName.isRepo(newRepoFull) && !newRepoTaken : GameName.isRepo(a.github)
         default: return false
         }
+    }
+
+    /// Connect GitHub, making a new repo rather than using one the person has.
+    var creatingRepo: Bool { a.gameKind == "github" && a.newRepo == true }
+
+    var newRepoOwner: String { a.newRepoOwner ?? ghOwners.first ?? "" }
+
+    /// The new repo's name as GitHub will have it (and its folder, ~/GlassGames/NAME).
+    var newRepoNameText: String {
+        get { a.newRepoName ?? "" }
+        set { a.newRepoName = newValue }
+    }
+
+    var newRepoFull: String { "\(newRepoOwner)/\(GameName.folder(a.newRepoName ?? ""))" }
+
+    /// The person already has a repo by that name: they pick it from the list instead.
+    var newRepoTaken: Bool { ghRepos.contains { $0.nameWithOwner.lowercased() == newRepoFull.lowercased() } }
+
+    /// The game's GitHub repo: the one picked, or the one setup makes.
+    var gameRepo: String { creatingRepo ? newRepoFull : a.github }
+
+    func useNewRepo(_ on: Bool) {
+        a.hostLine = nil
+        withAnimation(.smooth(duration: 0.2)) { a.newRepo = on }
     }
 
     func chooseGame(_ kind: String) {
@@ -194,6 +225,8 @@ final class SetupModel {
         defer { ghLoading = false }
         ghRepos = await GitHubCLI.repos()
         ghNote = ghRepos.isEmpty ? "No repos listed. Type owner/name below." : nil
+        ghOwners = await GitHubCLI.owners()
+        if let o = a.newRepoOwner, !ghOwners.contains(o) { a.newRepoOwner = nil }
     }
 
     func pickRepo(_ r: GHRepo) { a.hostLine = nil; a.github = r.nameWithOwner }
@@ -315,6 +348,7 @@ final class SetupModel {
             var f = ["--host", "--no-open"]
             switch a.gameKind {
             case "local": f += ["--new-workspace", "--name", localFolder]
+            case "github" where creatingRepo: f += ["--new-github", newRepoFull] + (a.newRepoPublic == true ? ["--public"] : [])
             case "github": f += ["--github", a.github]
             default: break
             }
@@ -421,7 +455,7 @@ final class SetupModel {
     var joinLineToSend: String {
         if let l = report?.joinLine, !l.isEmpty { return l }
         if let l = a.hostLine, !l.isEmpty { return l }
-        let repo = a.gameKind == "github" ? a.github : "studio:\(localFolder)"
+        let repo = a.gameKind == "github" ? gameRepo : "studio:\(localFolder)"
         return SetupLines.buildJoinLine(repo: repo)
     }
 
@@ -454,6 +488,17 @@ final class SetupModel {
     func openStudio() {
         if fake { return }
         TerminalWindow.open([Installer.installed.path, "open"], title: a.side == .join ? "GlassGames workspace" : "GlassGames studio")
+        // A host's new game: the agent opens beside the studio and stands it up from its brief.
+        if a.side == .host, report?.standUp == true { openAgent() }
+    }
+
+    /// The agent pane in its own Terminal window, in the game's folder: Claude Code started at once when it is here
+    /// (on the game's brief while the game isn't stood up), else the pane's list of agents.
+    func openAgent() {
+        if fake { return }
+        var argv = [Installer.installed.path, "workspace", "agent-pane"]
+        if Tool.claudeInstalled { argv += ["--agent", "claude", "--start"] }
+        TerminalWindow.open(argv, title: "GlassGames agent")
     }
 
     func chooseFolder(_ message: String, start: String) -> String? {

@@ -43,8 +43,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///
 /// GG_STEP is welcome, install, side, game, invite, run or done; GG_SIDE host or join; GG_STATE (run) is fresh,
 /// busy, waiting or complete; GG_INSTALLED (install) is 1 or older; GG_GAME (game) is local (the default, "my-game"),
-/// github, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local game; GG_DELAY the seconds to wait
-/// before the picture (1.2).
+/// github, gh-new (a new repo), gh-new-taken, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local
+/// game; GG_STANDUP=1 (done) a new game the agent stands up; GG_DELAY the seconds to wait before the picture (1.2).
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
 
@@ -68,6 +68,11 @@ enum Snapshot {
             m.a.github = "example/my-game"
             m.gh = game == "gh-missing" ? .missing : game == "gh-signin" ? .signedOut : game == "gh-code" ? .signingIn : .ready
             if game == "gh-code" { m.ghCode = "A1B2-C3D4" }
+            if game.hasPrefix("gh-new") {
+                m.a.newRepo = true
+                m.a.newRepoName = game == "gh-new-taken" ? "my-game" : "star-fall"
+                m.ghOwners = ["example", "example-studio"]
+            }
             m.ghRepos = [
                 GHRepo(nameWithOwner: "example/my-game", isPrivate: true, description: "A small platformer"),
                 GHRepo(nameWithOwner: "example/game-tools", isPrivate: false, description: "Build scripts"),
@@ -122,7 +127,7 @@ enum Snapshot {
                 s("finish", "Open the workspace", state == "complete" ? "done" : "needed", "after the rest"),
             ]
         }
-        m.report = SetupReport(mode: side.rawValue, complete: state == "complete", steps: steps, urls: state == "waiting" && side == .join ? ["https://login.tailscale.com/admin/invite/AbCdEf123"] : [], next: nil)
+        m.report = SetupReport(mode: side.rawValue, complete: state == "complete", steps: steps, urls: state == "waiting" && side == .join ? ["https://login.tailscale.com/admin/invite/AbCdEf123"] : [], next: nil, standUp: Env.process["GG_STANDUP"] == "1" ? true : nil)
         if state == "busy" {
             m.running = "all"
             m.current = side == .host ? "config" : "clone"

@@ -26,6 +26,7 @@ import { INVITE_URL } from "./host_invite.ts";
 import { firstLine } from "./host_run.ts";
 import { CONTAINER, gameOf, parseInspect } from "./host_core.ts";
 import { makeShared } from "./shared_repo.ts";
+import { needsStandUp, starterFiles } from "./stage.ts";
 import { files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
 import { starterConfig } from "./init.ts";
 import { HUB_ROOT, defaultConfig, packaged, selfArgv } from "./self.ts";
@@ -71,6 +72,10 @@ export interface SetupOptions {
   newWorkspace?: boolean;
   /** Host: the new local workspace's name (its folder under ~/GlassGames). */
   name?: string;
+  /** Host: a new game on GitHub: OWNER/NAME is created (gh repo create) from a game started in ~/GlassGames/NAME. */
+  newGithub?: string;
+  /** With newGithub: the new repo is public (private otherwise). */
+  public?: boolean;
   /**
    * Open the studio once setup is complete, without asking (`ggd open`, and the installers' "Open when installed"):
    * the workspace in Rex, else the studio in this terminal. A run that finds everything done opens it at once.
@@ -271,6 +276,13 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     if (!REPO_SPEC.test(o.github) || SKIP_DOTS(o.github)) throw new Error("--github is owner/name");
     a.github = o.github;
   }
+  if (o.newGithub !== undefined) {
+    if (mode !== "host") throw new Error("--new-github is for hosting a studio (--host)");
+    if (!REPO_SPEC.test(o.newGithub) || SKIP_DOTS(o.newGithub)) throw new Error("--new-github is owner/name");
+    if (o.github !== undefined && o.github.toLowerCase() !== o.newGithub.toLowerCase()) throw new Error("--github brings a repo you have and --new-github makes one: give one of them");
+    a.github = o.newGithub;
+  }
+  if (o.public && o.newGithub === undefined) throw new Error("--public goes with --new-github (the new repo is private without it)");
   if (o.tasks !== undefined) {
     if (o.tasks !== "list" && o.tasks !== "glasswitness") throw new Error("--tasks is list or glasswitness");
     a.tasks = o.tasks;
@@ -528,7 +540,9 @@ async function report(c: Ctx, f: Facts, statusOnly: boolean): Promise<number> {
     // A host's report carries the line for co-devs (what the finish step prints), once the game is known: the Mac app
     // shows it without rebuilding it.
     const line = c.mode === "host" && c.a.repo ? coDevLine(c) : undefined;
-    c.d.out(JSON.stringify({ mode: c.mode, complete: done, steps, urls: c.urls, ...(next?.command ? { next: next.command } : {}), ...(line ? { joinLine: line } : {}) }, null, 2));
+    // standUp: the game isn't stood up yet, so the person's agent starts from its brief (the Mac app opens it).
+    const standUp = needsStandUp(c.mode === "host" ? c.a.repo : c.a.dir);
+    c.d.out(JSON.stringify({ mode: c.mode, complete: done, steps, urls: c.urls, ...(next?.command ? { next: next.command } : {}), ...(line ? { joinLine: line } : {}), ...(standUp ? { standUp: true } : {}) }, null, 2));
     return done ? 0 : 1;
   }
   c.d.out("");
@@ -559,6 +573,8 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       let dir = a.repo;
       let made = false;
       if (!dir && o.newWorkspace) (dir = await newWorkspace(c, o.name)), (made = true);
+      // A new repo on GitHub: the game starts in ~/GlassGames/NAME and goes up to it (again: the game made last time).
+      if (!dir && o.newGithub) dir = await createGame(c, o.newGithub, o.public === true);
       // A GitHub repo and no checkout named: clone it under ~/GlassGames (again: the clone made last time).
       if (!dir && a.github) dir = await cloneGame(c, a.github);
       if (!dir) {
@@ -567,9 +583,13 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
         }
         if (!dir && c.interactive) {
           // One question: a name starts a local game; owner/name is a GitHub repo, cloned here.
-          const t = (await d.ask("Name your game (a local game), or give its GitHub repo as owner/name: ")).trim();
-          if (REPO_SPEC.test(t) && !SKIP_DOTS(t) && t.includes("/")) (a.github = t), (dir = await cloneGame(c, t));
-          else (dir = await newWorkspace(c, t || undefined)), (made = true);
+          const t = (await d.ask("Name your game (a local game), or give its GitHub repo as owner/name (one you have, or a new one): ")).trim();
+          if (REPO_SPEC.test(t) && !SKIP_DOTS(t) && t.includes("/")) {
+            a.github = t;
+            // A repo GitHub doesn't have: made, after a yes (it reaches outside: a new repo on their account).
+            if ((await missingOnGitHub(c, t)) && (await confirm(c, `${t} isn't on GitHub. Create it (private) and start the game in it?`, true))) dir = await createGame(c, t, false);
+            else dir = await cloneGame(c, t);
+          } else (dir = await newWorkspace(c, t || undefined)), (made = true);
         }
       }
       if (!dir) return say("Name the game: --new-workspace --name NAME for a local game, or --github OWNER/NAME for one on GitHub (or --repo PATH for a checkout you have).");
@@ -696,6 +716,10 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       } else if (a.github) say(`They need the Tailscale share and the GitHub invite${none}. An invite link does both: ggd host invite ROLE --github GHUSER prints the line with it.`);
       else say(`They need the Tailscale share${none}; the game comes to them through the studio, with no GitHub. An invite link brings the share: ggd host invite ROLE prints the line with it.`);
       for (const i of hs.invites ?? []) say(`Pending invite: ${i.role}${i.email ? ` for ${i.email}` : ""}${i.github ? ` (GitHub ${i.github})` : ""}, sent ${i.created.slice(0, 10)} (ggd host invite list; revoke ID)`);
+      if (needsStandUp(a.repo)) {
+        say("");
+        say(`The game is empty, and your coding agent stands it up with you: open the studio (ggd open) and start your agent beside it, or run it in ${a.repo}. It starts from AGENTS.md.`);
+      }
       if (rc === 0) st.marks.finish = "done";
       else say("The studio isn't healthy yet (above): run setup again once it is.");
       return;
@@ -740,6 +764,17 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
     }
     throw new Error(`${dir} is already there and isn't a game folder: pick another name`);
   }
+  await stageGame(c, dir, name);
+  say(`Started a new local workspace: ${dir}`);
+  return dir;
+}
+
+/**
+ * A new game's folder: a git repo with the starter files (src/stage.ts: a README, .gitignore, and the brief the person's
+ * agent stands the game up from) and a first commit, since the shared studio mirrors a repo's commits.
+ */
+async function stageGame(c: Ctx, dir: string, name: string): Promise<void> {
+  const { d } = c;
   fs.mkdirSync(dir, { recursive: true });
   const git = async (args: string[]) => {
     const r = await d.run("git", ["-C", dir, ...args], { timeoutMs: 30_000 });
@@ -748,10 +783,9 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
   };
   try {
     await git(["init", "--quiet", "-b", "main"]);
-    fs.writeFileSync(path.join(dir, "README.md"), `# ${name}\n\nA GlassGames workspace: the game's files go here.\n`);
-    // What a game folder shouldn't share: secrets, and engines' and editors' build output and caches.
-    fs.writeFileSync(path.join(dir, ".gitignore"), ["# Secrets", ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "", "# Build output and caches", "bin/", "obj/", "build/", "Build/", "Builds/", "Library/", "Temp/", "Logs/", ".godot/", "node_modules/", "dist/", "", "# This computer's own", ".DS_Store", "Thumbs.db", "*.swp", ".vs/", ".idea/", ""].join("\n"));
-    await git(["add", "README.md", ".gitignore"]);
+    const files = starterFiles(name);
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+    await git(["add", "--", ...Object.keys(files)]);
     // The person's own git name and email when they have both; GlassGames' for this first commit otherwise. A signing
     // setting (commit.gpgsign) isn't for this commit: it would wait on a key or a passphrase.
     const has = async (k: string) => (await d.run("git", ["-C", dir, "config", k], { timeoutMs: 10_000 })).ok;
@@ -762,7 +796,47 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
     fs.rmSync(dir, { recursive: true, force: true });
     throw e;
   }
-  say(`Started a new local workspace: ${dir}`);
+}
+
+/** The GitHub CLI is signed in and says GitHub has no such repo (not: it can't tell). */
+async function missingOnGitHub(c: Ctx, repo: string): Promise<boolean> {
+  if (!(await c.d.run("gh", ["auth", "status"], { timeoutMs: 20_000 })).ok) return false;
+  const r = await c.d.run("gh", ["repo", "view", repo, "--json", "name"], { timeoutMs: 30_000 });
+  return !r.ok && /Could not resolve to a Repository/i.test(r.err);
+}
+
+/**
+ * A new game on GitHub: started in ~/GlassGames/NAME as a local one is (the starter files and the agent's brief), then
+ * made on GitHub from that folder and pushed to it (gh repo create --source --push), so the repo is never empty.
+ */
+async function createGame(c: Ctx, repo: string, pub: boolean): Promise<string> {
+  const { d, say } = c;
+  const name = repo.split("/")[1];
+  const dir = path.join(d.home, "GlassGames", gameFolderName(name) || "game");
+  const origin = async () => ((await isGit(c, dir)) ? await d.run("git", ["-C", dir, "remote", "get-url", "origin"], { timeoutMs: 10_000 }) : undefined);
+  if (fs.existsSync(dir)) {
+    // Run again: the game made last time, its origin the repo; pushed now if that push didn't finish.
+    const o = await origin();
+    if (!o?.ok || githubOf(o.out)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`${dir} is already there and isn't ${repo}'s game: pick another name, or move it aside`);
+    if (!(await d.run("git", ["-C", dir, "rev-parse", "--abbrev-ref", "@{upstream}"], { timeoutMs: 10_000 })).ok) {
+      const p = await d.run("git", ["-C", dir, "push", "--quiet", "-u", "origin", "HEAD"], { timeoutMs: 600_000 });
+      if (!p.ok) throw new Error(`Couldn't push the game to ${repo}: ${firstLine(p.err) || "failed"}`);
+    }
+    say(`The game's checkout: ${dir}`);
+    return dir;
+  }
+  if (!(await d.run("gh", ["auth", "status"], { timeoutMs: 20_000 })).ok) throw new Error(`Making ${repo} on GitHub needs the GitHub CLI signed in: gh auth login`);
+  if ((await d.run("gh", ["repo", "view", repo, "--json", "name"], { timeoutMs: 30_000 })).ok) throw new Error(`${repo} is already on GitHub: bring it with --github ${repo}`);
+  await stageGame(c, dir, name);
+  const r = await d.run("gh", ["repo", "create", repo, pub ? "--public" : "--private", "--source", dir, "--remote", "origin", "--push"], { timeoutMs: 600_000 });
+  if (!r.ok) {
+    // Not made: the folder goes too, so the next run starts whole. Made (gh had set origin) but not pushed: the folder
+    // stays, and the next run pushes it.
+    const made = (await origin())?.ok === true;
+    if (!made) fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error(`Couldn't make ${repo} on GitHub: ${firstLine(r.err) || "failed"}${made ? " (the repo was made: run setup again to push the game to it)" : ""}`);
+  }
+  say(`Made ${repo} on GitHub (${pub ? "public" : "private"}) and started the game in ${dir}, with a brief for your coding agent to stand it up from (AGENTS.md).`);
   return dir;
 }
 

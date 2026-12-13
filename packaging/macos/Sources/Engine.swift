@@ -23,9 +23,11 @@ struct SetupReport: Decodable, Equatable {
     let next: String?
     /// The line a host sends a co-dev, once the game is known (absent from an older ggd).
     let joinLine: String?
+    /// The game is new and nobody has stood it up yet: the person's agent starts from its brief (AGENTS.md).
+    let standUp: Bool?
 
-    init(mode: String?, complete: Bool, steps: [Step], urls: [String], next: String?, joinLine: String? = nil) {
-        self.mode = mode; self.complete = complete; self.steps = steps; self.urls = urls; self.next = next; self.joinLine = joinLine
+    init(mode: String?, complete: Bool, steps: [Step], urls: [String], next: String?, joinLine: String? = nil, standUp: Bool? = nil) {
+        self.mode = mode; self.complete = complete; self.steps = steps; self.urls = urls; self.next = next; self.joinLine = joinLine; self.standUp = standUp
     }
 }
 
@@ -431,6 +433,22 @@ enum GitHubCLI {
         let r = await Runner.run(g, ["repo", "list", "--limit", "200", "--json", "nameWithOwner,isPrivate,description"])
         guard r.code == 0, let list = try? JSONDecoder().decode([GHRepo].self, from: Data(r.out.utf8)) else { return [] }
         return list
+    }
+
+    /// Where a new repo can go: the person's own account first, then their organizations.
+    static func owners() async -> [String] {
+        guard let g = path else { return [] }
+        let me = await Runner.run(g, ["api", "user", "--jq", ".login"])
+        let orgs = await Runner.run(g, ["api", "user/orgs", "--jq", ".[].login"])
+        return owners(me: me.code == 0 ? me.out : "", orgs: orgs.code == 0 ? orgs.out : "")
+    }
+
+    /// The owners from gh's lines: each a GitHub name, the person's own first, none twice.
+    static func owners(me: String, orgs: String) -> [String] {
+        var seen = Set<String>()
+        return (me.split(separator: "\n") + orgs.split(separator: "\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.range(of: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", options: .regularExpression) != nil && seen.insert($0.lowercased()).inserted }
     }
 
     /// `gh auth login --web`: it waits for Enter before it opens the browser, so Enter is written to its stdin.

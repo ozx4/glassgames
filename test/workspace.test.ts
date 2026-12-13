@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { AGENTS, choices, findSpec, hubMcpConfig } from "../src/workspace/agents.ts";
+import { needsStandUp, STAND_UP_PROMPT, starterFiles } from "../src/stage.ts";
 import { drawCard, fitLabel } from "../src/workspace/card.ts";
 import { Grid, hex, wrap } from "../src/workspace/grid.ts";
 import { cleanText, phaseAt, strip, titleLine, visibleWidth } from "../src/workspace/emblem.ts";
@@ -603,6 +604,24 @@ test("only Claude Code gets the hub's MCP config; the other notes are honest", (
   assert.equal(noteFor(c("claude"), true), "gets the hub's tools for this session");
   assert.equal(noteFor(c("claude"), false), "works in the game's folder");
   assert.equal(noteFor(c("codex"), true), "works in the game's folder");
+});
+
+test("a new game's agent starts on its brief until it is stood up: the prompt goes first for Claude Code (--mcp-config takes every value after it), last for Codex", () => {
+  const mcp = hubMcpConfig("/n", "/c.ts");
+  assert.deepEqual(findSpec("claude")!.launch(true, mcp, STAND_UP_PROMPT).argv, ["claude", STAND_UP_PROMPT, "--mcp-config", mcp, "--dangerously-skip-permissions"]);
+  assert.deepEqual(findSpec("codex")!.launch(true, undefined, STAND_UP_PROMPT).argv, ["codex", "--dangerously-bypass-approvals-and-sandbox", STAND_UP_PROMPT]);
+  assert.deepEqual(findSpec("gemini")!.launch(false, undefined, STAND_UP_PROMPT).argv, ["gemini"], "an agent with no prompt on its command line reads AGENTS.md itself");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-standup-"));
+  try {
+    assert.equal(needsStandUp(dir), false, "no AGENTS.md: an ordinary repo");
+    for (const [f, t] of Object.entries(starterFiles("star-fall"))) fs.writeFileSync(path.join(dir, f), t);
+    assert.equal(needsStandUp(dir), true, "a new game");
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), "# star-fall\n\nBuild with godot --headless --export.\n");
+    assert.equal(needsStandUp(dir), false, "the agent replaced the brief with the game's notes");
+    assert.equal(needsStandUp(undefined), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("onboarding: a slow popup isn't a closed one, and a save is seen by the file's content", async () => {

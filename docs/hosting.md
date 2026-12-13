@@ -72,9 +72,18 @@ It asks one thing about the game: a local game by name, or a GitHub repo.
 
 - **A local game:** `ggd setup --host --new-workspace --name NAME` makes `~/GlassGames/NAME` (see
   [Without GitHub](#without-github)).
-- **A GitHub repo:** `ggd setup --host --github OWNER/NAME` clones it to `~/GlassGames/NAME` (with `gh` if you are
-  signed in, else with git over https).
+- **A GitHub repo you have:** `ggd setup --host --github OWNER/NAME` clones it to `~/GlassGames/NAME` (with `gh` if
+  you are signed in, else with git over https).
+- **A new GitHub repo:** `ggd setup --host --new-github OWNER/NAME` starts the game in `~/GlassGames/NAME`, then makes
+  `OWNER/NAME` on GitHub with `gh` and pushes the game to it (private; `--public` for a public repo). In a terminal,
+  typing an `owner/name` GitHub doesn't have offers the same. The Mac app has it as New repo, under Connect GitHub.
 - **Run in a game's git folder,** setup offers that folder. `--repo PATH` names a checkout you already have.
+
+A new game (a local one, or a new repo) starts with a README, a `.gitignore` and a brief for your coding agent:
+`AGENTS.md`, which Claude Code reads through `CLAUDE.md`. Until the game is stood up, the studio's agent pane starts
+Claude Code or Codex on that brief, and the Mac app opens the agent when setup finishes. The agent asks what you want
+to make and which engine, makes the project with one small playable thing in it, saves it for the team, and then
+replaces the brief with the game's own notes.
 
 Setup asks nothing about tasks, art or people: tasks live in the built-in list, the studio opens with no art unless you
 pass `--asset-command`, and you are the studio's owner (setup reads your login from this computer's Tailscale). Add
@@ -92,8 +101,8 @@ the sign-in. Setup ends with `ggd host status` and the one line to send each co-
 `--join`, and `--repo` for the game). `ggd setup status --json` carries that line as `joinLine`.
 
 A coding agent drives the same thing with flags and no prompts: `ggd setup --yes --host --new-workspace --name NAME`
-(or `--github OWNER/NAME`, or `--repo PATH`). Anything that reaches outside this computer runs only with its own flag
-(`--invite-github`, `--add-claude-mcp`). `ggd setup status --json` lists each step (done, needed, blocked) and the
+(or `--github OWNER/NAME`, `--new-github OWNER/NAME`, or `--repo PATH`). Anything that reaches outside this computer
+runs only with its own flag (`--new-github`, `--invite-github`, `--add-claude-mcp`). `ggd setup status --json` lists each step (done, needed, blocked) and the
 exact command that does it; `ggd skill show` prints the agent's guide. Keys are only ever files
 (`--tailscale-api-key-file`, `--auth-key-file`), never a flag's value.
 

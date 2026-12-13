@@ -10,15 +10,19 @@ export interface AgentSpec {
   bypassLabel?: string;
   /** True when the agent is started with the hub's MCP tools (it takes an MCP config on the command line). */
   hubTools?: boolean;
-  /** The argv (and environment) to start it; `mcp` is the hub's MCP server config as JSON, given to agents that take one. */
-  launch(bypass: boolean, mcp?: string): { argv: string[]; env?: Record<string, string> };
+  /**
+   * The argv (and environment) to start it; `mcp` is the hub's MCP server config as JSON, given to agents that take one;
+   * `prompt` is what it starts on (a new game's stand-up, src/stage.ts), given to agents that take one on the command line.
+   */
+  launch(bypass: boolean, mcp?: string, prompt?: string): { argv: string[]; env?: Record<string, string> };
 }
 
 const shell = () => process.env.SHELL || "/bin/zsh";
 
 export const AGENTS: AgentSpec[] = [
-  { name: "claude", label: "Claude Code", bin: "claude", bypassLabel: "--dangerously-skip-permissions", hubTools: true, launch: (b, mcp) => ({ argv: ["claude", ...(mcp ? ["--mcp-config", mcp] : []), ...(b ? ["--dangerously-skip-permissions"] : [])] }) },
-  { name: "codex", label: "Codex", bin: "codex", bypassLabel: "--dangerously-bypass-approvals-and-sandbox", launch: (b) => ({ argv: ["codex", ...(b ? ["--dangerously-bypass-approvals-and-sandbox"] : [])] }) },
+  // The prompt comes first: --mcp-config takes every value after it.
+  { name: "claude", label: "Claude Code", bin: "claude", bypassLabel: "--dangerously-skip-permissions", hubTools: true, launch: (b, mcp, prompt) => ({ argv: ["claude", ...(prompt ? [prompt] : []), ...(mcp ? ["--mcp-config", mcp] : []), ...(b ? ["--dangerously-skip-permissions"] : [])] }) },
+  { name: "codex", label: "Codex", bin: "codex", bypassLabel: "--dangerously-bypass-approvals-and-sandbox", launch: (b, _mcp, prompt) => ({ argv: ["codex", ...(b ? ["--dangerously-bypass-approvals-and-sandbox"] : []), ...(prompt ? [prompt] : [])] }) },
   { name: "gemini", label: "Gemini CLI", bin: "gemini", bypassLabel: "--yolo", launch: (b) => ({ argv: ["gemini", ...(b ? ["--yolo"] : [])] }) },
   { name: "opencode", label: "OpenCode", bin: "opencode", bypassLabel: "OPENCODE_PERMISSION=allow", launch: (b) => ({ argv: ["opencode"], ...(b ? { env: { OPENCODE_PERMISSION: '{"*":"allow"}' } } : {}) }) },
   { name: "antigravity", label: "Antigravity", bin: "agy", launch: () => ({ argv: ["agy"] }) },

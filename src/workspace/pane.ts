@@ -2,6 +2,7 @@
 // then the chosen agent runs in this same pane; when it exits the selector comes back.
 // The state machine and the render are pure; the runtime at the bottom drives a real terminal.
 import { spawn } from "node:child_process";
+import { needsStandUp, STAND_UP_PROMPT } from "../stage.ts";
 import { choices, findSpec, hubMcpConfig, onPath, type Choice } from "./agents.ts";
 import { selfArgv } from "../self.ts";
 import { bold, cleanText, COLORS, dim, paint, phaseAt, promptMark, titleLine, visibleWidth } from "./emblem.ts";
@@ -219,7 +220,8 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
     const save = settingsOnRun(action, loadSettings(d.settingsFile));
     if (save) saveSettings(save, d.settingsFile);
     process.stdout.write("\x1b[2J\x1b[H");
-    const l = spec.launch(action.bypass, mcp);
+    // A new game nobody has stood up yet: the agent starts on its brief (AGENTS.md), each time until it is stood up.
+    const l = spec.launch(action.bypass, mcp, needsStandUp(d.repo) ? STAND_UP_PROMPT : undefined);
     const how = await runCommand(l.argv, { cwd: d.repo, ...(l.env ? { env: l.env } : {}) });
     process.stdout.write(TERMINAL_RESET);
     if (how === "terminated") return 0;

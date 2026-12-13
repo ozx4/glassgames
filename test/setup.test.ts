@@ -12,6 +12,7 @@ import type { SetupRun } from "../src/setup_run.ts";
 import { complete, FLAGS, plan, STEPS, type Facts } from "../src/setup_steps.ts";
 import { diffLines, getPolicy, mergePolicy, parseStrictPolicy, setPolicy, validatePolicy, type Api, type Fetch } from "../src/setup_tailscale.ts";
 import { skillText } from "../src/skill.ts";
+import { STAND_UP_MARK } from "../src/stage.ts";
 import { INVITE_URL } from "../src/host_invite.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-setup-"));
@@ -26,7 +27,7 @@ test("the host plan: a fresh computer needs the repo first and everything behind
   const steps = plan(host());
   const by = Object.fromEntries(steps.map((s) => [s.id, s]));
   assert.equal(by.repo.status, "needed");
-  assert.match(by.repo.command!, /ggd setup --host --yes --only repo --new-workspace --name NAME   \(or --github OWNER\/NAME, or --repo PATH\)/);
+  assert.match(by.repo.command!, /ggd setup --host --yes --only repo --new-workspace --name NAME   \(or --github OWNER\/NAME, --new-github OWNER\/NAME, or --repo PATH\)/);
   assert.equal(by.config.status, "blocked");
   assert.equal(by.service.status, "blocked");
   assert.equal(by["host-up"].status, "blocked");
@@ -121,9 +122,13 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
   assert.equal(made.length, 1);
   assert.match(made[0], /^workspace-[0-9a-f]{8}$/);
   const dir = path.join(h.home, "GlassGames", made[0]);
-  assert.match(fs.readFileSync(path.join(dir, "README.md"), "utf8"), /A GlassGames workspace/);
+  assert.match(fs.readFileSync(path.join(dir, "README.md"), "utf8"), /A game made with GlassGames/);
+  // The brief the person's agent stands the game up from: AGENTS.md, which Claude Code takes in through CLAUDE.md.
+  assert.ok(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8").includes(STAND_UP_MARK));
+  assert.equal(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
   const git = h.runs.filter((r) => r.cmd === "git" && r.args[1] === dir).map((r) => r.args.slice(2).join(" "));
   assert.ok(git.includes("init --quiet -b main"), git.join(" | "));
+  assert.ok(git.includes("add -- README.md .gitignore AGENTS.md CLAUDE.md"), "every starter file is in the first commit");
   assert.ok(git.some((g) => g.startsWith("-c user.name=GlassGames -c user.email=glassgames@localhost -c commit.gpgsign=false commit")), "no git name of the person's: GlassGames signs the first commit, unsigned");
   assert.match(h.say(), /Game repo: .*workspace-[0-9a-f]{8} \(local\)/, "setup says it stays local");
   const cfg = loadConfig(h.deps.env.GLASSGAMES_CONFIG!);
@@ -138,6 +143,7 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
 
   const report = JSON.parse(h.out.join("\n"));
   const steps = Object.fromEntries(report.steps.map((s: { id: string }) => [s.id, s]));
+  assert.equal(report.standUp, true, "the game isn't stood up yet: the Mac app opens the agent on it");
   // The line for co-devs comes with the report, for the Mac app to show as it is.
   assert.match(report.joinLine, /^curl -fsSL https:\/\/glassgames\.dev\/install\.sh \| sh -s -- --join glassgames --repo studio:workspace-[0-9a-f]{8}$/);
   assert.equal(steps.repo.status, "done");
@@ -226,6 +232,90 @@ test("host: a GitHub game with no checkout is cloned under ~/GlassGames, by gh w
   assert.equal(await setupCommand(undefined, { host: true, yes: true, github: "o/secret", only: "repo" }, f.deps), 1);
   assert.match(f.say(), /Couldn't clone o\/secret: fatal: repository not found \(for a private repo, sign in to GitHub first: gh auth login\)/);
   assert.ok(!fs.existsSync(path.join(f.home, "GlassGames", "secret")), "nothing half-cloned");
+});
+
+/**
+ * git and gh as a new GitHub game sees them: gh signed in, GitHub without the repo until gh repo create makes it (then
+ * the folder's origin is it), and git as a new workspace has it.
+ */
+const newRepoRuns = (h: () => Harness, o: { exists?: boolean; signedOut?: boolean; createFails?: "before" | "after-remote"; upstream?: boolean } = {}) => {
+  let made = false;
+  return (cmd: string, args: string[]): RunResult | undefined => {
+    if (cmd === "gh" && args[0] === "auth") return o.signedOut ? bad("You are not logged into any GitHub hosts") : ok();
+    if (cmd === "gh" && args[0] === "repo" && args[1] === "view") return o.exists || made ? ok('{"name":"x"}') : bad(`GraphQL: Could not resolve to a Repository with the name '${args[2]}'. (repository)`);
+    if (cmd === "gh" && args[0] === "repo" && args[1] === "create") {
+      if (o.createFails === "before") return bad("HTTP 422: name already exists on this account");
+      made = true;
+      return o.createFails === "after-remote" ? bad("error: failed to push some refs") : ok();
+    }
+    if (cmd === "git" && args.includes("get-url") && args[1].includes(`${path.sep}GlassGames${path.sep}`)) return made || o.upstream !== undefined ? ok("https://github.com/o/star-fall.git\n") : bad("No such remote 'origin'");
+    if (cmd === "git" && args.includes("@{upstream}")) return o.upstream === false ? bad("no upstream configured") : ok("origin/main\n");
+    return workspaceGit(h)(cmd, args);
+  };
+};
+
+test("host --new-github: the game starts in ~/GlassGames/NAME with the agent's brief, then is made on GitHub from it, private unless --public", async () => {
+  let h!: Harness;
+  h = harness({ run: newRepoRuns(() => h) });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, h.deps);
+  const dir = path.join(h.home, "GlassGames", "star-fall");
+  assert.ok(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8").includes(STAND_UP_MARK), h.say());
+  const gh = h.runs.filter((r) => r.cmd === "gh").map((r) => r.args.join(" "));
+  assert.ok(gh.includes(`repo create o/star-fall --private --source ${dir} --remote origin --push`), gh.join(" | "));
+  assert.ok(h.runs.findIndex((r) => r.cmd === "git" && r.args.includes("commit")) < h.runs.findIndex((r) => r.cmd === "gh" && r.args[1] === "create"), "committed before it goes up: the repo is never empty");
+  assert.match(h.say(), /Made o\/star-fall on GitHub \(private\) and started the game in .*star-fall, with a brief for your coding agent/);
+  assert.match(h.say(), /Game repo: .*star-fall \(GitHub o\/star-fall\)/);
+  // Run again: the game made last time, pushed already: nothing is made twice.
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, h.deps);
+  assert.equal(h.runs.filter((r) => r.cmd === "gh" && r.args[1] === "create").length, 1);
+  let p!: Harness;
+  p = harness({ run: newRepoRuns(() => p) });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", public: true, only: "repo" }, p.deps);
+  assert.ok(p.runs.some((r) => r.cmd === "gh" && r.args.slice(0, 4).join(" ") === "repo create o/star-fall --public"));
+});
+
+test("host --new-github refuses a repo GitHub has, a signed-out GitHub CLI, and leaves no half-made game; a made but unpushed one is pushed the next run", async () => {
+  const fails = async (o: Parameters<typeof newRepoRuns>[1], want: RegExp) => {
+    let h!: Harness;
+    h = harness({ run: newRepoRuns(() => h, o) });
+    assert.equal(await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, h.deps), 1);
+    assert.match(h.say(), want);
+    return h;
+  };
+  let h = await fails({ exists: true }, /o\/star-fall is already on GitHub: bring it with --github o\/star-fall/);
+  assert.ok(!fs.existsSync(path.join(h.home, "GlassGames", "star-fall")), "nothing started");
+  h = await fails({ signedOut: true }, /Making o\/star-fall on GitHub needs the GitHub CLI signed in: gh auth login/);
+  h = await fails({ createFails: "before" }, /Couldn't make o\/star-fall on GitHub: HTTP 422/);
+  assert.ok(!fs.existsSync(path.join(h.home, "GlassGames", "star-fall")), "not made on GitHub: the folder goes too");
+  h = await fails({ createFails: "after-remote" }, /the repo was made: run setup again to push the game to it/);
+  assert.ok(fs.existsSync(path.join(h.home, "GlassGames", "star-fall", "AGENTS.md")), "made: the folder stays for the next run");
+  // The next run: the folder is the repo's game with nothing pushed yet, so it is pushed.
+  let r!: Harness;
+  r = harness({ run: newRepoRuns(() => r, { upstream: false }) });
+  fs.cpSync(path.join(h.home, "GlassGames"), path.join(r.home, "GlassGames"), { recursive: true });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, r.deps);
+  assert.ok(r.runs.some((x) => x.cmd === "git" && x.args.slice(2).join(" ") === "push --quiet -u origin HEAD"), r.say());
+  assert.ok(!r.runs.some((x) => x.cmd === "gh" && x.args[1] === "create"));
+  // The flags that don't go together.
+  for (const [o, want] of [[{ public: true }, /--public goes with --new-github/], [{ newGithub: "o/a", github: "o/b" }, /give one of them/], [{ newGithub: "o/a/b" }, /--new-github is owner\/name/]] as const) {
+    const b = harness();
+    await assert.rejects(setupCommand(undefined, { host: true, yes: true, only: "repo", ...o }, b.deps), want);
+  }
+});
+
+test("host, in a terminal: owner/name GitHub doesn't have is made after a yes, and a no clones as before", async () => {
+  let y!: Harness;
+  y = harness({ tty: true, answers: ["o/star-fall", ""], run: newRepoRuns(() => y) });
+  y.deps.cwd = y.dir;
+  await setupCommand(undefined, { host: true, only: "repo" }, y.deps);
+  assert.match(y.say(), /o\/star-fall isn't on GitHub\. Create it \(private\) and start the game in it\? \[Y\/n\]/);
+  assert.ok(y.runs.some((r) => r.cmd === "gh" && r.args.slice(0, 4).join(" ") === "repo create o/star-fall --private"), y.say());
+  let n!: Harness;
+  n = harness({ tty: true, answers: ["o/star-fall", "n"], run: newRepoRuns(() => n) });
+  n.deps.cwd = n.dir;
+  await setupCommand(undefined, { host: true, only: "repo" }, n.deps);
+  assert.ok(!n.runs.some((r) => r.cmd === "gh" && r.args[1] === "create"), "a no makes nothing");
+  assert.ok(n.runs.some((r) => r.args.includes("clone")), "it is cloned, as a repo the person has");
 });
 
 test("host, in a terminal: one question; owner/name clones it, a name starts a local game", async () => {

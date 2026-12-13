@@ -252,7 +252,10 @@ test("the status is one line per part, then ok or what to do, and the same for s
   const down = buildStatus({ ...input, docker: { up: false }, container: { state: "missing" }, service: { ...input.service, running: false, loaded: "not installed", answers: false } });
   assert.match(down.lines[1], /not reachable/);
   assert.match(down.lines[2], /unknown/);
-  assert.equal(buildStatus({ ...input, people: 0 }).ok, false);
+  // Nobody allowed yet is healthy: the host opens the studio on their own computer (found live, 2026-12-13).
+  const nobody = buildStatus({ ...input, people: 0 });
+  assert.equal(nobody.ok, true);
+  assert.ok(nobody.lines.some((l) => /people\s+nobody may join yet \(ggd host people add LOGIN ROLE\)/.test(l)), nobody.lines.join("\n"));
 });
 
 test("the tailnet policy lines name the tag or the machine, and the people", () => {

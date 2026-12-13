@@ -376,8 +376,10 @@ export function buildStatus(i: StatusInput): StatusReport {
   if (c.state === "running" && t && !t.online && !t.loginNeeded) problems.push("wait a moment and run ggd host status again");
   if (i.mirror) line("mirror", `${i.mirror.github} at ${i.mirror.sha.slice(0, 7)} (${ago(i.now - i.mirror.at)} ago)`);
   else line("mirror", "no fetch recorded yet");
-  line("people", `${i.people} allowed`);
-  if (i.people === 0) problems.push("ggd host people add LOGIN ROLE");
+  // Nobody yet is a studio like any other: its host opens it on their own computer, and co-devs come in later. Counted
+  // as a problem, setup's last step never finished and the Mac app waited on a sign-in already done (found live,
+  // 2026-12-13, a studio signed in to another tailnet than its host computer's).
+  line("people", i.people === 0 ? "nobody may join yet (ggd host people add LOGIN ROLE)" : `${i.people} allowed`);
   if (!i.enabled && problems.length === 0) problems.push("the supervisor is off: ggd host up");
   const ok = problems.length === 0;
   const todo = ok ? undefined : [...new Set(problems)].join("; then ");

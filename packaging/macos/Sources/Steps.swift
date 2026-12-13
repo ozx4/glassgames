@@ -674,7 +674,8 @@ private struct RunStep: View {
             .raised()
             .padding(.horizontal, 44)
 
-            if m.a.side == .host, !complete, m.signInURL != nil {
+            // Only while the studio waits for its sign-in: once it is up, something else is what's left.
+            if m.a.side == .host, !complete, m.signInURL != nil, m.report?.steps.first(where: { $0.id == "host-up" })?.status != "done" {
                 HStack(spacing: 10) {
                     if m.approving { ProgressView().controlSize(.small) } else { Image(systemName: "person.badge.key").foregroundStyle(GG.ink3) }
                     Text("Approve the studio in your browser").font(.system(size: 13, weight: .medium)).foregroundStyle(GG.ink)

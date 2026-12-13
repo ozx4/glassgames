@@ -372,6 +372,25 @@ enum TerminalWindow {
     }
 }
 
+/// Docker for a host's studio: started when it's installed but not running, so setup doesn't stop at "Docker isn't
+/// running" (Docker Desktop, or OrbStack).
+enum DockerEngine {
+    static var cli: String? { Env.which("docker", also: ["/Applications/Docker.app/Contents/Resources/bin", "\(Env.home.path)/.orbstack/bin"]) }
+
+    static func running() async -> Bool {
+        guard let d = cli else { return false }
+        return await Runner.run(d, ["info", "--format", "{{.ServerVersion}}"]).code == 0
+    }
+
+    /// Opens the app that runs it, in the background: Docker Desktop, else OrbStack.
+    static func start() {
+        for app in ["/Applications/Docker.app", "/Applications/OrbStack.app"] where FileManager.default.fileExists(atPath: app) {
+            _ = Runner.sync("/usr/bin/open", ["-g", "-a", app])
+            return
+        }
+    }
+}
+
 /// A game's folder name from what a person typed (src/setup.ts, gameFolderName): letters, digits, dots, dashes and
 /// underscores; "" when nothing is left. The game lands in ~/GlassGames/<this>.
 enum GameName {

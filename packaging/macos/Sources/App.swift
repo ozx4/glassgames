@@ -41,10 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///
 ///     GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 ///
-/// GG_STEP is welcome, install, side, game, invite, run or done; GG_SIDE host or join; GG_STATE (run) is fresh,
-/// busy, waiting or complete; GG_INSTALLED (install) is 1 or older; GG_GAME (game) is local (the default, "my-game"),
-/// github, gh-new (a new repo), gh-new-taken, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local
-/// game; GG_STANDUP=1 (done) a new game the agent stands up; GG_DELAY the seconds to wait before the picture (1.2).
+/// GG_STEP is welcome, side, game, invite, run or done; GG_SIDE host or join; GG_STATE (run) is fresh, busy, waiting,
+/// tools (a program missing), failed or complete; GG_GAME (game) is local (the default, "my-game"), github, gh-new (a new
+/// repo), gh-new-taken, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local game; GG_STANDUP=1
+/// (done) a new game the agent stands up; GG_DELAY the seconds to wait before the picture (1.2).
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
 
@@ -87,8 +87,6 @@ enum Snapshot {
             m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         }
         let step = SetupModel.Step(rawValue: Env.process["GG_STEP"] ?? "welcome") ?? .welcome
-        if step == .install && Env.process["GG_INSTALLED"] == "1" { m.installedVersion = "ggd 0.2.1" }
-        if step == .install && Env.process["GG_INSTALLED"] == "older" { m.installedVersion = "ggd 0.0.9" }
         if step == .run || step == .done { m.installedVersion = "ggd 0.2.1"; seedRun(m, side) }
         m.step = step
     }
@@ -131,8 +129,15 @@ enum Snapshot {
         if state == "busy" {
             m.running = "all"
             m.current = side == .host ? "config" : "clone"
-            m.showLog = true
             m.log = ["$ ggd setup", "", "== Write hub.json", "Wrote ~/.config/glassgames/hub.json (project my-game, GitHub example/my-game)."]
+        }
+        if state == "tools" {
+            // Docker isn't here: the one thing setup waits on besides the approval.
+            m.report = nil
+            m.waitingForTools = true
+        }
+        if state == "failed" {
+            m.failure = "host-up failed: Docker isn't running: open Docker, then try again"
         }
         if state == "waiting" && side == .host {
             m.showLog = true

@@ -38,12 +38,11 @@ struct Answers: Codable, Equatable {
 @MainActor @Observable
 final class SetupModel {
     enum Step: String, CaseIterable {
-        case welcome, install, side, game, invite, run, done
+        case welcome, side, game, invite, run, done
 
         var symbol: String {
             switch self {
             case .welcome: "sparkles"
-            case .install: "terminal.fill"
             case .side: "point.3.connected.trianglepath.dotted"
             case .game: "gamecontroller.fill"
             case .invite: "envelope.open.fill"
@@ -60,9 +59,6 @@ final class SetupModel {
     var bundledVersion: String?
     var installedVersion: String?
     var installing = false
-    /// A different ggd is already in ggd's place, and the person chose to keep it.
-    var keepInstalled = false
-    var addToPath = true
     /// "Open when installed": when setup finishes in this window, the studio opens in a Terminal window by itself.
     var openWhenInstalled = UserDefaults.standard.object(forKey: "openWhenInstalled") as? Bool ?? true {
         didSet { if !fake { UserDefaults.standard.set(openWhenInstalled, forKey: "openWhenInstalled") } }
@@ -107,18 +103,26 @@ final class SetupModel {
     /// No program is run in a snapshot (GG_FAKE=1): the state is set by Snapshot.seed.
     let fake = Env.process["GG_FAKE"] == "1"
 
-    /// Installing is wanted when there's no ggd in its place, or a different one the person hasn't chosen to keep.
+    /// ggd is installed when there's none in its place, or one that isn't this app's.
     var needsInstall: Bool {
-        installedVersion == nil || (!keepInstalled && bundledVersion != nil && installedVersion != bundledVersion)
+        installedVersion == nil || (bundledVersion != nil && installedVersion != bundledVersion)
     }
 
-    /// The install step is there only when something is missing: ggd, or a program the chosen side needs.
-    var showsInstall: Bool {
-        if step == .install || installedVersion == nil || needsInstall { return true }
-        return tools.contains { !$0.found && ($0.need == .required || ($0.need == .host && a.side != .join)) }
+    /// The programs the chosen side can't do without and this Mac doesn't have: the one thing setup waits on a person for,
+    /// besides the studio's approval.
+    var missingTools: [Tool] {
+        tools.filter { !$0.found && ($0.need == .required || ($0.need == .host && a.side != .join)) }
     }
 
-    var flow: [Step] { [.welcome] + (showsInstall ? [.install] : []) + [.side, a.side == .join ? .invite : .game, .run, .done] }
+    /// Setting up waits for a missing program to be installed (it looks again every few seconds).
+    var waitingForTools = false
+    /// Setting up started Docker, and waits for it to answer.
+    var startingDocker = false
+
+    /// Only what a person chooses has a screen: the side, the game (or the co-dev's line). Installing ggd and every step of
+    /// setup run by themselves on the Setting up screen (owner, 2026-12-13: "this should all be done on install, and only
+    /// things that need a manual input should be on the setup").
+    var flow: [Step] { [.welcome, .side, a.side == .join ? .invite : .game, .run, .done] }
     var at: Int { flow.firstIndex(of: step) ?? 0 }
 
     var join: JoinLine? { JoinLine.parse(a.joinLine) }
@@ -148,10 +152,8 @@ final class SetupModel {
 
     func next() {
         switch step {
-        case .install where needsInstall:
-            Task { await install() }
         case .run where report?.complete != true:
-            Task { await runAll() }
+            Task { await setUp() }
         case .done:
             openStudio()
         default:
@@ -272,9 +274,9 @@ final class SetupModel {
     }
 
     var canContinue: Bool {
-        if running != nil || installing || approving { return false }
+        if running != nil || installing || approving || waitingForTools || startingDocker { return false }
         switch step {
-        case .install: return bundledVersion != nil || installedVersion != nil
+        case .run: return report?.complete == true || failure != nil || stuck
         case .side: return a.side != nil
         case .game: return gameOK
         case .invite:
@@ -287,8 +289,7 @@ final class SetupModel {
     var continueTitle: String {
         switch step {
         case .welcome: "Get Started"
-        case .install: installedVersion == nil ? "Install" : (needsInstall ? "Update" : "Continue")
-        case .run: report?.complete == true ? "Continue" : (report == nil ? "Set Up" : "Run Again")
+        case .run: report?.complete == true ? "Continue" : (failure != nil || stuck ? "Try Again" : "Setting Up…")
         case .done: a.side == .join ? "Open Workspace" : "Open the Studio"
         default: "Continue"
         }
@@ -309,16 +310,12 @@ final class SetupModel {
     func arrive() async {
         if fake { return }
         switch step {
-        case .install:
-            tools = Tool.look(side: a.side)
-            if bundledVersion == nil { bundledVersion = await Installer.bundledVersion() }
-            installedVersion = await Engine.version()
         case .side, .welcome:
             tools = Tool.look(side: a.side)
         case .game:
             if a.gameKind == "github" { await checkGitHub() }
         case .run:
-            await refresh()
+            await setUp()
         default: break
         }
     }
@@ -331,7 +328,7 @@ final class SetupModel {
         defer { installing = false }
         do {
             try Installer.install()
-            if addToPath && !Installer.onPath { try Installer.addToPath() }
+            if !Installer.onPath { try Installer.addToPath() }
             installedVersion = await Engine.version()
             if installedVersion == nil { failure = "ggd was copied to \(Installer.installed.path) but doesn't run." }
         } catch {
@@ -382,6 +379,95 @@ final class SetupModel {
     func runAll() async {
         await perform("all", [])
         await waitForApproval()
+    }
+
+    /// Everything, by itself, from the moment the Setting up screen shows: ggd installed (or updated to this app's), any
+    /// missing program waited for, then setup run, and run again while the studio waits for its approval. Only an
+    /// approval, a program to install or a failure needs the person.
+    func setUp() async {
+        guard !fake, running == nil, !installing, !waitingForTools, !approving else { return }
+        failure = nil
+        if bundledVersion == nil { bundledVersion = await Installer.bundledVersion() }
+        installedVersion = await Engine.version()
+        if needsInstall {
+            await install()
+            if failure != nil { return }
+        }
+        tools = Tool.look(side: a.side)
+        if !missingTools.isEmpty {
+            waitingForTools = true
+            defer { waitingForTools = false }
+            while !missingTools.isEmpty {
+                try? await Task.sleep(for: .seconds(3))
+                guard step == .run else { return }
+                tools = Tool.look(side: a.side)
+            }
+        }
+        // A host's studio runs in Docker: installed but not running, it is started rather than left to stop setup.
+        if a.side == .host, DockerEngine.cli != nil, !(await DockerEngine.running()) {
+            startingDocker = true
+            defer { startingDocker = false }
+            DockerEngine.start()
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .seconds(3))
+                guard step == .run else { return }
+                if await DockerEngine.running() { break }
+            }
+        }
+        await refresh()
+        guard step == .run, failure == nil else { return }
+        if report?.complete == true { finished(); return }
+        await runAll()
+    }
+
+    /// What the Setting up screen says is happening, in the person's words.
+    var phase: String {
+        if installing { return "Installing GlassGames on this Mac" }
+        if waitingForTools { return "Waiting for \(missingTools.map(\.name).joined(separator: " and ")) to be installed" }
+        if startingDocker { return "Starting Docker" }
+        if approvalPending { return "Waiting for you to approve the studio in your browser" }
+        if failure != nil { return "Setup stopped" }
+        let id = current ?? report?.steps.first { $0.status == "needed" }?.id
+        switch id {
+        case "repo": return creatingRepo ? "Making your repo on GitHub" : "Getting your game ready"
+        case "tasks", "config", "service": return "Getting the studio ready"
+        case "people", "devices": return "Setting who can join"
+        case "host-up": return "Starting your studio"
+        case "agent": return "Connecting Claude Code"
+        case "finish": return "Checking everything"
+        case "tailscale": return "Checking Tailscale"
+        case "host-reachable": return "Finding the studio on your tailnet"
+        case "clone": return "Getting your copy of the game"
+        case "workspace", "ssh-check": return "Connecting to the studio"
+        default: return report?.complete == true ? "All set" : "Setting up"
+        }
+    }
+
+    /// Setup ran and stopped short of done with nothing running or waited on (a co-dev's invite to accept, a studio that
+    /// didn't come up): the key runs it again.
+    var stuck: Bool {
+        report != nil && report?.complete != true && running == nil && !installing && !waitingForTools && !startingDocker && !approving
+    }
+
+    /// How far setup is: the steps done or not needed, of all of them.
+    var progress: Double {
+        guard let steps = report?.steps, !steps.isEmpty else { return installing ? 0.05 : 0 }
+        return Double(steps.filter { $0.status == "done" || $0.status == "skipped" }.count) / Double(steps.count)
+    }
+
+    /// The studio waits for its approval in the browser: the one thing setup needs from a host.
+    var approvalPending: Bool {
+        a.side == .host && signInURL != nil && report?.complete != true && report?.steps.first(where: { $0.id == "host-up" })?.status != "done"
+    }
+
+    /// Setup is complete: on to the end, and the workspace opens ("Open when installed").
+    func finished() {
+        guard step == .run else { return }
+        go(.done)
+        if openWhenInstalled, !openedWhenInstalled {
+            openedWhenInstalled = true
+            openStudio()
+        }
     }
 
     /// The studio's machine signs in to Tailscale by a browser approval. When setup stopped only for that (the studio
@@ -440,12 +526,10 @@ final class SetupModel {
             failure = error.localizedDescription
             showLog = true
         }
-        // This run finished setup: with "Open when installed", on to the end and the studio opens.
-        if !wasComplete, report?.complete == true, openWhenInstalled, !openedWhenInstalled {
-            openedWhenInstalled = true
+        // This run finished setup: on to the end, and with "Open when installed" the workspace opens.
+        if !wasComplete, report?.complete == true {
             running = nil
-            go(.done)
-            openStudio()
+            finished()
         }
     }
 

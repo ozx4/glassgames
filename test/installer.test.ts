@@ -183,8 +183,21 @@ test("both installers end with \"Open when installed\": the studio opens once se
   assert.match(wxs, /<CustomAction Id="StartSetup"[^>]*Set-Location \$HOME; ggd open&quot;" \/>/, "Finish runs ggd open: setup the first time, then the studio");
   assert.match(wxs, /<Shortcut Id="SetupShortcut" Name="GlassGames" [\s\S]*?ggd\.exe' open&quot;"/, "the Start menu's GlassGames opens the studio");
   const model = fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Model.swift"), "utf8");
-  assert.match(model, /if !wasComplete, report\?\.complete == true, openWhenInstalled, !openedWhenInstalled \{[\s\S]*?go\(\.done\)\s+openStudio\(\)/);
+  assert.match(model, /if !wasComplete, report\?\.complete == true \{[\s\S]*?finished\(\)/);
+  assert.match(model, /func finished\(\) \{[\s\S]*?go\(\.done\)\s+if openWhenInstalled, !openedWhenInstalled \{[\s\S]*?openStudio\(\)/);
   assert.match(fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Steps.swift"), "utf8"), /Toggle\(isOn: \$m\.openWhenInstalled\)[\s\S]*?"Open when installed"/);
+});
+
+test("the Mac app asks only what a person chooses: ggd installs and setup runs by themselves on the Setting up screen", () => {
+  // Owner, 2026-12-13, at a screen of setup steps: "this should all be done on install, and only things that need a
+  // manual input should be on the setup".
+  const model = fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Model.swift"), "utf8");
+  assert.match(model, /var flow: \[Step\] \{ \[\.welcome, \.side, a\.side == \.join \? \.invite : \.game, \.run, \.done\] \}/, "no install screen, no step list to click through");
+  assert.match(model, /case \.run:\s+await setUp\(\)/, "setup starts when its screen shows");
+  assert.match(model, /func setUp\(\) async \{[\s\S]*?if needsInstall \{\s+await install\(\)[\s\S]*?await runAll\(\)/, "ggd is installed first, then everything runs");
+  const steps = fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Steps.swift"), "utf8");
+  assert.ok(!/InstallStep|Keep Mine/.test(steps));
+  assert.match(steps, /if m\.approvalPending \{ ApproveCard\(\) \}[\s\S]*?if m\.waitingForTools \{ ToolsCard\(\) \}[\s\S]*?FailureCard/, "only what needs the person is on it");
 });
 
 test("the Mac disk image mounts with the app's icon, put in after the Finder lays out the window", () => {

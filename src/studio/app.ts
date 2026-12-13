@@ -40,7 +40,7 @@ import { brief, claudeCommand, type BriefInput } from "./brief.ts";
 import { findCharacter, NO_INPUT, World, type Input, type Sprites } from "./world.ts";
 import { kittyPlace } from "../workspace/mark.ts";
 import { LAYOUT_NAMES, loadSettings, saveSettings, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
-import { notePane, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
+import { noteSplit, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
 import { defaultConfig, selfArgv } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
 import type { ProjectConfig } from "../config.ts";
@@ -749,10 +749,7 @@ function openEditor(file: string, line: number) {
     let said = "";
     child.stdout?.on("data", (d: Buffer) => (said += d.toString("utf8")));
     child.on("error", () => {});
-    child.on("close", () => {
-      const block = /block:[0-9a-f-]{36}/.exec(said)?.[0];
-      if (block) notePane(block);
-    });
+    child.on("close", () => void noteSplit(said));
     child.unref();
     st.status = `Opened ${file}:${line + 1} in ${editor} below.`;
   } else st.status = `Open it with: ${editor} +${line + 1} ${abs}`;

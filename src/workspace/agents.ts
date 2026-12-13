@@ -15,14 +15,16 @@ export interface AgentSpec {
    * `prompt` is what it starts on (a new game's stand-up, src/stage.ts), given to agents that take one on the command line.
    */
   launch(bypass: boolean, mcp?: string, prompt?: string): { argv: string[]; env?: Record<string, string> };
+  /** It takes `prompt` (it starts on a new game's brief); the others start as usual and are told to read AGENTS.md. */
+  takesPrompt?: boolean;
 }
 
 const shell = () => process.env.SHELL || "/bin/zsh";
 
 export const AGENTS: AgentSpec[] = [
   // The prompt comes first: --mcp-config takes every value after it.
-  { name: "claude", label: "Claude Code", bin: "claude", bypassLabel: "--dangerously-skip-permissions", hubTools: true, launch: (b, mcp, prompt) => ({ argv: ["claude", ...(prompt ? [prompt] : []), ...(mcp ? ["--mcp-config", mcp] : []), ...(b ? ["--dangerously-skip-permissions"] : [])] }) },
-  { name: "codex", label: "Codex", bin: "codex", bypassLabel: "--dangerously-bypass-approvals-and-sandbox", launch: (b, _mcp, prompt) => ({ argv: ["codex", ...(b ? ["--dangerously-bypass-approvals-and-sandbox"] : []), ...(prompt ? [prompt] : [])] }) },
+  { name: "claude", label: "Claude Code", bin: "claude", bypassLabel: "--dangerously-skip-permissions", hubTools: true, takesPrompt: true, launch: (b, mcp, prompt) => ({ argv: ["claude", ...(prompt ? [prompt] : []), ...(mcp ? ["--mcp-config", mcp] : []), ...(b ? ["--dangerously-skip-permissions"] : [])] }) },
+  { name: "codex", label: "Codex", bin: "codex", bypassLabel: "--dangerously-bypass-approvals-and-sandbox", takesPrompt: true, launch: (b, _mcp, prompt) => ({ argv: ["codex", ...(b ? ["--dangerously-bypass-approvals-and-sandbox"] : []), ...(prompt ? [prompt] : [])] }) },
   { name: "gemini", label: "Gemini CLI", bin: "gemini", bypassLabel: "--yolo", launch: (b) => ({ argv: ["gemini", ...(b ? ["--yolo"] : [])] }) },
   { name: "opencode", label: "OpenCode", bin: "opencode", bypassLabel: "OPENCODE_PERMISSION=allow", launch: (b) => ({ argv: ["opencode"], ...(b ? { env: { OPENCODE_PERMISSION: '{"*":"allow"}' } } : {}) }) },
   { name: "antigravity", label: "Antigravity", bin: "agy", launch: () => ({ argv: ["agy"] }) },

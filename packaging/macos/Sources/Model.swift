@@ -576,21 +576,19 @@ final class SetupModel {
         if fake { return }
         let side = a.side, standUp = report?.standUp == true
         Task {
-            var args = ["workspace", "launch", "--json"]
-            if Tool.claudeInstalled { args += ["--agent", "claude", "--start"] }
-            if await Runner.run(Installer.installed.path, args).code == 0 { return }
+            // The agent pane opens on its selector (owner, 2026-12-13): the person picks the agent, and a default they
+            // ticked there starts by itself.
+            if await Runner.run(Installer.installed.path, ["workspace", "launch", "--json"]).code == 0 { return }
             TerminalWindow.open([Installer.installed.path, "open"], title: side == .join ? "GlassGames workspace" : "GlassGames studio")
             if side == .host, standUp { openAgent() }
         }
     }
 
-    /// The agent pane in its own Terminal window, in the game's folder: Claude Code started at once when it is here
-    /// (on the game's brief while the game isn't stood up), else the pane's list of agents.
+    /// The agent pane in its own Terminal window, in the game's folder, on its selector (or the default the person
+    /// ticked there). The agent picked starts on the game's brief while the game isn't stood up.
     func openAgent() {
         if fake { return }
-        var argv = [Installer.installed.path, "workspace", "agent-pane"]
-        if Tool.claudeInstalled { argv += ["--agent", "claude", "--start"] }
-        TerminalWindow.open(argv, title: "GlassGames agent")
+        TerminalWindow.open([Installer.installed.path, "workspace", "agent-pane"], title: "GlassGames agent")
     }
 
     func chooseFolder(_ message: String, start: String) -> String? {

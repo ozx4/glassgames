@@ -193,6 +193,27 @@ test("the agent pane's guard: on only with a window and the setting on, and its 
   await withWindowGuard(id, { settingsFile: settings, enabled: false, env, start }, async () => 0);
   await withWindowGuard(undefined, { settingsFile: settings, enabled: true, env, start }, async () => 0);
   assert.equal(started.length, 2, "ownWindows false, or no window from the launcher: no guard");
+  // the pane closed while its selector is up: the record goes, and the signal then ends the process as before
+  saveWindowRecord(id, { mux: "rex", blocks: [B(1)] }, settings);
+  const raised: string[] = [];
+  const before = process.listenerCount("SIGHUP");
+  await withWindowGuard(id, { settingsFile: settings, enabled: true, env, start, reraise: (s) => void raised.push(s) }, async () => {
+    assert.equal(process.listenerCount("SIGHUP"), before + 1);
+    process.emit("SIGHUP", "SIGHUP");
+    assert.equal(loadWindowRecord(id, settings), undefined, "removed on the signal");
+    assert.deepEqual(before ? [] : raised, before ? [] : ["SIGHUP"], "ended as if nobody had listened");
+  });
+  assert.equal(process.listenerCount("SIGHUP"), before, "its handler goes with it");
+  // while an agent runs, the agent pane's own handler takes the signal on to the agent: only the record goes
+  saveWindowRecord(id, { mux: "rex", blocks: [B(1)] }, settings);
+  raised.length = 0;
+  const agentHandler = () => {};
+  await withWindowGuard(id, { settingsFile: settings, enabled: true, env, start, reraise: (s) => void raised.push(s) }, async () => {
+    process.on("SIGTERM", agentHandler);
+    process.emit("SIGTERM", "SIGTERM");
+    process.off("SIGTERM", agentHandler);
+  });
+  assert.deepEqual(raised, [], "not ended under the agent");
   // the guard it starts reads the live record, studio panes included
   noteOpenedPane(B(9), settings);
   saveWindowRecord(id, { mux: "rex", blocks: [B(1)] }, settings);

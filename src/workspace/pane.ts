@@ -53,14 +53,24 @@ export function settingsOnRun(a: Extract<PaneAction, { kind: "run" }>, prev: Set
   return prev.default || prev.bypass ? { default: false, bypass: false } : undefined;
 }
 
-export const noteFor = (c: Choice, hub = false): string =>
-  !c.installed ? `not installed (no ${cleanText(c.spec.bin)} on PATH)` : c.spec.name === "none" ? "a plain shell in the game folder" : c.spec.hubTools && hub ? "gets the hub's tools for this session" : "works in the game's folder";
+export const noteFor = (c: Choice, hub = false, standUp = false): string =>
+  !c.installed
+    ? `not installed (no ${cleanText(c.spec.bin)} on PATH)`
+    : c.spec.name === "none"
+      ? "a plain shell in the game folder"
+      : standUp
+        ? c.spec.takesPrompt
+          ? `starts on the game's brief${c.spec.hubTools && hub ? ", with the hub's tools" : ""}`
+          : "ask it to read AGENTS.md: it has the game's brief"
+        : c.spec.hubTools && hub
+          ? "gets the hub's tools for this session"
+          : "works in the game's folder";
 
 /** The key line. */
 export const keyLine = (n: number) => `↑↓ choose · ↵ start · 1-${n} pick · b bypass · d default · q close this pane`;
 
 /** The selector screen: `h` lines, each at most `w` visible columns. */
-type PaneScreenOpts = { w: number; h: number; phase: number; project: string; hubTools?: boolean; img?: { cellW: number; cellH: number } };
+type PaneScreenOpts = { w: number; h: number; phase: number; project: string; hubTools?: boolean; standUp?: boolean; img?: { cellW: number; cellH: number } };
 export const paneScreen = (s: PaneState, o: PaneScreenOpts): string[] => paneLayout(s, o).lines;
 
 /** The screen, and (when the terminal draws images) the block of blank cells reserved for the real mark. */
@@ -70,22 +80,27 @@ export function paneLayout(s: PaneState, o: PaneScreenOpts): { lines: string[]; 
   const sel = s.sel;
   const body: string[] = [];
   const name = fit(cleanText(o.project), Math.max(1, w - m));
-  body.push(bold(name), fit("Choose who works on the game with you.", w - m), "");
+  // Laid out as GlassMenace's and TerminalSOC's selectors are: the list between two rules, then the switches by key.
+  const rule = dim("─".repeat(Math.max(1, Math.min(w - m - 1, 76))));
+  body.push(bold(name), fit(o.standUp ? "A new game: choose who builds it with you." : "Choose who works on the game with you.", w - m), rule);
   const labelW = Math.min(16, Math.max(...sel.choices.map((c) => [...c.spec.label].length)));
   sel.choices.forEach((c, i) => {
     const on = i === sel.index;
     const label = [...cleanText(c.spec.label)].slice(0, labelW).join("").padEnd(labelW);
     const head = `${on ? "▸" : " "} ${i + 1}  ${label}  `;
     const room = Math.max(0, w - m - head.length);
-    const note = fit(noteFor(c, o.hubTools === true), room);
+    const note = fit(noteFor(c, o.hubTools === true, o.standUp === true), room);
     const head2 = on ? bold(paint(COLORS.mint, head)) : c.installed ? head : dim(head);
     body.push(head2 + dim(note));
   });
-  body.push("");
-  const can = sel.choices[sel.index].spec.bypassLabel;
+  body.push(rule);
+  const cur = sel.choices[sel.index].spec;
+  const can = cur.bypassLabel;
   const box = (on: boolean) => (on ? "[x]" : "[ ]");
-  const bl = fit(`${box(effectiveBypass(sel))} Bypass permissions mode${can ? `  (${cleanText(can)})` : "  (this agent has none)"}`, w - m);
-  body.push(can ? bl : dim(bl), fit(`${box(sel.makeDefault)} Make this the default`, w - m), "");
+  const bl = fit(`  b  ${box(effectiveBypass(sel))} Enable bypass permissions mode${can ? `  (${cleanText(can)})` : `  (${cleanText(cur.label)} has none)`}`, w - m);
+  // The default starts by itself whenever this pane opens; the list comes back when it exits, to change it.
+  const dl = fit(`  d  ${box(sel.makeDefault)} Make ${cleanText(cur.label)} my default${sel.makeDefault ? "  (starts by itself next time)" : ""}`, w - m);
+  body.push(can ? bl : dim(bl), sel.makeDefault ? paint(COLORS.mint, dl) : dl, "");
   body.push(dim(fit(keyLine(sel.choices.length), w - m)));
   if (sel.message) body.push(paint(COLORS.amber, fit(cleanText(sel.message), w - m)));
 
@@ -133,7 +148,7 @@ export interface PaneDeps {
   ownWindow?: string;
 }
 
-function selectLoop(initialState: PaneState, project: string, caps: Awaited<ReturnType<typeof probeImages>>, hubTools: boolean): Promise<{ state: PaneState; action: PaneAction }> {
+function selectLoop(initialState: PaneState, project: string, caps: Awaited<ReturnType<typeof probeImages>>, hubTools: boolean, standUp: boolean): Promise<{ state: PaneState; action: PaneAction }> {
   return new Promise((resolve) => {
     const { stdin, stdout } = process;
     let s = initialState;
@@ -141,7 +156,7 @@ function selectLoop(initialState: PaneState, project: string, caps: Awaited<Retu
     const display = caps ? new MarkDisplay((x) => stdout.write(x), { w: caps.cellW, h: caps.cellH }) : undefined;
     const draw = () => {
       const ms = Date.now() - t0;
-      const r = paneLayout(s, { w: stdout.columns || 80, h: stdout.rows || 24, phase: phaseAt(ms), project, hubTools, ...(caps ? { img: { cellW: caps.cellW, cellH: caps.cellH } } : {}) });
+      const r = paneLayout(s, { w: stdout.columns || 80, h: stdout.rows || 24, phase: phaseAt(ms), project, hubTools, standUp, ...(caps ? { img: { cellW: caps.cellW, cellH: caps.cellH } } : {}) });
       stdout.write("\x1b[H" + r.lines.map((l) => `${l}\x1b[K`).join("\n") + "\x1b[J");
       display?.update(r.image, ms);
     };
@@ -216,7 +231,7 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
   // Other tools' panes (a sidecar a session-start hook opens) are closed in this window while the pane runs.
   return withWindowGuard(d.ownWindow, { settingsFile: d.settingsFile, enabled: loadSettings(d.settingsFile).ownWindows !== false, env: process.env }, async () => {
     for (;;) {
-      if (!action) ({ state, action } = await selectLoop(state, d.project, caps, mcp !== undefined));
+      if (!action) ({ state, action } = await selectLoop(state, d.project, caps, mcp !== undefined, needsStandUp(d.repo)));
       if (action.kind === "close") {
         process.stdout.write(TERMINAL_RESET);
         return 0;

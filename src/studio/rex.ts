@@ -12,6 +12,7 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { noteOpenedPane } from "../workspace/guard.ts";
+import { blockIdIn } from "../workspace/layout.ts";
 
 const CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const seg = (s: string, max = 32) => s.replace(/[^A-Za-z0-9_.+-]/g, "-").slice(0, max);
@@ -94,6 +95,13 @@ export function notePane(block: string): void {
   } catch {
     // the pane stays open; only the guard might close it
   }
+}
+
+/** The pane `rex split --json` opened (block_ids[0], as everywhere else), noted for the window's guard. */
+export function noteSplit(out: string, note: (block: string) => void = notePane): string | undefined {
+  const block = blockIdIn(out);
+  if (block) note(block);
+  return block;
 }
 
 export class RexLocal {

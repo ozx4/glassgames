@@ -140,7 +140,8 @@ test("the saved default starts at once the first time, and is dropped if it is n
 test("agent pane screen: the picker's shape, fits any size, clean text", () => {
   const { state } = paneInit(list(), {});
   const text = paneScreen(state, { w: 100, h: 40, phase: 0.4, project: "Example Game" }).map(strip).join("\n");
-  for (const want of ["E X A M P L E   G A M E", "S T U D I O", "agent workspace", "Choose who works on the game with you.", "1  Claude Code", "works in the game's folder", "[ ] Bypass permissions mode", "[ ] Make this the default", keyLine(7)]) assert.ok(text.includes(want), want);
+  for (const want of ["E X A M P L E   G A M E", "S T U D I O", "agent workspace", "Choose who works on the game with you.", "1  Claude Code", "works in the game's folder", "b  [ ] Enable bypass permissions mode", "d  [ ] Make Claude Code my default", keyLine(7)]) assert.ok(text.includes(want), want);
+  assert.equal(text.split("\n").filter((l) => /^\s*─{20,}$/.test(l)).length, 2, "the list sits between two rules, as in the other selectors");
   assert.match(text, /Hermes .*not installed|Shell .*a plain shell in the game folder/);
   for (const [w, h] of [[20, 8], [40, 14], [60, 24], [100, 40], [200, 60]]) {
     const lines = paneScreen(state, { w, h, phase: 0.1, project: "Example Game\x1b[2J" });
@@ -606,6 +607,28 @@ test("only Claude Code gets the hub's MCP config; the other notes are honest", (
   assert.equal(noteFor(c("claude"), true), "gets the hub's tools for this session");
   assert.equal(noteFor(c("claude"), false), "works in the game's folder");
   assert.equal(noteFor(c("codex"), true), "works in the game's folder");
+});
+
+test("the selector's default: named after the agent picked, ticked with d, and it starts by itself next time; a new game says who starts on its brief", () => {
+  const { state } = paneInit(list(), {});
+  const screen = (s: typeof state, standUp = false) => paneScreen(s, { w: 110, h: 40, phase: 0, project: "Example Game", hubTools: true, standUp }).map(strip).join("\n");
+  let s = paneKey(state, "down").state;
+  assert.ok(screen(s).includes("d  [ ] Make Codex my default"), "follows the agent picked");
+  s = paneKey(s, { char: "d" }).state;
+  assert.ok(screen(s).includes("d  [x] Make Codex my default  (starts by itself next time)"));
+  const run = paneKey(s, "enter").action as Extract<ReturnType<typeof paneKey>["action"], { kind: "run" }>;
+  assert.equal(run.agent, "codex");
+  const saved = settingsOnRun(run, {})!;
+  assert.deepEqual(saved, { agent: "codex", bypass: false, default: true });
+  assert.deepEqual(paneInit(list(), saved).action, { kind: "run", agent: "codex", bypass: false, makeDefault: true }, "the next time the pane opens, the default starts by itself");
+  assert.equal(paneInit(list(), {}).action, undefined, "with no default the selector waits for the person");
+  // a new game: Claude Code and Codex start on the brief, the others are told where it is
+  const fresh = screen(state, true);
+  assert.ok(fresh.includes("A new game: choose who builds it with you."));
+  assert.match(fresh, /Claude Code\s+starts on the game's brief, with the hub's tools/);
+  assert.match(fresh, /Codex\s+starts on the game's brief/);
+  assert.match(fresh, /Gemini CLI\s+ask it to read AGENTS\.md/);
+  assert.match(fresh, /Shell\s+a plain shell in the game folder/);
 });
 
 test("a new game's agent starts on its brief until it is stood up: the prompt goes first for Claude Code (--mcp-config takes every value after it), last for Codex", () => {

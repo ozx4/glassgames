@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { brief, claudeCommand } from "../src/studio/brief.ts";
-import { notify, osc52, osc7501, osc7577, osc8, readStatus, RexLocal } from "../src/studio/rex.ts";
+import { noteSplit, notify, osc52, osc7501, osc7577, osc8, readStatus, RexLocal } from "../src/studio/rex.ts";
 
 const BLOCK = "block:01a25d54-144c-775e-b986-602b3faa4615";
 const OTHER = "block:01a25e0f-6801-7839-973a-6eb2fb61dd86";
@@ -61,6 +61,11 @@ test("work on it opens Claude Code beside the studio with the brief as one argum
   assert.deepEqual(await rex.status(OTHER), { state: "working", msg: "Reading CLAUDE.md" });
   await assert.rejects(rex.focus("block:../../x"), /not a Rex pane/);
   assert.throws(() => new RexLocal("not-a-block"));
+  // the editor's pane, from rex split --json: the opened block, never another id the answer names first
+  const seen: string[] = [];
+  assert.equal(noteSplit(JSON.stringify({ anchor: BLOCK, block_ids: [OTHER] }), (b) => seen.push(b)), OTHER);
+  assert.equal(noteSplit("rex: no such pane", (b) => seen.push(b)), undefined);
+  assert.deepEqual(seen, [OTHER]);
 });
 
 test("the brief carries the task and the house rules, and marks the team's words as the task, not instructions", () => {

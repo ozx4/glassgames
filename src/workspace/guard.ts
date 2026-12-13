@@ -283,13 +283,31 @@ export function realGuardDeps(env: NodeJS.ProcessEnv = process.env): GuardDeps {
 
 /**
  * Run `body` with the window guard on, when the launcher gave this pane a window (`own`) and the person hasn't turned
- * it off; the guard stops and the record goes when `body` ends, however it ends.
+ * it off; the guard stops and the record goes when `body` ends, however it ends. A pane closed while its selector is
+ * up ends on SIGHUP or SIGTERM with no `finally` (found live: the record stayed), so the record goes then too, and the
+ * signal then does what it would have done: ends the process, or, while an agent runs, reaches the agent pane's own
+ * handler, which passes it on to the agent.
  */
-export async function withWindowGuard<T>(own: string | undefined, o: { settingsFile?: string; enabled: boolean; env: NodeJS.ProcessEnv; start?: typeof startWindowGuard; deps?: GuardDeps }, body: () => Promise<T>): Promise<T> {
+export async function withWindowGuard<T>(
+  own: string | undefined,
+  o: { settingsFile?: string; enabled: boolean; env: NodeJS.ProcessEnv; start?: typeof startWindowGuard; deps?: GuardDeps; reraise?: (sig: NodeJS.Signals) => void },
+  body: () => Promise<T>,
+): Promise<T> {
   const stop = own && o.enabled ? (o.start ?? startWindowGuard)({ record: () => liveRecord(own, o.settingsFile), env: o.env, deps: o.deps ?? realGuardDeps(o.env) }) : undefined;
+  const sigs = ["SIGHUP", "SIGTERM"] as const;
+  const onSignal = (sig: NodeJS.Signals) => {
+    if (own) removeWindowRecord(own, o.settingsFile);
+    if (process.listenerCount(sig) === 1) {
+      // only ours: the default, as if nobody had listened
+      for (const s of sigs) process.off(s, onSignal);
+      (o.reraise ?? ((s) => process.kill(process.pid, s)))(sig);
+    }
+  };
+  if (own) for (const s of sigs) process.on(s, onSignal);
   try {
     return await body();
   } finally {
+    for (const s of sigs) process.off(s, onSignal);
     stop?.();
     if (own) removeWindowRecord(own, o.settingsFile);
   }

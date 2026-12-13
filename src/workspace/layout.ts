@@ -20,6 +20,8 @@ export interface BuildOpts {
   anchor?: string;
   node?: string;
   cli?: string;
+  /** A pane already open with the layout's first pane in it (a new Rex session's first tab): the splits go from it. */
+  opened?: string;
 }
 
 export interface Built {
@@ -54,7 +56,10 @@ export function buildLayout(rex: RexExec, name: LayoutName, o: BuildOpts, onOpen
   const built: Built = { blocks: [], panes: {} };
   const first = firstLeaf(tree);
   let firstBlock: string | undefined;
-  if (o.mode === "half") {
+  if (o.opened) {
+    firstBlock = o.opened;
+    rex(["block", "rename", firstBlock, label(first)]);
+  } else if (o.mode === "half") {
     if (!o.anchor) throw new Error("A half layout goes beside your pane, and Rex isn't showing this terminal.");
     firstBlock = blockIdIn(rex(["split", "-b", o.anchor, "--split=right", "--ratio", "50", "--focus=false", "--label", label(first), "-c", o.hubDir, "--json", "--", ...argvOf(first)]));
     built.origin = o.anchor;

@@ -2,6 +2,7 @@
 // ggd: GlassGames' command line, for people and their agents.
 //
 //   ggd workspace open [--setup] [--reopen] [--agent X]  the multi-terminal Rex workspace: the agent and the studio
+//   ggd workspace launch [--terminal rex|cmux|tmux] [--layout L] [--agent X] [--start] [--json]   the workspace in Rex, cmux or tmux, from outside a terminal
 //                      [--remote user@host --repo PATH | --local]   (remote: the shared studio over SSH; the agent in your own clone)
 //   ggd studio [--open ASSET] [--mode claims]            the studio: overview, phases, claims, features, assets, world…
 //   ggd features [--full]                                the Feature Dump, most liked first
@@ -70,7 +71,7 @@ import { png, type Ground } from "./view/draw.ts";
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -318,6 +319,27 @@ export async function main(argv: string[]): Promise<number> {
     }
     // `ggd workspace open` opens it (as `ggd workspace` does); `ggd workspace setup` asks for the layout again.
     if (pos[0] === "open") pos.shift();
+    if (pos[0] === "launch") {
+      // From outside any terminal (the Mac app, once setup is done): the workspace laid out in Rex, cmux or tmux, the
+      // first one here. Exit 1 when there is none, and the caller opens its own windows.
+      const { launchWorkspace, realLaunchDeps, TERMINAL_APPS, TERMINAL_NAMES } = await import("./workspace/launch.ts");
+      const { LAYOUTS } = await import("./workspace/layouts.ts");
+      const { loadSettings } = await import("./workspace/saved.ts");
+      const saved = loadSettings();
+      const terminal = str(opt.terminal);
+      if (terminal !== undefined && !(TERMINAL_APPS as readonly string[]).includes(terminal)) throw new Error(`--terminal is one of ${TERMINAL_APPS.join(", ")}`);
+      const layout = str(opt.layout) ?? saved.layout ?? "minimal";
+      if (!Object.hasOwn(LAYOUTS, layout)) throw new Error(`--layout is one of ${Object.keys(LAYOUTS).join(", ")}`);
+      // A co-dev's workspace: the shared studio over SSH, and the agent in their own copy of the game.
+      const remote = saved.remote;
+      const dir = remote !== undefined ? (saved.repo ?? info.repo) : info.repo;
+      const agentArgs = [...(str(opt.agent) ? ["--agent", str(opt.agent)!] : []), ...(opt.start === true ? ["--start"] : []), ...(remote !== undefined ? ["--repo", dir] : [])];
+      const r = await launchWorkspace({ name: info.name, dir, layout: layout as keyof typeof LAYOUTS, agentArgs, ...(remote !== undefined ? { remote } : info.configFile ? { config: info.configFile } : {}), ...(terminal ? { only: terminal as (typeof TERMINAL_APPS)[number] } : {}), quiet: opt.quiet === true }, realLaunchDeps());
+      if (opt.json === true) console.log(JSON.stringify(r));
+      else if (r.opened) console.log(`Opened the workspace in ${TERMINAL_NAMES[r.opened]}.`);
+      else console.log(`No Rex, cmux or tmux to open it in${r.notes.length ? ` (${r.notes.join("; ")})` : ""}: ggd open runs the studio in this terminal.`);
+      return r.opened ? 0 : 1;
+    }
     if (pos[0] === "agent-pane") {
       const { runAgentPane } = await import("./workspace/pane.ts");
       const repo = str(opt.repo) ? path.resolve(str(opt.repo)!) : info.repo;

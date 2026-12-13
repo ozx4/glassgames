@@ -485,11 +485,19 @@ final class SetupModel {
 
     /// `ggd open` in a Terminal window: setup's own record says which studio (the joiner's workspace on the shared
     /// studio, by its full name, beside their game folder; or the host's own), so the app never has to guess it.
+    /// The workspace in the person's own terminal app: Rex, cmux or tmux, laid out with the agent beside the studio
+    /// (`ggd workspace launch`). With none of them, the studio in a Terminal window, and for a host's new game the agent
+    /// in another, to stand it up from its brief.
     func openStudio() {
         if fake { return }
-        TerminalWindow.open([Installer.installed.path, "open"], title: a.side == .join ? "GlassGames workspace" : "GlassGames studio")
-        // A host's new game: the agent opens beside the studio and stands it up from its brief.
-        if a.side == .host, report?.standUp == true { openAgent() }
+        let side = a.side, standUp = report?.standUp == true
+        Task {
+            var args = ["workspace", "launch", "--json"]
+            if Tool.claudeInstalled { args += ["--agent", "claude", "--start"] }
+            if await Runner.run(Installer.installed.path, args).code == 0 { return }
+            TerminalWindow.open([Installer.installed.path, "open"], title: side == .join ? "GlassGames workspace" : "GlassGames studio")
+            if side == .host, standUp { openAgent() }
+        }
     }
 
     /// The agent pane in its own Terminal window, in the game's folder: Claude Code started at once when it is here

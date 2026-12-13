@@ -50,8 +50,11 @@ export function readAsset(key: string): Buffer | undefined {
   }
 }
 
+/** The guides a new game starts with (assets/starter/guides, copied to guides/ in the game: src/stage.ts). */
+export const STARTER_GUIDES = ["README.md", "languages-and-engines.md", "platform-pc.md", "platform-web.md", "platform-mobile.md", "platform-console.md", "agent-routing.md"] as const;
+
 /** The files a packaged build embeds (the build script reads this list). */
-export const ASSET_FILES = ["src/cli.ts", "assets/emblem/mark-sage.png", "web/app.js", "web/index.html", "web/style.css"] as const;
+export const ASSET_FILES = ["src/cli.ts", "assets/emblem/mark-sage.png", "web/app.js", "web/index.html", "web/style.css", ...STARTER_GUIDES.map((g) => `assets/starter/guides/${g}`)] as const;
 
 /** Set by the build (esbuild define); undefined when running from source. */
 declare const __GGD_VERSION__: string | undefined;

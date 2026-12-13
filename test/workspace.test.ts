@@ -639,7 +639,10 @@ test("a new game's agent starts on its brief until it is stood up: the prompt go
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-standup-"));
   try {
     assert.equal(needsStandUp(dir), false, "no AGENTS.md: an ordinary repo");
-    for (const [f, t] of Object.entries(starterFiles("star-fall"))) fs.writeFileSync(path.join(dir, f), t);
+    for (const [f, t] of Object.entries(starterFiles("star-fall"))) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), t);
+    }
     assert.equal(needsStandUp(dir), true, "a new game");
     fs.writeFileSync(path.join(dir, "AGENTS.md"), "# star-fall\n\nBuild with godot --headless --export.\n");
     assert.equal(needsStandUp(dir), false, "the agent replaced the brief with the game's notes");

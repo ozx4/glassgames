@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { STARTER_GUIDES } from "../src/self.ts";
 import type { HostOptions } from "../src/host.ts";
 import type { RunResult } from "../src/host_run.ts";
 import { hostDir, readState, writeState } from "../src/host_state.ts";
@@ -129,7 +130,8 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
   assert.equal(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
   const git = h.runs.filter((r) => r.cmd === "git" && r.args[1] === dir).map((r) => r.args.slice(2).join(" "));
   assert.ok(git.includes("init --quiet -b main"), git.join(" | "));
-  assert.ok(git.includes("add -- README.md .gitignore AGENTS.md CLAUDE.md"), "every starter file is in the first commit");
+  assert.ok(git.includes(`add -- README.md .gitignore AGENTS.md CLAUDE.md .gemini/settings.json ${STARTER_GUIDES.map((g) => `guides/${g}`).join(" ")}`), "every starter file is in the first commit, the guides included");
+  for (const g of STARTER_GUIDES) assert.ok(fs.readFileSync(path.join(dir, "guides", g), "utf8").startsWith("# "), `guides/${g}`);
   assert.ok(git.some((g) => g.startsWith("-c user.name=GlassGames -c user.email=glassgames@localhost -c commit.gpgsign=false commit")), "no git name of the person's: GlassGames signs the first commit, unsigned");
   assert.match(h.say(), /Game repo: .*workspace-[0-9a-f]{8} \(local\)/, "setup says it stays local");
   const cfg = loadConfig(h.deps.env.GLASSGAMES_CONFIG!);

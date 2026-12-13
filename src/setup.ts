@@ -804,7 +804,10 @@ async function stageGame(c: Ctx, dir: string, name: string): Promise<void> {
   try {
     await git(["init", "--quiet", "-b", "main"]);
     const files = starterFiles(name);
-    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), text);
+    }
     await git(["add", "--", ...Object.keys(files)]);
     // The person's own git name and email when they have both; GlassGames' for this first commit otherwise. A signing
     // setting (commit.gpgsign) isn't for this commit: it would wait on a key or a passphrase.

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { newWindowId, recordBlocks, saveWindowRecord, type WindowRecord } from "./guard.ts";
 import { buildLayout, q, type BuildOpts } from "./layout.ts";
 import { firstLeaf, LAYOUTS, leaves, paneArgv, type Node, type PaneSpec } from "./layouts.ts";
 import type { LayoutName } from "./saved.ts";
@@ -30,6 +31,9 @@ export interface LaunchDeps {
   platform: NodeJS.Platform;
   /** The person's login shell, which gives a tmux pane their own PATH (claude, git, gh). */
   shell: string;
+  /** A fresh id for the window's record, and writing it (src/workspace/guard.ts). */
+  newId: () => string;
+  saveRecord: (id: string, rec: WindowRecord) => void;
 }
 
 export interface LaunchOpts {
@@ -55,9 +59,13 @@ export interface Launched {
 
 export async function launchWorkspace(o: LaunchOpts, d: LaunchDeps): Promise<Launched> {
   const notes: string[] = [];
+  // The agent pane keeps a Rex or tmux window the game's (src/workspace/guard.ts): it is told its window's id, and
+  // the panes laid out are written under that id once they are all open.
+  const id = d.newId();
+  const guarded: LaunchOpts = { ...o, agentArgs: [...(o.agentArgs ?? []), "--own-window", id] };
   for (const app of o.only ? [o.only] : TERMINAL_APPS) {
     try {
-      const done = app === "rex" ? await inRex(o, d) : app === "cmux" ? await inCmux(o, d) : inTmux(o, d);
+      const done = app === "rex" ? await inRex(guarded, d, id) : app === "cmux" ? await inCmux(o, d) : inTmux(guarded, d, id);
       if (done === true) return { opened: app, notes };
       if (done) notes.push(`${TERMINAL_NAMES[app]}: ${done}`);
     } catch (e) {
@@ -66,6 +74,16 @@ export async function launchWorkspace(o: LaunchOpts, d: LaunchDeps): Promise<Lau
   }
   return { notes };
 }
+
+/** Writing a record that fails leaves the window unguarded, never the launch undone. */
+function record(d: LaunchDeps, id: string, rec: WindowRecord): void {
+  try {
+    d.saveRecord(id, rec);
+  } catch {
+    // the window opens all the same
+  }
+}
+const agentLabel = (o: LaunchOpts): string | undefined => leaves(LAYOUTS[o.layout].tree).find((p) => p.kind === "agent")?.label;
 
 const argvOf = (o: LaunchOpts) => (p: PaneSpec): string[] => paneArgv(p, { config: o.config, agentArgs: o.agentArgs, remote: o.remote });
 const appInstalled = (d: LaunchDeps, name: string): boolean => ["/Applications", path.join(d.home, "Applications")].some((dir) => d.exists(path.join(dir, `${name}.app`)));
@@ -88,7 +106,7 @@ async function started(d: LaunchDeps, bundle: string, up: () => boolean): Promis
 
 // ---------- Rex: a session of its own, laid out by the workspace's own Rex builder, then shown in the app ----------
 
-async function inRex(o: LaunchOpts, d: LaunchDeps): Promise<true | string | undefined> {
+async function inRex(o: LaunchOpts, d: LaunchDeps, id: string): Promise<true | string | undefined> {
   const rex = d.which("rex", [path.join(d.home, "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS")]);
   if (!rex || d.platform !== "darwin" || !appInstalled(d, "Rex")) return undefined;
   let client: string | undefined;
@@ -113,7 +131,9 @@ async function inRex(o: LaunchOpts, d: LaunchDeps): Promise<true | string | unde
   // live: run from inside Rex, the new session's first pane was "not found").
   const session = created.session_id;
   try {
-    buildLayout((args) => run(["-s", session, ...args]), o.layout, bo);
+    const built = buildLayout((args) => run(["-s", session, ...args]), o.layout, bo);
+    const agent = agentLabel(o);
+    record(d, id, { mux: "rex", bin: rex, blocks: recordBlocks(built.blocks, agent ? built.panes[agent] : undefined) });
   } catch (e) {
     // Half made is not made: the session goes, and the next app gets its turn.
     d.exec(rex, ["session", "kill", session], 10_000);
@@ -149,7 +169,7 @@ async function inCmux(o: LaunchOpts, d: LaunchDeps): Promise<true | string | und
 /** tmux's session for a game: glassgames-NAME. */
 export const tmuxSession = (name: string): string => `glassgames-${name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "game"}`;
 
-function inTmux(o: LaunchOpts, d: LaunchDeps): true | undefined {
+function inTmux(o: LaunchOpts, d: LaunchDeps, id: string): true | undefined {
   const tmux = d.which("tmux", ["/opt/homebrew/bin", "/usr/local/bin"]);
   // A Terminal window shows it: macOS only (elsewhere ggd open runs the studio in the person's own terminal).
   if (!tmux || d.platform !== "darwin") return undefined;
@@ -171,8 +191,13 @@ function inTmux(o: LaunchOpts, d: LaunchDeps): true | undefined {
       realize(n.b, id);
     };
     realize(tree, t(["new-session", "-d", "-s", session, "-c", o.dir, "-x", "200", "-y", "50", "-P", "-F", "#{pane_id}", cmd(firstLeaf(tree))]));
-    const agent = leaves(tree).find((p) => p.kind === "agent");
-    if (agent && panes[agent.label]) d.exec(tmux, ["select-pane", "-t", panes[agent.label]]);
+    const agent = agentLabel(o);
+    const lead = recordBlocks(Object.values(panes), agent ? panes[agent] : undefined);
+    // The layout as laid out, for the agent pane to put back after it closes another tool's pane (tmux gives that
+    // pane's room to a neighbor).
+    const layout = d.exec(tmux, ["display-message", "-p", "-t", lead[0], "#{window_layout}"], 10_000);
+    record(d, id, { mux: "tmux", bin: tmux, blocks: lead, ...(layout.ok && layout.out.trim() ? { layout: layout.out.trim() } : {}) });
+    if (agent && panes[agent]) d.exec(tmux, ["select-pane", "-t", panes[agent]]);
   }
   if (!o.quiet) {
     // A .command file opens in Terminal (or whatever opens them here) with no permission asked.
@@ -210,5 +235,7 @@ export function realLaunchDeps(): LaunchDeps {
     home: os.homedir(),
     platform: process.platform,
     shell: process.env.SHELL && path.isAbsolute(process.env.SHELL) ? process.env.SHELL : "/bin/zsh",
+    newId: newWindowId,
+    saveRecord: (id, rec) => saveWindowRecord(id, rec),
   };
 }

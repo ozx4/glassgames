@@ -14,6 +14,7 @@ import { fitBox, frameBytes, kittyPlace, kittyRemove, loadMark, MarkDisplay, sca
 import { decodePng } from "../src/view/draw.ts";
 import { paneLayout } from "../src/workspace/pane.ts";
 import { keyLine, noteFor, paneEnded, paneInit, paneKey, paneScreen, runCommand, settingsOnRun, TERMINAL_RESET } from "../src/workspace/pane.ts";
+import { loadWindowRecord } from "../src/workspace/guard.ts";
 import { closeOpened, isGitCheckout, onboard, projectInfo, resolveRepo, runWorkspace } from "../src/workspace/run.ts";
 import { isRemote, parseRemote, forgetDefault, loadSettings, loadState, saveSettings, saveState, statePath, type LayoutName } from "../src/workspace/saved.ts";
 import { effectiveBypass, initial, parseKeys, press, result } from "../src/workspace/select.ts";
@@ -394,6 +395,7 @@ test("workspace: first run onboards then builds; later runs build from the setti
   assert.equal(await runWorkspace({}, { name: "Example Game", repo: "/game" }, deps), 0);
   const first = f.calls.filter((c) => c[0] === "split");
   assert.equal(first.length, 3, "standard in half mode: 1 beside you + 2 nested");
+  assert.ok(!f.calls.some((c) => c.includes("--own-window")), "beside the person's own pane the window is theirs: no guard");
   assert.deepEqual(first[0].slice(0, 6), ["split", "-b", B(90), "--split=right", "--ratio", "50"]);
   const st = loadState(settingsFile)!;
   assert.deepEqual(st.blocks, [B(1), B(2), B(3)]);
@@ -807,14 +809,19 @@ test("workspace --remote saves the remote and repo, runs panes over ssh, and --l
   saveSettings({ layout: "standard", window: "full" }, settingsFile);
   const f = fake(1);
   const rex = (a: string[]) => (a[0] === "whoami" ? "{}" : f.rex(a));
-  const deps = { rex, env: { REX_BLOCK: B(90) }, settingsFile, out: () => {}, cwd: "/work/game", isGit: (d: string) => d === "/work/game" || d === "/me/game" };
+  const deps = { rex, env: { REX_BLOCK: B(90) }, settingsFile, out: () => {}, cwd: "/work/game", isGit: (d: string) => d === "/work/game" || d === "/me/game", newId: () => "00000000000000aa" };
   const info = { name: "Example Game", repo: "/ignored", configFile: "/ignored/hub.json" };
   await runWorkspace({ remote: "studio@glassgames", repo: "/me/game" }, info, deps);
   assert.deepEqual(loadSettings(settingsFile), { layout: "standard", window: "full", remote: "studio@glassgames", repo: "/me/game" });
   const cmds = f.calls.filter((c) => c.includes("--")).map((c) => c.slice(c.indexOf("--") + 1));
   assert.ok(cmds.some((c) => c.join(" ") === "ssh -t -- studio@glassgames pane activity"));
   assert.ok(cmds.some((c) => c.join(" ") === "ssh -t -- studio@glassgames"));
-  assert.ok(cmds.some((c) => c.includes("agent-pane") && c.join(" ").endsWith("--repo /me/game") && !c.includes("--config")), "the agent pane takes the repo, not the hub's config");
+  assert.ok(cmds.some((c) => c.includes("agent-pane") && c.join(" ").endsWith("--repo /me/game --own-window 00000000000000aa") && !c.includes("--config")), "the agent pane takes the repo, not the hub's config");
+  // A window of its own: recorded for the agent pane's guard, the agent first.
+  const rec = loadWindowRecord("00000000000000aa", settingsFile)!;
+  assert.equal(rec.mux, "rex");
+  assert.equal(rec.blocks.length, 3);
+  assert.equal(rec.blocks[0], B(1), "the agent's pane (the window's first) leads");
   // the next run needs no flags
   f.calls.length = 0;
   await runWorkspace({}, info, deps);

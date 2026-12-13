@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { WindowRecord } from "../src/workspace/guard.ts";
 import { cmuxLayout, launchWorkspace, tmuxSession, type LaunchDeps, type LaunchOpts } from "../src/workspace/launch.ts";
 import { LAYOUTS } from "../src/workspace/layouts.ts";
 
+const ID = "0123456789abcdef";
 const B = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const REX = "/Users/ada/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex";
 
@@ -10,6 +12,7 @@ const REX = "/Users/ada/Library/Application Support/com.superlogical.rex/RexServ
 function mac(o: { rex?: boolean; rexClient?: boolean | "late"; cmux?: boolean; cmuxUp?: boolean; tmux?: boolean; tmuxSession?: boolean } = {}) {
   const calls: string[][] = [];
   const scripts: Record<string, string> = {};
+  const records: Record<string, WindowRecord> = {};
   let block = 1;
   let pane = 1;
   let rexPolls = 0;
@@ -32,6 +35,7 @@ function mac(o: { rex?: boolean; rexClient?: boolean | "late"; cmux?: boolean; c
       if (cmd === "/opt/homebrew/bin/tmux") {
         if (args[0] === "has-session") return o.tmuxSession ? ok() : bad("can't find session");
         if (args[0] === "new-session" || args[0] === "split-window") return ok(`%${pane++}\n`);
+        if (args[0] === "display-message") return ok("{\"V\":2,\"L\":{}}\n");
         return ok();
       }
       return ok();
@@ -50,8 +54,12 @@ function mac(o: { rex?: boolean; rexClient?: boolean | "late"; cmux?: boolean; c
     home: "/Users/ada",
     platform: "darwin",
     shell: "/bin/zsh",
+    newId: () => ID,
+    saveRecord: (id, rec) => {
+      records[id] = rec;
+    },
   };
-  return { d, calls, scripts };
+  return { d, calls, scripts, records };
 }
 
 const opts: LaunchOpts = { name: "star-fall", dir: "/Users/ada/GlassGames/star-fall", layout: "minimal", config: "/Users/ada/.config/glassgames/hub.json", agentArgs: ["--agent", "claude", "--start"] };
@@ -71,6 +79,28 @@ test("Rex first: a session of the game's own, the agent beside the studio, shown
   assert.deepEqual(rex.find((c) => c[0] === "-C"), ["-C", "client:app", "do", "session.select", "session_id=session:s1"]);
   assert.ok(m.calls.some((c) => c.join(" ") === "open -b com.superlogical.rex"), "the app comes forward");
   assert.ok(!m.calls.some((c) => c[0].endsWith("cmux") || c[0].endsWith("tmux")), "nothing else is tried");
+  // The window is the game's: the agent pane is told its id, and the panes laid out are recorded under it, agent first.
+  assert.deepEqual(made.slice(made.indexOf("--own-window"), made.indexOf("--own-window") + 2), ["--own-window", ID]);
+  assert.ok(!split.includes("--own-window"), "only the agent pane guards");
+  assert.deepEqual(m.records[ID], { mux: "rex", bin: REX, blocks: [B(1), B(2)] });
+  assert.ok(m.calls.findIndex((c) => c[1] === "-C") > m.calls.findIndex((c) => c[2] === "split"), "recorded once laid out, before it is shown");
+});
+
+test("the window record puts the agent first even when the layout starts elsewhere; a failed record still opens the window", async () => {
+  const m = mac({ rex: true, rexClient: true });
+  assert.equal((await launchWorkspace({ ...opts, layout: "verbose" }, m.d)).opened, "rex");
+  const rec = m.records[ID];
+  assert.equal(rec.blocks.length, 6);
+  const agentSplit = m.calls.find((c) => c[0] === REX && c[3] === "split" && c.includes("agent-pane"))!;
+  assert.ok(agentSplit.includes("--own-window"), "the verbose agent pane is a split, and it is the one told");
+  const firstOpened = m.calls.find((c) => c[0] === REX && c[1] === "new")!;
+  assert.ok(!firstOpened.includes("--own-window"), "the tasks pane it starts with is not");
+  assert.notEqual(rec.blocks[0], B(1), "the agent's block leads the record, not the first one opened");
+  const failing = mac({ rex: true, rexClient: true });
+  failing.d.saveRecord = () => {
+    throw new Error("disk full");
+  };
+  assert.equal((await launchWorkspace(opts, failing.d)).opened, "rex");
 });
 
 test("Rex installed but not running: started, then used once its app connects; --quiet lays it out without showing it", async () => {
@@ -96,6 +126,7 @@ test("cmux next: a workspace made with the layout in one call, each pane's comma
   assert.match(layout.children[0].pane.surfaces[0].command, /workspace agent-pane --config \/Users\/ada\/\.config\/glassgames\/hub\.json --agent claude --start$/);
   assert.match(layout.children[1].pane.surfaces[0].command, / studio --config /);
   assert.ok(m.calls.some((c) => c.join(" ") === "open -b com.cmuxterm.app"));
+  assert.ok(!call.join(" ").includes("--own-window") && !Object.keys(m.records).length, "cmux windows are not guarded yet");
   // The tree as cmux's JSON: nested splits for a bigger layout, below as vertical.
   const nested = cmuxLayout(LAYOUTS.standard.tree, (p) => p.label) as { children: { direction?: string }[] };
   assert.equal(nested.children[0].direction, "vertical");
@@ -115,9 +146,13 @@ test("tmux last: its own session in the game's folder, each pane in the login sh
   assert.match(file, /Library\/Caches\/dev\.glassgames\.setup\/star-fall \(tmux\)\.command$/);
   assert.match(text, /exec \/opt\/homebrew\/bin\/tmux attach -t =glassgames-star-fall/);
   assert.ok(m.calls.some((c) => c[0] === "open" && c[1] === file));
+  assert.match(made.at(-1)!, new RegExp(`--own-window ${ID}'$`));
+  assert.deepEqual(m.records[ID], { mux: "tmux", bin: "/opt/homebrew/bin/tmux", blocks: ["%1", "%2"], layout: '{"V":2,"L":{}}' }, "with the layout to put back");
+  assert.deepEqual(tmux.find((c) => c[0] === "display-message"), ["display-message", "-p", "-t", "%1", "#{window_layout}"]);
   const again = mac({ tmux: true, tmuxSession: true });
   await launchWorkspace(opts, again.d);
   assert.ok(!again.calls.some((c) => c[1] === "new-session"), "a session that is there is shown, not made twice");
+  assert.deepEqual(again.records, {}, "and its panes keep the record they were made with");
   assert.equal(tmuxSession("Star Fall!"), "glassgames-star-fall");
 });
 

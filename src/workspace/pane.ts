@@ -6,6 +6,7 @@ import { needsStandUp, STAND_UP_PROMPT } from "../stage.ts";
 import { choices, findSpec, hubMcpConfig, onPath, type Choice } from "./agents.ts";
 import { selfArgv } from "../self.ts";
 import { bold, cleanText, COLORS, dim, paint, phaseAt, promptMark, titleLine, visibleWidth } from "./emblem.ts";
+import { loadWindowRecord, realGuardDeps, removeWindowRecord, startWindowGuard } from "./guard.ts";
 import { loadSettings, saveSettings, type Settings } from "./saved.ts";
 import { fitBox, loadMark, MarkDisplay, probeImages, type Region } from "./mark.ts";
 import { effectiveBypass, fit, initial, parseKeys, press, result, type Key, type SelState } from "./select.ts";
@@ -128,6 +129,8 @@ export interface PaneDeps {
   /** hub.json, when there is one: Claude Code is started with the hub's MCP tools. */
   config?: string;
   cli?: string;
+  /** The id of the window the launcher laid out for this pane (--own-window): the pane keeps it the game's. */
+  ownWindow?: string;
 }
 
 function selectLoop(initialState: PaneState, project: string, caps: Awaited<ReturnType<typeof probeImages>>, hubTools: boolean): Promise<{ state: PaneState; action: PaneAction }> {
@@ -210,22 +213,30 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
   process.stdin.pause();
   let state = first.state;
   let action: PaneAction | undefined = first.action;
-  for (;;) {
-    if (!action) ({ state, action } = await selectLoop(state, d.project, caps, mcp !== undefined));
-    if (action.kind === "close") {
+  // Other tools' panes (a sidecar a session-start hook opens) are closed in this window while the pane runs.
+  const own = d.ownWindow;
+  const stopGuard = own && loadSettings(d.settingsFile).ownWindows !== false ? startWindowGuard({ record: () => loadWindowRecord(own, d.settingsFile), env: process.env, deps: realGuardDeps() }) : undefined;
+  try {
+    for (;;) {
+      if (!action) ({ state, action } = await selectLoop(state, d.project, caps, mcp !== undefined));
+      if (action.kind === "close") {
+        process.stdout.write(TERMINAL_RESET);
+        return 0;
+      }
+      const spec = findSpec(action.agent)!;
+      const save = settingsOnRun(action, loadSettings(d.settingsFile));
+      if (save) saveSettings(save, d.settingsFile);
+      process.stdout.write("\x1b[2J\x1b[H");
+      // A new game nobody has stood up yet: the agent starts on its brief (AGENTS.md), each time until it is stood up.
+      const l = spec.launch(action.bypass, mcp, needsStandUp(d.repo) ? STAND_UP_PROMPT : undefined);
+      const how = await runCommand(l.argv, { cwd: d.repo, ...(l.env ? { env: l.env } : {}) });
       process.stdout.write(TERMINAL_RESET);
-      return 0;
+      if (how === "terminated") return 0;
+      state = paneEnded(state, spec.label, how);
+      action = undefined;
     }
-    const spec = findSpec(action.agent)!;
-    const save = settingsOnRun(action, loadSettings(d.settingsFile));
-    if (save) saveSettings(save, d.settingsFile);
-    process.stdout.write("\x1b[2J\x1b[H");
-    // A new game nobody has stood up yet: the agent starts on its brief (AGENTS.md), each time until it is stood up.
-    const l = spec.launch(action.bypass, mcp, needsStandUp(d.repo) ? STAND_UP_PROMPT : undefined);
-    const how = await runCommand(l.argv, { cwd: d.repo, ...(l.env ? { env: l.env } : {}) });
-    process.stdout.write(TERMINAL_RESET);
-    if (how === "terminated") return 0;
-    state = paneEnded(state, spec.label, how);
-    action = undefined;
+  } finally {
+    stopGuard?.();
+    if (own) removeWindowRecord(own, d.settingsFile);
   }
 }

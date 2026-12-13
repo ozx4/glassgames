@@ -23,6 +23,8 @@ export interface Settings {
   remote?: string;
   /** Remote mode: the co-dev's own clone of the game, where the agent and the shell start. */
   repo?: string;
+  /** Close panes other tools open in a GlassGames window (src/workspace/guard.ts); on unless false. */
+  ownWindows?: boolean;
 }
 
 const REMOTE = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}@[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$/;
@@ -51,6 +53,7 @@ function clean(o: Record<string, unknown>): Settings {
   if (typeof o.chosenAt === "number" && Number.isFinite(o.chosenAt)) out.chosenAt = o.chosenAt;
   if (isRemote(o.remote)) out.remote = o.remote;
   if (isRepo(o.repo)) out.repo = o.repo;
+  if (typeof o.ownWindows === "boolean") out.ownWindows = o.ownWindows;
   return out;
 }
 

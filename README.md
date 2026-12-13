@@ -19,7 +19,7 @@ repo that prints its art) and the art tabs light up, showing the art as the game
 draws it.
 
 GlassGames is published by Drycraf, Inc. under the Apache-2.0 license. Site: glassgames.dev. Command: `ggd`.
-Status: an early release, 0.2.1.
+Status: an early release, 0.2.2.
 
 <p align="center">
   <img src="docs/media/studio-workspace.png" width="100%" alt="The GlassGames workspace: a coding agent on the left making the grunts flinch when hit, the shared studio on the right showing that task held by its owner with an estimate, and the team's activity and ideas below">
@@ -94,6 +94,10 @@ text.
 There is also a multi-pane **workspace**: your coding agent in the middle, and the studio's views around it. In
 [Rex](#optional-integrations), `ggd workspace open` lays the panes out. In any other terminal it opens the studio right
 there and prints the command for the agent pane.
+
+A workspace window of its own (the Mac app opens one in Rex or tmux when setup is done) holds only the game's panes:
+a pane another tool opens there when your agent starts, such as a sidecar from a session-start hook, is closed, and
+the layout is put back. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json` to keep them.
 
 ## Install and set up
 

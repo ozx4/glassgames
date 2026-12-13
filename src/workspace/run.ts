@@ -16,6 +16,7 @@ import path from "node:path";
 import { gitBin } from "../save.ts";
 import { defaultConfig, HUB_ROOT, selfArgv } from "../self.ts";
 import { findSpec } from "./agents.ts";
+import { newWindowId, recordBlocks, saveWindowRecord } from "./guard.ts";
 import { buildLayout, manualCommands, q, type BuildOpts, type Built, type RexExec } from "./layout.ts";
 import { paneArgv } from "./layouts.ts";
 import { clearState, forgetDefault, loadSettings, loadState, parseRemote, saveSettings, saveState, settingsPath, type Settings } from "./saved.ts";
@@ -72,6 +73,8 @@ export interface WorkspaceDeps {
   /** Run a command in this terminal and wait for it; its exit code. */
   runHere?: (argv: string[], cwd: string) => number;
   platform?: NodeJS.Platform;
+  /** The id a window of its own is recorded under (src/workspace/guard.ts). */
+  newId?: () => string;
 }
 
 /** One argument as PowerShell reads it: bare when it is safe, else single-quoted (a quote inside doubled). */
@@ -228,6 +231,10 @@ export async function runWorkspace(opt: { agent?: string; start?: boolean; reset
   const layout = settings.layout!;
   const mode = settings.window === "full" || !inRex ? "full" : (settings.window ?? "half");
   const o: BuildOpts = { project: info.name, hubDir: HUB_ROOT, ...(info.configFile ? { config: info.configFile } : {}), agentArgs: [...(opt.agent ? ["--agent", opt.agent] : []), ...(opt.start ? ["--start"] : []), ...(remote !== undefined ? ["--repo", repo!] : [])], ...(remote !== undefined ? { remote } : {}), mode, anchor: block };
+  // A window of its own is the game's: the agent pane closes panes other tools open in it (src/workspace/guard.ts).
+  // Beside the person's own pane (half), the window is theirs and gets no record.
+  const own = inRex && mode === "full" ? (deps.newId ?? newWindowId)() : undefined;
+  if (own) o.agentArgs = [...(o.agentArgs ?? []), "--own-window", own];
   if (!inRex) {
     out("Rex isn't running this terminal (no REX_BLOCK, or no rex command), so nothing was opened. Run these, one per terminal:");
     for (const l of manualCommands(layout, o)) out(l);
@@ -255,6 +262,13 @@ export async function runWorkspace(opt: { agent?: string; start?: boolean; reset
     throw e;
   }
   out(`Opened the ${layout} workspace ${mode === "half" ? "beside you" : "in its own window"}${remote ? `, showing the shared studio at ${remote}` : ""}.`);
+  if (own) {
+    try {
+      saveWindowRecord(own, { mux: "rex", ...(process.env.REX_BIN && path.isAbsolute(process.env.REX_BIN) ? { bin: process.env.REX_BIN } : {}), blocks: recordBlocks(built.blocks, built.panes.agent) }, file);
+    } catch {
+      // the window stays open, unguarded
+    }
+  }
   if (old) {
     const closed = closeOpened(rex, old, block);
     out(`Closed ${closed.length} earlier pane${closed.length === 1 ? "" : "s"}.`);

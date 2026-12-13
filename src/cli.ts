@@ -343,7 +343,7 @@ export async function main(argv: string[]): Promise<number> {
     if (pos[0] === "agent-pane") {
       const { runAgentPane } = await import("./workspace/pane.ts");
       const repo = str(opt.repo) ? path.resolve(str(opt.repo)!) : info.repo;
-      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}) }); // --repo means remote mode: no hub MCP
+      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}), ...(str(opt["own-window"]) ? { ownWindow: str(opt["own-window"]) } : {}) }); // --repo means remote mode: no hub MCP
     }
     return runWorkspace({ agent: str(opt.agent), start: opt.start === true, reset: opt.reset === true, setup: opt.setup === true, reopen: opt.reopen === true, remote: str(opt.remote), local: opt.local === true, repo: str(opt.repo) }, info);
   }

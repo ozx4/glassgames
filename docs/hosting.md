@@ -8,7 +8,8 @@ This page is for the host (the studio's owner). Co-devs read [joining.md](joinin
 [threat model](../SECURITY.md#threat-model-of-the-shared-studio): it says what you are trusting.
 
 The host can be a Mac (the bridge runs as a launchd service and listens on loopback) or Linux (a systemd user service
-listening on a Unix socket the container mounts). The steps are the same except where a step says "On Linux".
+listening on a Unix socket the container mounts) or a Windows PC (a scheduled task; see [On Windows](#on-windows)).
+The steps are the same except where a step says "On Linux" or "On Windows".
 
 **On Linux, enable linger.** The bridge is a systemd user service, and a user service stops when you log out unless
 your account lingers. Run `loginctl enable-linger $USER` once, so the studio keeps running after you log out and
@@ -50,7 +51,7 @@ unprivileged user (the **builder**).
 
 ## What you need
 
-- A computer that stays on while the team works, a Mac or Linux, with Docker (Docker Desktop on a Mac).
+- A computer that stays on while the team works, a Mac, Linux or Windows PC, with Docker (Docker Desktop on a Mac or Windows).
 - A Tailscale account. The studio's machine signs in with a link you approve in your browser; an auth key is optional.
   You need no admin rights and no changes to your tailnet's policy.
 - git. (Node 24 or newer only if you run GlassGames from a source checkout; the installer's `ggd` carries its own.)
@@ -105,6 +106,54 @@ A coding agent drives the same thing with flags and no prompts: `ggd setup --yes
 runs only with its own flag (`--new-github`, `--invite-github`, `--add-claude-mcp`). `ggd setup status --json` lists each step (done, needed, blocked) and the
 exact command that does it; `ggd skill show` prints the agent's guide. Keys are only ever files
 (`--tailscale-api-key-file`, `--auth-key-file`), never a flag's value.
+
+## On Windows
+
+A Windows 10 or 11 PC hosts the way a Mac does: Docker Desktop runs the studio's container, and a small background
+service on your PC (the bridge) answers it.
+
+**What you need:** Docker Desktop for Windows (<https://www.docker.com/products/docker-desktop/>) with its WSL 2
+backend. WSL 2 is Docker Desktop's own requirement: if it isn't installed, Docker Desktop says so in its window and
+`ggd host up` passes on what Docker reported; run `wsl --install` in a terminal, restart, and run `ggd host up` again.
+Everything else is as above (Tailscale, git, `gh` if you use GitHub). No administrator rights are needed once Docker
+Desktop is installed.
+
+**`ggd host up` on Windows:**
+
+- finds `docker.exe` on the PATH, or in `%ProgramFiles%\Docker\Docker\resources\bin`. If Docker Desktop isn't running it
+  starts `%ProgramFiles%\Docker\Docker\Docker Desktop.exe` with no console and waits for the engine, then reminds you to turn on
+  "Start Docker Desktop when you sign in" so the studio comes back after a restart;
+- builds and runs the container as on a Mac (a Linux container in Docker Desktop's VM). Folders and files go in as
+  bind mounts from your drive (`C:\Users\you\...`), so keep the game and the host's files on a local drive that
+  Docker Desktop can share (the default for `C:`);
+- installs the bridge as a **scheduled task** named `GlassGames Bridge`, and opens the sign-in link in your browser.
+
+**The task.** It starts when you log on, runs as you with limited rights (never elevated), and is restarted a minute
+after any failure. It runs the bridge through `conhost.exe --headless`, so there is no console window at all. Its log
+is `%LOCALAPPDATA%\glassgames\bridge.log` (older lines move to `bridge.log.1`). As on a Mac, the bridge is also the
+service that keeps the container running while `ggd host up` has asked for it. Because it starts at *logon*, the
+studio is up while you are signed in to Windows (a locked screen is fine; a restart with nobody signed in is not).
+
+**How the container reaches the bridge.** Through `host.docker.internal`, as on a Mac. The bridge listens on
+`127.0.0.1` only; nothing listens on your network, and Windows Firewall has nothing to ask about. Docker Desktop's
+backend makes the connection from your PC itself, so it arrives on loopback. A token (a file only your account can
+read) is needed on every call, and the container mounts it read-only.
+
+**Secret files.** Windows has no `chmod`: the host's folder, `hub.json`, the bridge token, the state file and a saved
+auth key are locked to your account with `icacls` (inheritance removed, full control for you alone) when they are made.
+The bridge checks its token file the same way at every start.
+
+**Stop it:**
+
+- `ggd host down` stops the container and tells the service to leave it stopped. The task stays (your own studio uses
+  the same bridge).
+- `ggd bridge uninstall` removes the task (and `ggd host remove` removes the container and the host's files). You can
+  also use Task Scheduler (`taskschd.msc`) or `schtasks /End /TN "GlassGames Bridge"` followed by
+  `schtasks /Delete /TN "GlassGames Bridge" /F`.
+
+**Status.** `ggd host status` shows `service  running (scheduled task "GlassGames Bridge"), answering on 127.0.0.1:8791`,
+then Docker, the container and Tailscale as on a Mac. A join request shows a Windows notification ("Join request: ...");
+approve it with `ggd host approve ID`, your agent, or `ggd manage`.
 
 ## How people get in
 
@@ -357,7 +406,7 @@ who they are, then records a join request for you. Nobody comes in until you app
   - your coding agent: the `join_requests`, `approve_join` and `deny_join` tools, which it should only use on your word;
   - `ggd manage`, a screen with requests, invites, people and settings (`--popout` floats it in Rex);
   - the Mac app's Manage studio window.
-  - A Mac also shows a notification when someone knocks.
+  - A Mac or a Windows PC also shows a notification when someone knocks.
 - **Approving applies at once,** to the running studio, without ending anyone's session.
 - **A tagged machine,** such as a build server with no person's login, is approved as that one machine, by its
   Tailscale node ID. Another machine with the same tags stays out. `ggd host people remove machine:NAME` takes it out
@@ -426,7 +475,7 @@ invites when it finishes.
   tailnet, share the machine; invite them on GitHub). The Mac app's Manage studio window does the same.
 - Remove a person: `ggd host people remove LOGIN`, and unshare the machine. Their next connection is refused.
 - Is it up? `ggd host status`. Look at the container's log: `ggd host logs --follow`.
-- The bridge's log: `~/Library/Logs/glassgames-bridge.log` on a Mac, `journalctl --user -u glassgames-bridge` on Linux. It
+- The bridge's log: `~/Library/Logs/glassgames-bridge.log` on a Mac, `journalctl --user -u glassgames-bridge` on Linux, `%LOCALAPPDATA%\glassgames\bridge.log` on Windows. It
   also holds the service's own lines about the container (`host: ...`). The tools' own errors, which can name paths on
   your computer, are logged there and never sent to the container; the studio sees only a reference number.
 - Stop hosting: `ggd host down`, or `ggd host remove`. Remove the bridge: `ggd bridge uninstall`.

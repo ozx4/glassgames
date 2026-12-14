@@ -46,14 +46,28 @@ export interface WorkProvider {
 /** The tool behind a provider isn't there (not installed, not runnable): the studio says so in one line and goes on. */
 export class Unavailable extends Error {}
 
+/**
+ * The tool can't be started: not installed (ENOENT), not runnable (EACCES), or, on Windows, EINVAL, which Node answers
+ * for a `.cmd` or `.bat` shim (npm and scoop install their tools that way) because it won't run those without a shell.
+ */
+export const toolGone = (err: unknown, platform: NodeJS.Platform = process.platform): boolean => {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "EACCES" || (platform === "win32" && code === "EINVAL");
+};
+
+/** The one-line why, with the Windows way out: point the tool's variable at its real .exe. */
+export const goneHint = (what: string, envVar: string, err: unknown, platform: NodeJS.Platform = process.platform): string =>
+  platform === "win32" && (err as NodeJS.ErrnoException | undefined)?.code === "EINVAL"
+    ? `${what} is a .cmd or .bat shim, which can't be started directly: set ${envVar} to the program's own .exe`
+    : `${what} isn't installed here`;
+
 type Exec = (args: string[]) => Promise<string>;
 const glasswitness: Exec = (args) =>
   new Promise((resolve, reject) =>
     // The owner's own tool, with the owner's environment (its home and token). It never runs repo code.
     execFile(process.env.GLASSWITNESS_BIN ?? "glasswitness", args, { timeout: 15_000, maxBuffer: 16 << 20, encoding: "utf8" }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "EACCES") return reject(new Unavailable("GlassWitness isn't installed here (work.kind \"local\" keeps tasks in the hub's own list)"));
+      if (toolGone(err)) return reject(new Unavailable(`${goneHint("GlassWitness", "GLASSWITNESS_BIN", err)} (work.kind "local" keeps tasks in the hub's own list)`));
       reject(new Error((stderr || err.message).trim().split("\n")[0].slice(0, 200)));
     }),
   );

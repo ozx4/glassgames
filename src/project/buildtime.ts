@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Unavailable, value as notFlag } from "./provider.ts";
+import { goneHint, toolGone, Unavailable, value as notFlag } from "./provider.ts";
 
 export interface Estimate {
   /** Active working seconds. */
@@ -32,7 +32,7 @@ type Exec = (args: string[]) => Promise<string>;
 const buildtime: Exec = (args) =>
   new Promise((resolve, reject) =>
     execFile(process.env.BUILDTIME_BIN ?? "buildtime", args, { timeout: 45_000, maxBuffer: 8 << 20, encoding: "utf8" }, (err, stdout, stderr) =>
-      err ? reject((err as NodeJS.ErrnoException).code === "ENOENT" ? new Unavailable(NOT_INSTALLED) : new Error((stderr || err.message).trim().split("\n")[0].slice(0, 200))) : resolve(stdout),
+      err ? reject(toolGone(err) ? new Unavailable((err as NodeJS.ErrnoException).code === "ENOENT" ? NOT_INSTALLED : `No estimates: ${goneHint("BuildTime", "BUILDTIME_BIN", err)}`) : new Error((stderr || err.message).trim().split("\n")[0].slice(0, 200))) : resolve(stdout),
     ),
   );
 

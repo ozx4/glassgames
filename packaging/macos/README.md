@@ -29,7 +29,7 @@ packaging/sign-macos.sh --dmg                   # the release: signed, notarized
 
 Pictures of each step, with nothing run (for review):
 `GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_STATE=waiting GG_FAKE=1 dist/GlassGames-arm64.app/Contents/MacOS/GlassGames`
-(App.swift lists the settings). The Manage window, with sample data:
+(App.swift lists the settings; `GG_STATE=busy GG_ENGINE=1` shows the studio's engine downloading on a host's first start). The Manage window, with sample data:
 `GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 ...` (`GG_MANAGE_FRESH=1`
 shows a just-made invite). For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
 `XDG_CONFIG_HOME` move ggd, the PATH line and setup's progress into a folder of your choosing. The bridge service and

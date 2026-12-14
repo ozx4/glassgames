@@ -22,8 +22,10 @@ import {
   buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
   runArgs, runKey, TAILSCALE_VOLUME, validLogin, validRole, validTag, type Inspected, type RunSettings, type StatusReport, type TailscaleView,
 } from "./host_core.ts";
-import { dockerDesktopExe, firstLine, launchDetached, openCommand, realRun, type Run } from "./host_run.ts";
-import { ensureDir, files, hostDir, readMirror, readState, withFresh, withStateLock, writePrivate, writeState, type HostState } from "./host_state.ts";
+import { bindSources, parseKind, validSocketHost, type EngineRecord } from "./engine.ts";
+import { makeEngineManager, type EngineManager } from "./engine_manage.ts";
+import { dockerDesktopExe, firstLine, launchDetached, makeRun, openCommand, type Run } from "./host_run.ts";
+import { bridgePort, ensureDir, files, hostDir, readMirror, readState, recordedEngine, stateUnreadable, withFresh, withStateLock, writePrivate, writeState, type HostState } from "./host_state.ts";
 import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { approve as approveRequest, codeId, deny as denyRequest, formatCode, hashToken, inviteApi, newCode, newRevoke, newToken, sealInvite, waiting, type InviteApi, type JoinRequest } from "./host_join.ts";
@@ -31,7 +33,8 @@ import { realFetch, type Fetch } from "./setup_tailscale.ts";
 import { contextFiles, contextHash, CONTEXT_ASSET, decodeContext, extractContext, type ContextFile } from "./host_context.ts";
 import { HUB_ROOT, packaged, readAsset, version } from "./self.ts";
 
-const PORT = 8791;
+/** The bridge's port in every process: the variable (validated), else the one the host was made with, else 8791 (host_state.ts, bridgePort). */
+const portOf = (env: NodeJS.ProcessEnv, home: string): number => bridgePort(env, hostDir(env, home));
 
 export interface HostOptions {
   /** The owner's hub.json. */
@@ -58,12 +61,16 @@ export interface HostOptions {
   check?: string;
   /** `ggd host invite ROLE --hours N`: how long a code is good for (24 unless given; a week at most). */
   hours?: number;
+  /** `--engine colima|docker`: the container engine for a new host (the Mac default is GlassGames' own Colima). */
+  engine?: string;
   /** `ggd host invite ROLE --link`: the older Tailscale link that adds whoever accepts it, instead of a code. */
   link?: boolean;
 }
 
 export interface HostDeps {
   run: Run;
+  /** Which container engine this host runs on, and how to start it (src/engine.ts). Absent in tests that fake `run`: then docker is just docker. */
+  engine?: EngineManager;
   /** The Tailscale API (invites). */
   fetch: Fetch;
   out: (line: string) => void;
@@ -109,13 +116,20 @@ function realContext(): HostDeps["context"] {
 export function realDeps(): HostDeps {
   const platform = process.platform;
   if (platform !== "darwin" && platform !== "linux" && platform !== "win32") throw new Error("ggd host is for a Mac, Linux or Windows computer");
+  const home = os.homedir();
+  const env = process.env;
+  let engine!: EngineManager;
+  // One Run for every docker call: it asks the manager which engine (CLI and environment) to use, on each call.
+  const run = makeRun(() => engine.engine());
+  engine = makeEngineManager({ platform, home, env, run, recorded: () => recordedEngine(hostDir(env, home)) });
   return {
-    run: realRun,
+    run,
+    engine,
     fetch: realFetch,
     out: (l) => console.log(l),
     platform,
-    home: os.homedir(),
-    env: process.env,
+    home,
+    env,
     now: Date.now,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     tty: !!process.stdin.isTTY && !!process.stdout.isTTY,
@@ -132,7 +146,7 @@ export function realDeps(): HostDeps {
     version: version(),
     context: realContext(),
     mirrorRoot: mirrorRoot(os.homedir()),
-    service: { ensure: (t) => ensureService({ ...t, port: PORT }), probe: () => probe({ port: PORT }) },
+    service: { ensure: (t) => ensureService({ ...t, port: portOf(env, home) }), probe: () => probe({ port: portOf(env, home) }) },
     wait: { docker: 120_000, service: 30_000, login: 120_000, poll: 2_000 },
   };
 }
@@ -152,13 +166,18 @@ async function inspect(d: RunDeps): Promise<Inspected> {
   return r.ok ? parseInspect(r.out) : { state: "missing" };
 }
 
-/** Docker reachable, or an error that says what to do. On a Mac or Windows PC a Docker Desktop that isn't running is started. */
-async function ensureDocker(d: HostDeps): Promise<void> {
+/**
+ * The engine reachable, or an error that says what to do. GlassGames' own engine (the Mac default) is fetched and
+ * started here, whatever else is or isn't installed. On the person's own Docker, a Docker Desktop that isn't running
+ * is started (Mac, Windows).
+ */
+async function ensureDocker(d: HostDeps, sources: { path: string; dir?: boolean }[]): Promise<void> {
+  if (d.engine?.engine().managed) return d.engine.start(sources, d.out);
   const first = await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 });
   if (first.ok) return;
   if (first.missing) {
     if (d.platform === "win32") throw new Error("Docker isn't installed: install Docker Desktop for Windows (https://www.docker.com/products/docker-desktop/; it uses WSL 2), then run ggd host up again");
-    throw new Error(d.platform === "darwin" ? "Docker isn't installed: install Docker Desktop (https://www.docker.com/products/docker-desktop/), then run ggd host up again" : "Docker isn't installed: install Docker Engine (https://docs.docker.com/engine/install/), then run ggd host up again");
+    throw new Error(d.platform === "darwin" ? "Docker isn't installed: install Docker Desktop (https://www.docker.com/products/docker-desktop/) or OrbStack, or let GlassGames run its own free engine instead (ggd host up --engine colima), then run ggd host up again" : "Docker isn't installed: install Docker Engine (https://docs.docker.com/engine/install/), then run ggd host up again");
   }
   if (d.platform === "linux") throw new Error("Docker isn't running (or you can't use it). Start the engine: sudo systemctl enable --now docker; and let your user use it: sudo usermod -aG docker $USER (then log in again)");
   if (d.platform === "win32") {
@@ -202,14 +221,32 @@ const tagList = (v: string | undefined): string[] | undefined => (v === undefine
 
 // ---------- host up ----------
 
+/**
+ * `ggd host up`. The service (the bridge's supervisor) keeps the container and the engine up while the host is
+ * `enabled`, so up switches it off first, under the state lock, and puts it back if anything fails before up takes over
+ * the saving (after that, its own handling restores it). Otherwise the supervisor could start the engine's VM while up
+ * restarts it for a new folder, or start the old container while the new image builds.
+ */
 export async function up(o: HostOptions, d: HostDeps): Promise<number> {
+  const guard: { restore?: () => void } = {};
+  try {
+    return await upSteps(o, d, guard);
+  } catch (e) {
+    guard.restore?.();
+    throw e;
+  }
+}
+
+async function upSteps(o: HostOptions, d: HostDeps, guard: { restore?: () => void }): Promise<number> {
   if (!fs.existsSync(o.config)) throw new Error(`no hub.json at ${o.config}: ggd init writes one`);
   const cfg = loadConfig(o.config);
   if (!cfg.project) throw new Error("hub.json has no \"project\": the bridge has nothing to serve the shared studio");
   const game = gameOf(cfg);
   const dir = hostDir(d.env, d.home);
   ensureDir(dir);
+  if (stateUnreadable(dir)) throw new Error(`${files(dir).state} can't be read: move it aside (it holds the studio's people and settings) and run ggd host up again, rather than start a second studio over it`);
   const prior = readState(dir);
+  const PORT = bridgePort(d.env, dir);
 
   // The people: what the owner passes, else what was kept, else the owner's own hub.json, else ask.
   const people = { ...prior.people, ...(o.people ? parsePeople(o.people) : {}) };
@@ -229,7 +266,20 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
     if (!Object.hasOwn(people, login)) d.out(`Devices tagged ${tag} are claimed for ${login}, who isn't among the people: they count for nobody.`);
   }
 
-  await ensureDocker(d);
+  // The engine: a new Mac host gets GlassGames' own Colima; one made before engines were recorded stays on Docker.
+  const choice = d.engine?.choose(parseKind(o.engine));
+  if (choice?.record.kind === "colima") d.out(`Container engine: Colima, GlassGames' own (free and open source; it never touches your docker context or your own Colima profiles).`);
+  const tokenFile = path.join(cfg.dataDir, "bridge.token");
+  const root = d.mirrorRoot;
+  // Folders the engine's VM must share exist before it starts (it can't share what isn't there).
+  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
+  const bindFiles = bindSources({ mirrorRoot: root, hubJson: files(dir).hubJson, tokenFile, authKeyFile: files(dir).authKey });
+  if (prior.enabled) {
+    withStateLock(dir, () => writeState(dir, { ...readState(dir), enabled: false }));
+    guard.restore = () => withStateLock(dir, () => writeState(dir, { ...readState(dir), enabled: true }));
+  }
+  await ensureDocker(d, bindFiles);
 
   // The background service: the bridge, which also keeps this container up.
   const ensured = await d.service.ensure({ config: o.config, game: game.name });
@@ -239,7 +289,6 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
     const p = await d.service.probe();
     throw new Error(p.foreign ? `the bridge can't start: ${PORT_BUSY(p.where)}` : `the bridge isn't answering (${p.logs})`);
   }
-  const tokenFile = path.join(cfg.dataDir, "bridge.token");
   if (!(await waitFor(d, d.wait.service, async () => fs.existsSync(tokenFile)))) throw new Error(`the bridge hasn't made its token (${tokenFile})`);
 
   // The image: built from the Dockerfile's context (the source tree, or the one inside a packaged ggd); a prebuilt one
@@ -262,21 +311,27 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
     if (key.toString("utf8").trim().length === 0) throw new Error("the auth key file is empty");
     writePrivate(files(dir).authKey, key);
   }
-  const root = d.mirrorRoot;
-  fs.mkdirSync(root, { recursive: true });
   const settings: RunSettings = {
     image, platform: d.platform, hostname, tags, port: PORT, mirrorRoot: root, mirrorNames: [game.name], hubJson: files(dir).hubJson, tokenFile,
     ...(fs.existsSync(files(dir).authKey) ? { authKeyFile: files(dir).authKey } : {}),
     ...(d.platform === "linux" ? { socketDir: path.dirname(linuxSocket(d.home, d.env)) } : {}),
   };
 
+  // Every folder the container binds is really there inside the engine: a Mac engine's VM shows a folder it wasn't
+  // given as an empty one, with no error, and the studio would run on an empty mirror or no config.
+  const unseen = await d.engine?.missingInside([root, files(dir).hubJson, tokenFile, ...(settings.authKeyFile ? [settings.authKeyFile] : [])]);
+  if (unseen?.length) throw new Error(`the engine can't see ${unseen.join(", ")}: the studio would find them empty, so it isn't started. ggd host up shares the folder by restarting the engine; if this stays, move the file under your home folder`);
+  const engineRecord = d.engine ? await engineToKeep(d, d.engine.record(), bindFiles) : undefined;
+  if (engineRecord) d.engine!.adopt(engineRecord);
+
   // The container: made when missing or when its image or settings changed; the volumes stay. The service must not
   // make one meanwhile, so it is switched off while this does.
-  const next: HostState = { enabled: false, people, ...(Object.keys(devices).length ? { devices } : {}), ...(o.hostname ? { hostname: o.hostname } : prior.hostname ? { hostname: prior.hostname } : {}), ...(o.tags !== undefined ? { tags } : prior.tags ? { tags: prior.tags } : {}), run: settings };
+  const next: HostState = { enabled: false, people, ...(engineRecord ? { engine: engineRecord } : {}), ...(Object.keys(devices).length ? { devices } : {}), ...(o.hostname ? { hostname: o.hostname } : prior.hostname ? { hostname: prior.hostname } : {}), ...(o.tags !== undefined ? { tags } : prior.tags ? { tags: prior.tags } : {}), run: settings };
   // Read again at each write: the service may have accepted an invite meanwhile (people, pending invites).
   const given = new Set(Object.keys(o.people ? parsePeople(o.people) : {}));
   const save = (n: HostState) => withStateLock(dir, () => writeState(dir, withFresh(dir, prior, n, given)));
   save(next);
+  guard.restore = undefined; // from here on, the failure handling below puts `enabled` back
   try {
     await makeItRun(d, settings, configChanged, imageId);
   } catch (e) {
@@ -289,6 +344,33 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   if (tags.length && !settings.authKeyFile) d.out(`The machine asks for ${tags.join(", ")}: your tailnet policy must let you own it (tagOwners, below) or the sign-in is refused.`);
   await signIn(d, o);
   return await printStatus(d, o, dir, o.policyDone ? [] : policy(people, devices, hostname, tags));
+}
+
+/**
+ * The engine record to keep in the host state. GlassGames' own engine: its profile, folders and the folders it shares.
+ * The person's Docker: the engine they steer docker to now, so the service (which has none of their shell's variables)
+ * looks at the same one and never at a different engine, where it would make a second studio with empty volumes. That is
+ * DOCKER_CONTEXT if the shell sets it, else a `unix://` DOCKER_HOST (a remote or tcp one is refused: its daemon can't see
+ * this computer's folders, which the container binds), else the docker context current now (a later `docker context use`
+ * then doesn't move the studio).
+ */
+async function engineToKeep(d: HostDeps, r: EngineRecord, sources: { path: string; dir?: boolean }[]): Promise<EngineRecord> {
+  if (r.kind === "colima") {
+    const mounts = d.engine!.mountsFor(sources);
+    return { ...r, ...(mounts.length ? { mounts } : {}) };
+  }
+  if (r.context || r.host) return r;
+  const ctxName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+  if (d.env.DOCKER_CONTEXT) {
+    if (!ctxName.test(d.env.DOCKER_CONTEXT)) throw new Error(`DOCKER_CONTEXT=${d.env.DOCKER_CONTEXT.slice(0, 40)} isn't a docker context name`);
+    return { ...r, context: d.env.DOCKER_CONTEXT };
+  }
+  if (d.env.DOCKER_HOST) {
+    if (!validSocketHost(d.env.DOCKER_HOST)) throw new Error(`DOCKER_HOST=${d.env.DOCKER_HOST.slice(0, 60)} isn't a local socket (unix:///path): the studio's container binds folders of this computer, which another machine's docker can't see. Unset it, or point it at a local socket`);
+    return { ...r, host: d.env.DOCKER_HOST };
+  }
+  const ctx = (await d.run("docker", ["context", "show"], { timeoutMs: 20_000 })).out.trim();
+  return ctx && ctx !== "default" && ctxName.test(ctx) ? { ...r, context: ctx } : r;
 }
 
 /** Make the container run with these settings: made when missing or stale, started when stopped, restarted for a new config. */
@@ -365,7 +447,7 @@ async function gather(d: HostDeps, dir: string): Promise<StatusReport> {
   } catch {
     contextMissing = true;
   }
-  return buildStatus({ ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker }, container, ...(tailscale ? { tailscale } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
+  return buildStatus({ ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker, ...(d.engine ? { engine: d.engine.engine().label } : {}) }, container, ...(tailscale ? { tailscale } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
 }
 
 async function printStatus(d: HostDeps, o: HostOptions, dir: string, extra: string[] = []): Promise<number> {
@@ -418,6 +500,8 @@ export async function down(_o: HostOptions, d: HostDeps): Promise<number> {
   const r = await stopContainer(d);
   d.out(r === "stopped" ? `Stopped ${CONTAINER}.` : r === "not running" ? `${CONTAINER} wasn't running.` : "Docker isn't reachable, so the container is as it was; the service will no longer start it.");
   d.out("Its data, its Tailscale sign-in and the GlassGames service stay. ggd host up starts it again.");
+  // GlassGames' own engine holds 4 to 6 GiB while it runs: ended with the studio (the supervisor does nothing while the host is off).
+  if (r !== "no docker") await d.engine?.stop(d.out);
   return 0;
 }
 
@@ -428,6 +512,19 @@ export async function logs(o: HostOptions, d: HostDeps): Promise<number> {
 
 export async function remove(o: HostOptions, d: HostDeps): Promise<number> {
   const dir = hostDir(d.env, d.home);
+  // A damaged state is not "no host": it may hold a studio's people and its engine's name. Say so, remove nothing.
+  if (stateUnreadable(dir)) {
+    d.out(`${files(dir).state} can't be read, so ggd can't tell which studio or engine is here: move it aside (or fix it) and run this again.`);
+    return 1;
+  }
+  const before = readState(dir);
+  // Nothing recorded: no engine to start (a Mac would boot a VM, after downloading its programs, to remove nothing).
+  if (d.engine && !before.run && !before.engine) {
+    d.out("No studio is recorded on this computer (ggd host up hasn't made one here), so there is nothing to remove.");
+    return 0;
+  }
+  // GlassGames' own engine is started to remove what is in it; the person's own Docker is theirs to start.
+  if (d.engine?.engine().managed && !(await dockerUp(d))) await d.engine.start(before.run ? bindSources(before.run) : [], d.out);
   if (!(await dockerUp(d))) {
     d.out("Docker isn't reachable, so the container can't be removed: start Docker and run this again.");
     return 1;
@@ -444,7 +541,11 @@ export async function remove(o: HostOptions, d: HostDeps): Promise<number> {
       const r = await d.run("docker", ["volume", "rm", v]);
       if (r.ok) d.out(`Removed the volume ${v}.`);
     }
-  } else d.out(`The volumes ${DATA_VOLUME} and ${TAILSCALE_VOLUME} stay (the studio's data and its Tailscale sign-in): --purge removes them too.`);
+    await d.engine?.destroy(d.out);
+  } else {
+    d.out(`The volumes ${DATA_VOLUME} and ${TAILSCALE_VOLUME} stay (the studio's data and its Tailscale sign-in): --purge removes them too.`);
+    await d.engine?.stop(d.out);
+  }
   // Only a folder that is a host state: its state file is there.
   if (path.basename(dir) === "host" && fs.existsSync(files(dir).state)) {
     fs.rmSync(dir, { recursive: true, force: true });

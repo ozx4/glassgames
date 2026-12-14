@@ -35,6 +35,7 @@ internal static class Program
         JsonWords.Run();
         Setup.Run();
         await Store.RunAsync();
+        await GitHub.RunAsync();
         Review.Run();
         await Review.RunAsync();
         Console.WriteLine(T.Failures == 0 ? $"all {T.Count} passed" : $"{T.Failures} of {T.Count} failed");

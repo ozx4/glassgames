@@ -6,5 +6,5 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-swiftc -parse-as-library -swift-version 5 -module-name CheckIntro "$here/Sources/Intro.swift" "$here/check-intro.swift" -o "$tmp/check-intro" 2>&1 | grep -v "^$" || true
+swiftc -O -parse-as-library -swift-version 5 -module-name CheckIntro "$here/Sources/Intro.swift" "$here/check-intro.swift" -o "$tmp/check-intro" 2>&1 | grep -v "^$" || true
 GG_INTRO_ASSETS="$here/../../assets/intro" "$tmp/check-intro"

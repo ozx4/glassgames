@@ -7,12 +7,15 @@
 // materials (brushed gold, polished steel, glass, enamel), lit by one key light from the upper left (as the silver icon
 // is), a soft fill and a faint sage rim, with a soft studio environment for reflections, and rendered offscreen with
 // Metal. Alpha comes from rendering each frame on black and on white, so it doesn't depend on the renderer's own.
-// Everything is invented here and copies no game.
+// Soft, steady light is the point: three large area lights and a broad environment, satin (not mirror) metals, and a soft
+// knee on the brightest values, so no highlight flashes as a piece turns through its 96 frames. Everything is invented here
+// and copies no game.
 import AppKit
 import Metal
+import simd
 import SceneKit
 
-let frames = 32, cols = 8, frameSize = 160, renderScale = 2
+let frames = 96, cols = 12, frameSize = 144, renderScale = 2
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../..").standardized
 let out = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : root.appendingPathComponent("assets/intro").path)
 let only: Set<String> = CommandLine.arguments.count > 2 ? Set(CommandLine.arguments[2].split(separator: ",").map(String.init)) : []
@@ -35,11 +38,11 @@ func pbr(_ hex: UInt32, metal: Double = 0, rough: Double = 0.4, emission: UInt32
     if alpha < 1 { m.transparency = CGFloat(alpha); m.transparencyMode = .dualLayer; m.isDoubleSided = true; m.writesToDepthBuffer = true }
     return m
 }
-let gold = { pbr(0xe9bd57, metal: 1, rough: 0.34) }
-let goldPolished = { pbr(0xf3cd6e, metal: 1, rough: 0.2) }
-let steel = { pbr(0xd5dae4, metal: 1, rough: 0.16) }
-let silver = { pbr(0xe3e5ec, metal: 1, rough: 0.28) }
-func enamel(_ hex: UInt32, rough: Double = 0.3) -> SCNMaterial { pbr(hex, metal: 0, rough: rough) }
+let gold = { pbr(0xf0c764, metal: 1, rough: 0.52) }
+let goldPolished = { pbr(0xf8d277, metal: 1, rough: 0.44) }
+let steel = { pbr(0xcfd4de, metal: 1, rough: 0.5) }
+let silver = { pbr(0xdcdfe7, metal: 1, rough: 0.54) }
+func enamel(_ hex: UInt32, rough: Double = 0.3) -> SCNMaterial { pbr(hex, metal: 0, rough: max(rough, 0.42)) }
 
 func node(_ g: SCNGeometry, _ m: SCNMaterial, at p: SCNVector3 = V(0, 0, 0), euler: SCNVector3 = V(0, 0, 0)) -> SCNNode {
     g.materials = [m]
@@ -157,13 +160,13 @@ func gem() -> SCNNode {
         tri(girdleTop[i], girdleTop[j], girdleBot[i]); tri(girdleTop[j], girdleBot[j], girdleBot[i])
         tri(girdleBot[i], girdleBot[j], apex)
     }
-    let m = pbr(0x72c6aa, metal: 0.55, rough: 0.02, emission: 0x12342a, alpha: 0.96)
+    let m = pbr(0x72c6aa, metal: 0.45, rough: 0.16, emission: 0x12342a, alpha: 0.96)
     m.specular.contents = NSColor.white
     return group([node(flatShaded(v, idx), m)])
 }
 
 func potion() -> SCNNode {
-    let glassM = pbr(0xdfe9ee, metal: 0, rough: 0.02)
+    let glassM = pbr(0xdfe9ee, metal: 0, rough: 0.12)
     glassM.lightingModel = .physicallyBased
     glassM.diffuse.contents = color(0xdfe9ee, 0.16)
     glassM.transparent.contents = color(0xffffff, 0.16)
@@ -185,7 +188,7 @@ func sword() -> SCNNode {
     p.move(to: NSPoint(x: -0.13, y: 0)); p.line(to: NSPoint(x: 0.13, y: 0)); p.line(to: NSPoint(x: 0.13, y: 1.45))
     p.line(to: NSPoint(x: 0, y: 1.85)); p.line(to: NSPoint(x: -0.13, y: 1.45)); p.close()
     let blade = node(extrude(p, depth: 0.07, chamfer: 0.02), steel())
-    let fuller = node(SCNBox(width: 0.05, height: 1.3, length: 0.085, chamferRadius: 0.01), pbr(0x9aa1b0, metal: 1, rough: 0.3), at: V(0, 0.75, 0))
+    let fuller = node(SCNBox(width: 0.05, height: 1.3, length: 0.085, chamferRadius: 0.01), pbr(0x9aa1b0, metal: 1, rough: 0.45), at: V(0, 0.75, 0))
     let guardN = node(SCNBox(width: 0.95, height: 0.14, length: 0.2, chamferRadius: 0.05), gold(), at: V(0, -0.05, 0))
     let grip = node(SCNCylinder(radius: 0.075, height: 0.55), pbr(0x2b2d33, metal: 0, rough: 0.55), at: V(0, -0.37, 0))
     let pommel = node(SCNSphere(radius: 0.15), goldPolished(), at: V(0, -0.7, 0))
@@ -285,7 +288,7 @@ func shield() -> SCNNode {
 
 func crystal() -> SCNNode {
     func prism(_ r: Double, _ h: Double) -> SCNGeometry { lathe([(0, -h / 2), (r, -h / 2 + 0.05), (r, h / 2 - r * 1.1), (0, h / 2)], segments: 6, flat: true) }
-    let m = { pbr(0xd9587f, metal: 0.35, rough: 0.07, emission: 0x2f0c1a, alpha: 0.95) }
+    let m = { pbr(0xd9587f, metal: 0.25, rough: 0.2, emission: 0x2f0c1a, alpha: 0.95) }
     let a = node(prism(0.42, 2.0), m(), at: V(0, 0.1, 0), euler: V(0, 0.3, 0.05))
     let b = node(prism(0.3, 1.35), m(), at: V(-0.55, -0.3, 0.1), euler: V(0.1, 0.9, 0.5))
     let c = node(prism(0.26, 1.1), m(), at: V(0.52, -0.42, -0.05), euler: V(-0.1, 0.2, -0.55))
@@ -312,16 +315,15 @@ func environment() -> NSImage {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    NSGradient(colors: [color(0x3a3e47), color(0x62697a), color(0x343841)])!.draw(in: NSRect(x: 0, y: 0, width: w, height: h), angle: 90)
+    NSGradient(colors: [color(0x4a4e58), color(0x6b7282), color(0x444852)])!.draw(in: NSRect(x: 0, y: 0, width: w, height: h), angle: 90)
     func box(_ cx: Double, _ cy: Double, _ bw: Double, _ bh: Double, _ a: Double, _ tint: UInt32 = 0xffffff) {
         let r = NSRect(x: cx - bw / 2, y: cy - bh / 2, width: bw, height: bh)
         NSGradient(colors: [color(tint, a), color(tint, 0)])!.draw(in: NSBezierPath(ovalIn: r), relativeCenterPosition: .zero)
     }
-    box(150, 190, 190, 120, 0.8)         // the key softbox, upper left
-    box(380, 160, 170, 90, 0.5)          // a soft fill on the right
+    box(150, 185, 330, 200, 0.4)         // the key softbox, upper left: broad and soft
+    box(390, 150, 300, 160, 0.3)         // a soft fill on the right
     box(256, 235, 260, 40, 0.5)          // a strip above
     box(450, 120, 90, 70, 0.35, 0xa9c8bc) // a faint sage kicker
-    for (x, y, a) in [(60, 120, 0.8), (210, 100, 0.7), (320, 210, 0.9), (470, 200, 0.6), (110, 60, 0.5), (400, 70, 0.7)] { box(Double(x), Double(y), 40, 28, a) }
     NSGraphicsContext.restoreGraphicsState()
     let img = NSImage(size: NSSize(width: w, height: h)); img.addRepresentation(rep); return img
 }
@@ -345,9 +347,16 @@ func makeScene(_ obj: SCNNode, tilt: SCNVector3) -> (SCNScene, SCNNode) {
         let l = SCNLight(); l.type = type; l.color = color(hex); l.intensity = CGFloat(intensity)
         let n = SCNNode(); n.light = l; n.position = at; n.look(at: V(0, 0, 0)); scene.rootNode.addChildNode(n)
     }
-    light(.directional, 0xfff6ea, 1500, V(-3.5, 4.5, 4))      // key: upper left, as on the icon
-    light(.directional, 0xdde6ff, 650, V(4, 1, 3))            // soft fill
-    light(.directional, 0xa9c8bc, 700, V(3, 2.5, -4))         // faint sage rim
+    // All three are large soft area lights (a directional or point-like light makes a narrow glint that flashes as a piece
+    // turns): the key at the upper left, as on the icon, a soft fill from the right and a faint sage rim from behind.
+    func area(_ hex: UInt32, _ intensity: Double, _ at: SCNVector3, _ size: Double) {
+        let l = SCNLight(); l.type = .area; l.areaType = .rectangle; l.areaExtents = simd_float3(Float(size), Float(size), 1)
+        l.color = color(hex); l.intensity = CGFloat(intensity); l.drawsArea = false
+        let n = SCNNode(); n.light = l; n.position = at; n.look(at: V(0, 0, 0)); scene.rootNode.addChildNode(n)
+    }
+    area(0xfff6ea, 1500, V(-3.5, 4.5, 4.5), 5)
+    area(0xdde6ff, 700, V(4.5, 1, 4), 6)
+    area(0xa9c8bc, 700, V(3.5, 2.5, -4.5), 6)
     let cam = SCNCamera(); cam.fieldOfView = 26; cam.zNear = 1; cam.zFar = 30
     let cn = SCNNode(); cn.camera = cam; cn.position = V(0, 0, 5.6); scene.rootNode.addChildNode(cn)
     renderer.scene = scene; renderer.pointOfView = cn
@@ -374,7 +383,13 @@ func renderFrame(_ scene: SCNScene, px: Int) -> CGImage {
         let d = (Double(w[k]) - Double(b[k]) + Double(w[k + 1]) - Double(b[k + 1]) + Double(w[k + 2]) - Double(b[k + 2])) / 3
         let a = min(1, max(0, 1 - d / 255))
         if a < 0.004 { continue }
-        o[k] = UInt8(min(255, Double(b[k]) / a * a)); o[k + 1] = UInt8(min(255, Double(b[k + 1]) / a * a)); o[k + 2] = UInt8(min(255, Double(b[k + 2]) / a * a)); o[k + 3] = UInt8(a * 255)
+        // straight colour, with the brightest values compressed (a soft knee) so a face turning to the light never jumps to white
+        func tone(_ v: UInt8) -> UInt8 {
+            let c = min(1, Double(v) / 255 / a)
+            let t = c > 0.7 ? 0.7 + 0.2 * tanh((c - 0.7) / 0.2) : c
+            return UInt8((t * a * 255).rounded())
+        }
+        o[k] = tone(b[k]); o[k + 1] = tone(b[k + 1]); o[k + 2] = tone(b[k + 2]); o[k + 3] = UInt8(a * 255)
     }
     // the black render already carries colour x alpha: that is premultiplied
     let cs = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -384,9 +399,9 @@ func renderFrame(_ scene: SCNScene, px: Int) -> CGImage {
 // MARK: Run
 
 let objects: [(String, () -> SCNNode, SCNVector3)] = [
-    ("coin", coin, V(-0.35, 0, 0.1)), ("gem", gem, V(-0.3, 0, 0.1)), ("potion", potion, V(-0.2, 0, 0.1)), ("sword", sword, V(-0.25, 0, 0)),
+    ("coin", coin, V(-0.6, 0, 0.3)), ("gem", gem, V(-0.35, 0, 0.1)), ("potion", potion, V(-0.2, 0, 0.1)), ("sword", sword, V(-0.25, 0, 0)),
     ("key", key, V(-0.3, 0, 0.05)), ("die", die, V(-0.4, 0, 0.12)), ("controller", controller, V(-0.35, 0, 0)), ("chest", chest, V(-0.3, 0, 0)),
-    ("shield", shield, V(-0.25, 0, 0)), ("crystal", crystal, V(-0.2, 0, 0.1)), ("scroll", scroll, V(-0.3, 0, 0.05)),
+    ("shield", shield, V(-0.5, 0, -0.2)), ("crystal", crystal, V(-0.2, 0, 0.1)), ("scroll", scroll, V(-0.3, 0, 0.05)),
 ]
 var meta: [String: Any] = ["frames": frames, "cols": cols, "frame": frameSize]
 var names: [String] = []
@@ -404,6 +419,13 @@ for (name, build, tilt) in objects where only.isEmpty || only.contains(name) {
     }
     let rep = NSBitmapImageRep(cgImage: sheet.makeImage()!)
     try! rep.representation(using: .png, properties: [:])!.write(to: out.appendingPathComponent("\(name).png"))
+    // Smaller, still lossless (a palette would band and shimmer): ImageMagick, if it is here, recompresses the sheet.
+    if let magick = ["/opt/homebrew/bin/magick", "/usr/local/bin/magick"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: magick)
+        let f = out.appendingPathComponent("\(name).png").path
+        p.arguments = [f, "-define", "png:compression-level=9", "-define", "png:compression-strategy=1", "-strip", f]
+        try? p.run(); p.waitUntilExit()
+    }
     names.append(name)
     print("rendered \(name)")
 }

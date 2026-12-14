@@ -1,7 +1,7 @@
 {
-  "cols" : 8,
-  "frame" : 160,
-  "frames" : 32,
+  "cols" : 12,
+  "frame" : 144,
+  "frames" : 96,
   "items" : [
     "coin",
     "gem",

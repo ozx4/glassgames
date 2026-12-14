@@ -222,7 +222,7 @@ private enum IntroDraw {
 
         // The pieces, behind the icon, each with a soft dark shadow and a faint sage light so they stand off the ground.
         // A pixel piece is crisp squares a few points each; a 3D piece is the frame of its pre-rendered tumble that matches
-        // its turn, blended with the next frame so the rotation is continuous.
+        // its turn: the nearest of 96, so the rotation is continuous and a highlight never doubles.
         for p in f.pieces where p.alpha > 0.002 {
             let pos = CGPoint(x: center.x + p.position.x, y: center.y + p.position.y)
             let item = IntroBurst.catalog[p.sprite]
@@ -234,14 +234,13 @@ private enum IntroDraw {
             c.rotate(by: .radians(p.rotation))
             if item.model {
                 guard let sheet = IntroImages.models[item.name], !sheet.isEmpty else { continue }
-                let at = p.turn * Double(sheet.count)
-                let i0 = Int(at) % sheet.count, i1 = (i0 + 1) % sheet.count, mix = at - floor(at)
+                // The nearest of the sheet's frames (96 a turn: a highlight moves a few pixels between them), never a blend of two.
+                let frame = Int((p.turn * Double(sheet.count)).rounded()) % sheet.count
                 let rect = CGRect(x: -p.side / 2, y: -p.side / 2, width: p.side, height: p.side)
                 c.opacity = p.alpha
                 c.drawLayer { l in
                     l.addFilter(.shadow(color: .black.opacity(0.55), radius: p.side * 0.11, x: 0, y: p.side * 0.07))
-                    l.draw(l.resolve(sheet[i0]), in: rect)
-                    if mix > 0.001 { l.opacity = mix; l.draw(l.resolve(sheet[i1]), in: rect) }
+                    l.draw(l.resolve(sheet[frame]), in: rect)
                 }
             } else {
                 c.opacity = p.alpha

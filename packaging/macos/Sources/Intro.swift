@@ -209,6 +209,9 @@ enum IntroBurst {
     static let models = ["coin", "gem", "potion", "sword", "key", "die", "controller", "chest", "shield", "crystal", "scroll"]
     /// Pixel sprites first, then models: a piece's `sprite` indexes this.
     static let catalog: [IntroItem] = IntroSprites.all.enumerated().map { IntroItem(name: $1.name, model: false, spriteIndex: $0) } + models.map { IntroItem(name: $0, model: true) }
+    /// The fastest a 3D piece tumbles, in turns a second (at launch; it slows to about half): slow enough that a highlight
+    /// takes a long time to cross an object.
+    static let fastestTumble = 0.3
     /// A 3D piece's sheet frame is this many points on a side (the object fills about 85% of it).
     static let modelSide = 72.0
     static let seed: UInt64 = 0x474C_4153_5347_414D   // "GLASSGAM"
@@ -253,7 +256,7 @@ enum IntroBurst {
                 delay: rng.range(0, 0.22),
                 phase: rng.range(0, 2 * Double.pi),
                 tumble0: rng.range(0, 1),
-                tumbleRate: (rng.unit() < 0.5 ? -1 : 1) * rng.range(0.35, 0.6))
+                tumbleRate: (rng.unit() < 0.5 ? -1 : 1) * rng.range(0.15, 0.3))
         }
     }
 

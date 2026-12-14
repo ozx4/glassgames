@@ -11,8 +11,8 @@ joiner's workspace on the shared studio, or the host's own studio. Opened again,
 | File | What it is |
 |---|---|
 | `Sources/` | The SwiftUI app (macOS 14 or newer). `Design.swift` holds glassgames.dev's materials: graphite, silver keys, sage commands. |
-| `Sources/Manage.swift` | The "Manage studio" window (⌘⇧M, or the Done step's key): invites, join requests, people, studio status and workspace settings, each a `ggd ... --json` call (`Manage` in `Engine.swift` decodes them). |
-| `Sources/Upgrade.swift` | The "GlassGames Game Engine" window (app menu, or the key at the foot of Manage studio's sidebar): buy the $5 upgrade through the store, then unlock it with a signed license. `EngineLicense` in `Engine.swift` checks it with CryptoKit. |
+| `Sources/Manage.swift` | The Manage studio window, the app's home once setup is complete: invites, join requests, people, studio status and workspace settings, each a `ggd ... --json` call (`Manage` in `Engine.swift` decodes them). Someone who joined a studio sees only Studio and Settings ("Your studio"). "Run Setup Again…" in the app menu brings the setup flow back. |
+| `Sources/Upgrade.swift` | "Buy GlassGames Engine" and "Upgrade to GlassGames Membership": the pill and badge at the sidebar's foot, the pitch popover, the plan sheet with Stripe Checkout in a web view, the unlock animation, and the membership's refresh. `EngineLicense`, `Membership`, `StoreLink` and `EnginePrompt` in `Engine.swift` hold the checks (license signatures, the success-URL parser, the snooze). |
 | `render-art.swift` | Draws the app's pictures from `assets/emblem/mark-sage.svg`: the mark, the icon, the disk image's window. |
 | `Resources/fonts/` | Quantico Bold for the wordmark, with its license (SIL OFL 1.1). |
 | `build-app.sh` | `GlassGames-ARCH.app` around one ggd, ad hoc signed for local use. |
@@ -35,13 +35,21 @@ shows a just-made invite). For a test install that leaves your own alone: `GG_PR
 `XDG_CONFIG_HOME` move ggd, the PATH line and setup's progress into a folder of your choosing. The bridge service and
 the studio's container are the Mac's own, so a host setup run for real sets up this Mac.
 
-The Game Engine upgrade is bought in the app or on the website, never in a terminal. `Buy` asks the store
-(`POST /api/engine/checkout`) for a Stripe page and opens it; the website's thanks page shows the license and a link,
-`glassgames://engine/unlock?license=...`, which the app registers (`CFBundleURLTypes`, written by `build-app.sh`). A
-license is `gge1.` + base64url(payload) + `.` + base64url(Ed25519 signature); the app checks it against a public key it
-carries and saves it to `~/Library/Application Support/GlassGames/engine-license` (mode 0600), checking it again on each
-launch. Any other `glassgames://` link is ignored. Settings for development: `GG_STORE_URL` (default
-`http://127.0.0.1:8795`), `GG_LICENSE_PUBKEY` (base64url of the raw 32-byte key; the built-in key is empty until the
-store's key exists, and with no key the app refuses to unlock), `GG_LICENSE_FILE` (another place to save it). Pictures,
-with no store: `GG_SNAPSHOT=/tmp/e.png GG_STEP=engine GG_ENGINE=buy|waiting|unlocked|error GG_FAKE=1 ...`
-(`GG_PASTE=1` opens the license field).
+The Game Engine and Membership are bought in the app or on the website, never in a terminal. "Pay with Stripe" asks the
+store (`POST /api/engine/checkout`, or `/api/membership/checkout` with `{"plan":"monthly"|"annual"}`) for a Checkout page
+and shows it in a web view inside the sheet. When that view reaches the site's `/engine/thanks/` (or `/membership/thanks/`)
+page with a `session_id=cs_...` (only on the configured store's origin), the navigation is cancelled and the app fetches
+the license itself (`GET .../license?session_id=...`, asking again on 402 for about 20 seconds). A website purchase still
+unlocks through `glassgames://engine/unlock?license=...` (registered by `build-app.sh`) or the "I have a license" field.
+An engine license is `gge1.` + base64url(payload) + `.` + base64url(Ed25519 signature); a membership license is `ggm1.`
+in the same form with the same key, good only while now < exp, and a valid one also unlocks the engine. The app saves them
+to `~/Library/Application Support/GlassGames/engine-license` and `membership-license` (mode 0600) and checks them again
+on each launch; a membership within 7 days of its end is renewed from the store (`POST /api/membership/refresh`), asking
+at most once a day. "No Thanks" on the sidebar pill's pitch snoozes it for 7 days, or for good with "Never ask again".
+Settings for development: `GG_STORE_URL` (default `http://127.0.0.1:8795`), `GG_LICENSE_PUBKEY` (base64url of the raw
+32-byte key; the built-in key is empty until the store's key exists, and with no key the app refuses to unlock),
+`GG_LICENSE_FILE` and `GG_MEMBERSHIP_FILE` (other places to save them).
+
+Pictures, with no store and nothing stored (a snapshot draws the sheet and popovers in place and loads no page):
+`GG_SNAPSHOT=/tmp/e.png GG_STEP=manage GG_HOME=1 GG_ENGINE=pill|pitch|sheet|plans|checkout|unlocking|unlocked|member|ended GG_FAKE=1 ...`
+(`GG_SIDE=join` is the joiner's Manage, `GG_POPOVER=1` draws the badge's status popover, `GG_PASTE=1` opens the license field).

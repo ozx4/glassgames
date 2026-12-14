@@ -16,7 +16,7 @@ struct SetupView: View {
                     case .game: GameStep()
                     case .invite: InviteStep()
                     case .run: RunStep()
-                    case .done: DoneStep()
+                    case .done: Color.clear
                     }
                 }
                 .id(m.step)
@@ -55,8 +55,9 @@ private struct Footer: View {
                 Color.clear.frame(width: 170, height: 1)
                 if m.step != .welcome && m.step != .done {
                     Button("Back") { m.back() }.buttonStyle(GraphiteKey()).disabled(m.running != nil || m.installing)
-                } else if m.step == .done {
-                    Button("Run Setup Again") { m.go(.run) }.buttonStyle(QuietKey())
+                } else if m.step == .welcome, m.report?.complete == true {
+                    // Setup run again from the menu: back to where it was home.
+                    Button("Back to Manage") { m.home = true }.buttonStyle(QuietKey())
                 }
             }
             Spacer()
@@ -792,84 +793,5 @@ private struct StepRow: View {
         default:
             EmptyView()
         }
-    }
-}
-
-// MARK: - Done
-
-private struct DoneStep: View {
-    @Environment(SetupModel.self) private var m
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if m.a.side == .join, let j = m.join {
-                StepHead(step: .done, title: "You're in", line: "Your workspace opens the studio on \(j.host) beside your copy of the game, now or any time with:")
-                CommandWell(text: "ggd open")
-                    .padding(.horizontal, 44)
-            } else {
-                StepHead(step: .done, title: "Your studio is up", line: "Open it, or invite someone to join.")
-                VStack(spacing: 14) {
-                    if m.report?.standUp == true { BuildWithAgent() }
-                    InviteSomeone()
-                    Button("Manage studio") { openWindow(id: "manage") }.buttonStyle(GraphiteKey())
-                }
-                .padding(.horizontal, 44)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-/// A new game is empty until the person's agent builds it with them, from the brief setup put in it (AGENTS.md).
-private struct BuildWithAgent: View {
-    @Environment(SetupModel.self) private var m
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            MetalTile(symbol: "sparkles", size: 36)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Build it with your agent").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
-                Text("Your game is empty. Your agent asks what you want to make, then sets it up with you.")
-                    .font(.system(size: 12)).foregroundStyle(GG.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-            Button("Open your agent") { m.openAgent() }.buttonStyle(GraphiteKey(compact: true))
-        }
-        .padding(16)
-        .raised()
-    }
-}
-
-private struct InviteSomeone: View {
-    @Environment(SetupModel.self) private var m
-
-    var body: some View {
-        @Bindable var m = m
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Invite someone").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
-            HStack(spacing: 8) {
-                TextField("Their Tailscale login, like name@example.com", text: $m.inviteLogin)
-                    .textFieldStyle(.plain).font(.system(size: 12.5)).foregroundStyle(GG.ink)
-                    .padding(.horizontal, 9).padding(.vertical, 7).well(radius: 7)
-                    .onSubmit { Task { await m.invite() } }
-                Picker("Role", selection: $m.inviteRole) {
-                    Text("Dev").tag("dev")
-                    Text("Viewer").tag("viewer")
-                }
-                .labelsHidden()
-                .frame(width: 92)
-                Button(m.inviting ? "Inviting…" : "Invite") { Task { await m.invite() } }
-                    .buttonStyle(GraphiteKey(compact: true))
-                    .disabled(!m.inviteOK || m.inviting)
-            }
-            if let n = m.inviteNote {
-                Text(n).font(.system(size: 12)).foregroundStyle(m.inviteLine == nil ? GG.amber : GG.ink2)
-            }
-            if let l = m.inviteLine { CommandWell(text: l) }
-        }
-        .padding(16)
-        .raised()
     }
 }

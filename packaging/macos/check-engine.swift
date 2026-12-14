@@ -169,6 +169,75 @@ struct CheckEngine {
         check(!EngineLicense.b64url(Data([0xfb, 0xff, 0xfe])).contains(where: { "+/=".contains($0) }) && EngineLicense.b64url(Data([0xfb, 0xff, 0xfe])) == "-__-", "base64url uses - and _, with no padding")
         check(EngineLicense.unb64url("ab==") == nil && EngineLicense.unb64url("a+b/") == nil && EngineLicense.unb64url("a b") == nil, "base64 with padding or + and / is not base64url")
 
+        // The membership license: the same key, `ggm1.`, valid only while now < exp.
+        func makeM(_ payload: String, key: Curve25519.Signing.PrivateKey = sk, prefix: String = "ggm1.") -> String {
+            let body = prefix + EngineLicense.b64url(Data(payload.utf8))
+            return body + "." + EngineLicense.b64url(try! key.signature(for: Data(body.utf8)))
+        }
+        let mGood = #"{"v":1,"product":"glassgames-membership","plan":"annual","member":"0123456789abcdef","iat":1765540000,"exp":1797076000}"#
+        let mLic = makeM(mGood)
+        let inTerm = Date(timeIntervalSince1970: 1_780_000_000), afterEnd = Date(timeIntervalSince1970: 1_797_076_000)
+        let mp = Membership.verify(mLic, key: pk, now: inTerm)
+        check(mp?.plan == "annual" && mp?.member == "0123456789abcdef" && mp?.exp == 1797076000, "a membership license verifies, and its payload reads")
+        check(Membership.verify(mLic, key: pk, now: afterEnd) == nil && Membership.verify(mLic, key: pk, now: afterEnd.addingTimeInterval(86_400)) == nil, "a membership past its exp is refused (valid only while now < exp)")
+        check(Membership.verify(mLic, key: pk, now: afterEnd.addingTimeInterval(-1)) != nil, "a membership one second before exp is still good")
+        check(Membership.read(mLic, key: pk) != nil, "an expired membership still reads, so the app can say it ended")
+        check(Membership.verify(lic, key: pk, now: inTerm) == nil, "an engine license is refused where a membership is expected")
+        check(EngineLicense.verify(mLic, key: pk) == nil, "a membership license is refused where an engine license is expected")
+        check(Membership.verify(makeM(mGood, prefix: "gge1."), key: pk, now: inTerm) == nil, "a membership payload under the engine's prefix is refused")
+        check(EngineLicense.verify(make(mGood), key: pk) == nil, "a membership payload signed as an engine license is refused")
+        let mParts = mLic.split(separator: ".").map(String.init)
+        let mEvil = EngineLicense.b64url(Data(mGood.replacingOccurrences(of: "1797076000", with: "1999999999").utf8))
+        check(Membership.verify("ggm1.\(mEvil).\(mParts[2])", key: pk, now: inTerm) == nil, "a tampered membership (a later exp) is refused")
+        check(Membership.verify(mLic, key: Curve25519.Signing.PrivateKey().publicKey, now: inTerm) == nil, "a membership signed by another key is refused")
+        check(Membership.verify(makeM(mGood, key: Curve25519.Signing.PrivateKey()), key: pk, now: inTerm) == nil, "a membership signed with the wrong key is refused")
+        check(Membership.verify(String(mLic.dropLast(8)), key: pk, now: inTerm) == nil && Membership.verify("ggm1.a.b.c", key: pk, now: inTerm) == nil && Membership.verify("", key: pk, now: inTerm) == nil, "a truncated or malformed membership is refused")
+        check(Membership.verify(makeM(mGood.replacingOccurrences(of: "annual", with: "weekly")), key: pk, now: inTerm) == nil, "an unknown plan is refused, even when signed")
+        check(Membership.verify(makeM(mGood.replacingOccurrences(of: "glassgames-membership", with: "glassgames-engine")), key: pk, now: inTerm) == nil, "the wrong product is refused, even when signed")
+        check(Membership.verify(makeM(mGood.replacingOccurrences(of: "0123456789abcdef", with: "XYZ")), key: pk, now: inTerm) == nil, "a member id that isn't 16 lowercase hex is refused")
+        check(Membership.verify(makeM(mGood.replacingOccurrences(of: "1797076000", with: "1765540000")), key: pk, now: inTerm) == nil, "an exp that isn't after iat is refused")
+
+        // The refresh window: within 7 days of exp (or past it), and at most once a day.
+        let exp = 1_797_076_000
+        func at(_ days: Double) -> Date { Date(timeIntervalSince1970: Double(exp) - days * 86_400) }
+        check(!Membership.refreshDue(exp: exp, lastAsked: nil, now: at(8)), "no refresh 8 days before the end")
+        check(Membership.refreshDue(exp: exp, lastAsked: nil, now: at(6.9)), "a refresh is due within 7 days of the end, never asked before")
+        check(Membership.refreshDue(exp: exp, lastAsked: nil, now: at(-3)), "a refresh is due after the end too")
+        check(!Membership.refreshDue(exp: exp, lastAsked: at(6.5), now: at(6)), "asked 12 hours ago: not again yet")
+        check(Membership.refreshDue(exp: exp, lastAsked: at(6.5), now: at(5.4)), "asked over a day ago: due again")
+
+        // The page a purchase ends on: the configured site's origin, the right path, a Stripe session id.
+        let site = URL(string: "https://glassgames.dev")!
+        func sess(_ s: String, _ k: StoreLink.Kind = .engine) -> String? { URL(string: s).flatMap { StoreLink.session(from: $0, kind: k, origin: site) } }
+        check(sess("https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6") == "cs_test_a1B2c3D4e5F6", "the success URL gives a cs_test_ session")
+        check(sess("https://glassgames.dev/engine/thanks/?session_id=cs_live_a1B2c3D4e5F6g7H8") == "cs_live_a1B2c3D4e5F6g7H8", "the success URL gives a cs_live_ session")
+        check(sess("https://GlassGames.dev:443/engine/thanks/?x=1&session_id=cs_test_a1B2c3D4e5F6#top") == "cs_test_a1B2c3D4e5F6", "host case, the default port, other parameters and a fragment are fine")
+        check(sess("https://glassgames.dev/membership/thanks/?session_id=cs_test_a1B2c3D4e5F6", .membership) == "cs_test_a1B2c3D4e5F6", "the membership thanks page works the same way")
+        check(sess("https://glassgames.dev/membership/thanks/?session_id=cs_test_a1B2c3D4e5F6", .engine) == nil && sess("https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", .membership) == nil, "each purchase accepts only its own thanks path")
+        for bad in ["https://evil.example/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev.evil.example/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6",
+                    "https://user@glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev:8443/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6",
+                    "http://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev/other/?session_id=cs_test_a1B2c3D4e5F6",
+                    "https://glassgames.dev/engine/thanks/extra?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev/engine/?session_id=cs_test_a1B2c3D4e5F6",
+                    "https://glassgames.dev/engine/thanks/", "https://glassgames.dev/engine/thanks/?session_id=", "https://glassgames.dev/engine/thanks/?session_id=cs_test_",
+                    "https://glassgames.dev/engine/thanks/?session_id=abc123456789", "https://glassgames.dev/engine/thanks/?session_id=cs_dev_a1B2c3D4e5F6",
+                    "https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2/../c3D4", "https://glassgames.dev/engine/thanks/?session_id=cs_test_short",
+                    "https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6&session_id=cs_test_z9Y8x7W6v5U4", "https://glassgames.dev/engine/thanks/?id=cs_test_a1B2c3D4e5F6",
+                    "glassgames://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6"] {
+            check(sess(bad) == nil, "refused: \(bad)")
+        }
+        check(StoreLink.session(from: URL(string: "http://127.0.0.1:8795/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6")!, kind: .engine, origin: URL(string: "http://127.0.0.1:8795")!) == "cs_test_a1B2c3D4e5F6", "a local store's own origin is accepted when it is the configured one")
+
+        // The pill's reminder: away for 7 days, never, and a snapshot that stores nothing.
+        let t0 = Date(timeIntervalSince1970: 1_790_000_000)
+        let fresh = EnginePrompt.Choice()
+        check(EnginePrompt.showsPill(fresh, now: t0), "the pill shows when nothing was chosen")
+        let away = EnginePrompt.putAway(fresh, never: false, now: t0, snapshot: false)
+        check(!EnginePrompt.showsPill(away, now: t0) && !EnginePrompt.showsPill(away, now: t0.addingTimeInterval(7 * 86_400 - 60)), "No Thanks puts it away for 7 days")
+        check(EnginePrompt.showsPill(away, now: t0.addingTimeInterval(7 * 86_400 + 60)), "and it comes back after the 7 days")
+        let forever = EnginePrompt.putAway(fresh, never: true, now: t0, snapshot: false)
+        check(forever.never && !EnginePrompt.showsPill(forever, now: t0.addingTimeInterval(400 * 86_400)), "Never ask again keeps it away for good")
+        check(EnginePrompt.putAway(fresh, never: true, now: t0, snapshot: true) == fresh && EnginePrompt.putAway(fresh, never: false, now: t0, snapshot: true) == fresh, "a snapshot stores nothing")
+
         // The unlock link: the exact scheme, host and path, with a license; nothing else.
         func link(_ s: String) -> String? { URL(string: s).flatMap(EngineLicense.license(fromUnlock:)) }
         check(link("glassgames://engine/unlock?license=\(lic)") == lic, "the unlock link gives its license")

@@ -1,0 +1,426 @@
+using GlassGames.Manage;
+using GlassGames.Setup;
+using GlassGames.ViewModels;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace GlassGames.App;
+
+/// <summary>
+/// The app's home: the Manage studio window (the Mac's Manage.swift). A host has every section; someone who joined a studio has
+/// the two that apply to them, Studio and Settings, under "Your studio".
+/// </summary>
+internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel um, EngineFoot foot)
+{
+    private CancellationTokenSource? _poll;
+
+    private bool Joined => setup.A.Side == Setup.Side.Join;
+    private IReadOnlyList<Section> Sections => Joined ? [Section.Studio, Section.Settings] : [Section.Invites, Section.Requests, Section.People, Section.Studio, Section.Settings];
+    private Section Current => Sections.Contains(mm.Section) ? mm.Section : Section.Studio;
+
+    /// <summary>The first look at each section the person is shown, and the requests polled while they are on screen.</summary>
+    public void Enter()
+    {
+        if (!Joined) _ = mm.RefreshAsync(Section.Requests);
+        Reading();
+    }
+
+    public void Select(Section s)
+    {
+        mm.Section = s;
+        Reading();
+        mm.Notify();
+    }
+
+    private void Reading()
+    {
+        _poll?.Cancel();
+        _poll = null;
+        var s = Current;
+        if (s == Section.Requests)
+        {
+            _poll = new CancellationTokenSource();
+            _ = mm.PollRequestsAsync(_poll.Token);
+        }
+        else if (!(Joined && s == Section.Studio)) _ = mm.RefreshAsync(s);
+    }
+
+    public FrameworkElement Build(XamlRoot root)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(216) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        var side = Sidebar();
+        g.Children.Add(side);
+        var line = new Border { Background = G.Br(0xffffff, 0.06) };
+        Grid.SetColumn(line, 1);
+        g.Children.Add(line);
+
+        var col = new Grid { Margin = new Thickness(0, 32, 0, 0) };
+        col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        col.RowDefinitions.Add(new RowDefinition());
+        if (um.Note is { } n)
+        {
+            var card = LicenseCard(n);
+            card.Margin = new Thickness(28, 22, 28, 0);
+            col.Children.Add(card);
+            G.FadeIn(card, 400);
+        }
+        var section = Current switch
+        {
+            Section.Invites => Invites(),
+            Section.Requests => Requests(),
+            Section.People => People(root),
+            Section.Studio => Studio(),
+            _ => SettingsPane(),
+        };
+        Grid.SetRow(section, 1);
+        col.Children.Add(section);
+        Grid.SetColumn(col, 2);
+        g.Children.Add(col);
+        return g;
+    }
+
+    // MARK: Sidebar
+
+    private static string Glyph(Section s) => s switch
+    {
+        Section.Invites => "",
+        Section.Requests => "",
+        Section.People => "",
+        Section.Studio => "",
+        _ => "",
+    };
+
+    private FrameworkElement Sidebar()
+    {
+        var s = new Grid { Padding = new Thickness(12, 34, 12, 16) };
+        s.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        s.RowDefinitions.Add(new RowDefinition());
+        s.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var rows = new StackPanel { Spacing = 4 };
+        var title = G.Text(Joined ? "YOUR STUDIO" : "MANAGE STUDIO", 10.5, G.Ink3, semibold: true);
+        title.CharacterSpacing = 120;
+        title.Margin = new Thickness(12, 0, 0, 8);
+        rows.Children.Add(title);
+        foreach (var sec in Sections)
+        {
+            var on = Current == sec;
+            var icon = G.Icon(Glyph(sec), 13, on ? G.Sage : G.Ink3);
+            icon.HorizontalAlignment = HorizontalAlignment.Center;
+            var label = G.Text(sec.Title(), 13, on ? G.Ink : G.Ink2, semibold: on);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            var cells = Parts.Cols("27 * auto", icon, label, new Border());
+            if (sec == Section.Requests && mm.Requests.Count > 0)
+            {
+                var badge = G.Capsule(mm.Requests.Count.ToString(), G.Engraved, G.Amber, null, 10.5);
+                Grid.SetColumn(badge, 2);
+                cells.Children.RemoveAt(2);
+                cells.Children.Add(badge);
+            }
+            var row = new Border { Height = 32, Padding = new Thickness(12, 0, 12, 0), CornerRadius = new CornerRadius(8), Background = on ? G.Br(0xffffff, 0.07) : G.Clear, Child = cells };
+            var s2 = sec;
+            rows.Children.Add(G.Bare(row, () => Select(s2), 8));
+        }
+        s.Children.Add(rows);
+        var f = foot.Build();
+        Grid.SetRow(f, 2);
+        s.Children.Add(f);
+        return s;
+    }
+
+    // MARK: A section's frame
+
+    private FrameworkElement Pane(Section sec, string line, UIElement content, bool fill = false)
+    {
+        var g = new Grid { Padding = new Thickness(28, 28, 28, 22) };
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var head = Parts.VStack(3, G.Text(sec.Title(), 20, G.Ink, semibold: true), G.Text(line, 12.5, G.Ink2));
+        head.Margin = new Thickness(0, 0, 0, 16);
+        g.Children.Add(head);
+        Grid.SetRow((FrameworkElement)content, 1);
+        g.Children.Add(content);
+        if (mm.Errors.TryGetValue(sec, out var e))
+        {
+            var w = Parts.Warn(e);
+            w.Margin = new Thickness(0, 10, 0, 0);
+            Grid.SetRow(w, 3);
+            g.Children.Add(w);
+        }
+        return g;
+    }
+
+    private static ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(1, 2, 8, 2) };
+
+    private static IReadOnlyList<(string, string)> Roles => [("dev", "Dev"), ("viewer", "Viewer")];
+
+    private static FrameworkElement Spinner() => new ProgressRing { Width = 20, Height = 20, IsActive = true, Margin = new Thickness(0, 40, 0, 0), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+
+    // MARK: Invites
+
+    private FrameworkElement Invites()
+    {
+        var s = new StackPanel { Spacing = 16 };
+        var making = mm.Working.Contains("invite");
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        bar.Children.Add(Parts.Picker(Roles, mm.InviteRole, r => mm.InviteRole = r));
+        bar.Children.Add(G.Key(making ? "Making…" : "New invite", () => _ = mm.MakeInviteAsync(), G.KeyKind.Silver, !making));
+        s.Children.Add(bar);
+        if (mm.Fresh is { Code: { } code } f) s.Children.Add(FreshInvite(f, code));
+        s.Children.Add(G.Text("Open invites", 13, G.Ink, semibold: true));
+        if (mm.Invites.Count == 0) s.Children.Add(Parts.Empty("", "No open invites."));
+        else
+        {
+            var list = new StackPanel { Spacing = 8 };
+            foreach (var i in mm.Invites) list.Children.Add(InviteRow(i));
+            s.Children.Add(list);
+        }
+        return Pane(Section.Invites, "A code lets one person ask to join. You approve them under Join requests.", Scroll(s), fill: true);
+    }
+
+    private FrameworkElement FreshInvite(Invite invite, string code)
+    {
+        var big = G.Text(code, 26, G.Sage, semibold: true, mono: true);
+        big.CharacterSpacing = 40;
+        big.IsTextSelectionEnabled = true;
+        big.VerticalAlignment = VerticalAlignment.Center;
+        var copy = G.CopyKey("Copy code", () => code);
+        var s = new StackPanel { Spacing = 12 };
+        s.Children.Add(G.Well(Parts.Cols("* auto", big, copy), 10, new Thickness(14)));
+        s.Children.Add(G.Text($"{Text.RoleName(invite.Role)} invite, expires {Text.When(invite.Expires, Mode.Now())}. Send them this line:", 12, G.Ink2, wrap: true));
+        s.Children.Add(Parts.CommandWell(invite.Line ?? $"ggd join {code}"));
+        if (invite.Prompt is { } prompt)
+        {
+            s.Children.Add(G.Text("Or they paste this into their coding agent:", 12, G.Ink2));
+            s.Children.Add(Parts.CommandWell(prompt));
+        }
+        return G.Raised(s, 14, pad: new Thickness(16), shadow: false);
+    }
+
+    private FrameworkElement InviteRow(Invite i)
+    {
+        var expired = i.Expires < Mode.Now().ToUnixTimeSeconds();
+        var role = G.Capsule(Text.RoleName(i.Role), G.Sage, G.Br(0xa9c8bc, 0.12), null, 11.5);
+        var status = G.Text(i.Used == true ? "Used" : expired ? "Expired" : $"Expires {Text.When(i.Expires, Mode.Now())}", 12.5, G.Ink2);
+        var id = G.Text(i.Id, 12, G.Ink3, mono: true);
+        var s = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center, Children = { role, status, id } };
+        var revoke = G.Key("Revoke", () => _ = mm.RevokeAsync(i), G.KeyKind.Compact, !mm.Working.Contains($"revoke-{i.Id}"));
+        var row = Parts.Cols("* auto", s, revoke);
+        return G.Raised(new Border { Height = 46, Padding = new Thickness(14, 0, 14, 0), Child = row }, 11, shadow: false);
+    }
+
+    // MARK: Join requests
+
+    private FrameworkElement Requests()
+    {
+        FrameworkElement content;
+        if (mm.Requests.Count == 0) content = Parts.Empty("", "Nobody is waiting. Share an invite code to bring someone in.");
+        else
+        {
+            var list = new StackPanel { Spacing = 8 };
+            foreach (var r in mm.Requests) list.Children.Add(RequestRow(r));
+            content = Scroll(list);
+        }
+        return Pane(Section.Requests, "People and machines that typed an invite code. Nothing happens until you approve.", content, fill: mm.Requests.Count > 0);
+    }
+
+    private FrameworkElement RequestRow(JoinRequest r)
+    {
+        var busy = mm.Working.Contains($"request-{r.Id}");
+        var parts = new List<string> { r.IsMachine ? "Machine" : "Person" };
+        if (r.IsMachine) { if (r.Tags is { Count: > 0 } t) parts.Add(string.Join(", ", t)); }
+        else if (r.Machine is { } m) parts.Add(m);
+        if (Text.OsName(r.Os) is { } os) parts.Add(os);
+        if (r.Check is { } check) parts.Add($"check {check}");
+        parts.Add(Text.When(r.At, Mode.Now()));
+        var who = Parts.VStack(3, G.Text(r.Who, 13, G.Ink, semibold: true), G.Text(string.Join(" · ", parts), 12, G.Ink2, wrap: true));
+        who.VerticalAlignment = VerticalAlignment.Center;
+        who.Margin = new Thickness(12, 0, 8, 0);
+        var role = Parts.Picker(Roles, mm.RequestRoles.GetValueOrDefault(r.Id, "dev"), v => mm.RequestRoles[r.Id] = v);
+        var approve = G.Key("Approve", () => _ = mm.ApproveAsync(r), G.KeyKind.Silver, !busy);
+        var deny = G.Key("Deny", () => _ = mm.DenyAsync(r), G.KeyKind.Compact, !busy);
+        var icon = G.Icon(r.IsMachine ? "" : "", 15, G.Ink2);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { role, approve, deny } };
+        return G.Raised(new Border { MinHeight = 58, Padding = new Thickness(14, 6, 14, 6), Child = Parts.Cols("22 * auto", icon, who, actions) }, 11, shadow: false);
+    }
+
+    // MARK: People
+
+    private FrameworkElement People(XamlRoot root)
+    {
+        FrameworkElement content;
+        if (mm.People is { } p)
+        {
+            if (p.Map.Count == 0) content = Parts.Empty("", "Nobody has access yet. Make an invite to bring someone in.");
+            else
+            {
+                var list = new StackPanel { Spacing = 8 };
+                foreach (var login in p.Map.Keys.Where(k => !k.StartsWith("machine:")).OrderBy(k => k, StringComparer.Ordinal))
+                    list.Children.Add(PersonRow(root, login, p.Map[login], p.Devices.Where(d => d.Value == login).Select(d => d.Key).OrderBy(k => k, StringComparer.Ordinal).ToList()));
+                var own = p.Map.Keys.Where(k => k.StartsWith("machine:")).OrderBy(k => k, StringComparer.Ordinal).ToList();
+                if (own.Count > 0)
+                {
+                    var h = G.Text("Machines", 13, G.Ink, semibold: true);
+                    h.Margin = new Thickness(0, 8, 0, 0);
+                    list.Children.Add(h);
+                    foreach (var key in own)
+                    {
+                        var name = G.Text(key["machine:".Length..], 13, G.Ink);
+                        var icon = G.Icon("", 15, G.Ink2);
+                        icon.HorizontalAlignment = HorizontalAlignment.Center;
+                        var mid = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Children = { name, G.Text(p.Map[key], 12, G.Ink3, mono: true) } };
+                        var k = key;
+                        list.Children.Add(G.Raised(new Border { Height = 44, Padding = new Thickness(14, 0, 14, 0), Child = Parts.Cols("32 * auto", icon, mid, G.Key("Remove", () => ConfirmRemove(root, k), G.KeyKind.Compact)) }, 11, shadow: false));
+                    }
+                }
+                content = Scroll(list);
+            }
+        }
+        else content = mm.Errors.ContainsKey(Section.People) ? new Border() : Spinner();
+        return Pane(Section.People, "Everyone who may open the studio. A role change applies at once.", content, fill: true);
+    }
+
+    private FrameworkElement PersonRow(XamlRoot root, string login, string role, IReadOnlyList<string> machines)
+    {
+        var texts = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 8, 0) };
+        texts.Children.Add(G.Text(login, 13, G.Ink, semibold: true));
+        if (machines.Count > 0)
+        {
+            var m = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { G.Icon("", 12, G.Ink2), G.Text(string.Join(", ", machines), 12, G.Ink2) } };
+            texts.Children.Add(m);
+        }
+        var picker = Parts.Picker([("viewer", "Viewer"), ("dev", "Dev"), ("owner", "Owner")], role, v => _ = mm.SetRoleAsync(login, v));
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center, Children = { picker, G.Key("Remove", () => ConfirmRemove(root, login), G.KeyKind.Compact) } };
+        actions.IsHitTestVisible = !mm.Working.Contains($"person-{login}");
+        var icon = G.Icon("", 15, G.Ink2);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        return G.Raised(new Border { MinHeight = 52, Padding = new Thickness(14, 6, 14, 6), Child = Parts.Cols("22 * auto", icon, texts, actions) }, 11, shadow: false);
+    }
+
+    private async void ConfirmRemove(XamlRoot root, string login)
+    {
+        var name = login.StartsWith("machine:") ? login["machine:".Length..] : login;
+        var d = new ContentDialog
+        {
+            XamlRoot = root, Title = $"Remove {name}?", Content = "They lose access to the studio, and so do the machines claimed for them.",
+            PrimaryButtonText = "Remove", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close, RequestedTheme = ElementTheme.Dark,
+        };
+        if (await d.ShowAsync() == ContentDialogResult.Primary) _ = mm.RemoveAsync(login);
+    }
+
+    // MARK: Studio
+
+    private FrameworkElement Studio()
+    {
+        var s = new StackPanel { Spacing = 16 };
+        if (!Joined && setup.Report?.StandUp == true) s.Children.Add(BuildWithAgent());
+        if (Joined)
+        {
+            var t = G.Text($"You're in. Your workspace opens the studio on {setup.Join?.Host ?? "the shared studio"} beside your copy of the game.", 13, G.Ink, wrap: true);
+            s.Children.Add(G.Raised(DotLine(t, false), 14, pad: new Thickness(16)));
+        }
+        else if (mm.Status is { } lines)
+        {
+            var col = new StackPanel { Spacing = 8 };
+            foreach (var l in lines) col.Children.Add(DotLine(G.Text(l.Text, 13, l.Warn ? G.Amber : G.Ink, wrap: true), l.Warn));
+            s.Children.Add(G.Raised(col, 14, pad: new Thickness(16)));
+        }
+        else if (!mm.Errors.ContainsKey(Section.Studio)) s.Children.Add(Spinner());
+        var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        keys.Children.Add(G.Key(Joined ? "Open the workspace" : "Open the studio", setup.OpenStudio, G.KeyKind.Silver));
+        if (!Joined) keys.Children.Add(G.Key("Check again", () => _ = mm.RefreshAsync(Section.Studio), G.KeyKind.Graphite));
+        s.Children.Add(keys);
+        return Pane(Section.Studio, Joined ? "Your workspace on the shared studio." : "How the shared studio is doing, from ggd host status.", Scroll(s), fill: true);
+    }
+
+    private static FrameworkElement DotLine(UIElement text, bool warn)
+    {
+        var dot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = warn ? G.Amber : G.Sage, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 7, 9, 0) };
+        return Parts.Cols("auto *", dot, text);
+    }
+
+    private FrameworkElement BuildWithAgent()
+    {
+        var texts = Parts.VStack(3, G.Text("Build it with your agent", 13, G.Ink, semibold: true),
+            G.Text("Your game is empty. Your agent asks what you want to make, then sets it up with you.", 12, G.Ink2, wrap: true));
+        texts.Margin = new Thickness(14, 0, 14, 0);
+        texts.VerticalAlignment = VerticalAlignment.Center;
+        return G.Raised(Parts.Cols("auto * auto", G.MetalTile("", 36), texts, G.Key("Open your agent", setup.OpenAgent, G.KeyKind.Compact)), 14, pad: new Thickness(16));
+    }
+
+    // MARK: Settings
+
+    private FrameworkElement SettingsPane()
+    {
+        FrameworkElement content;
+        if (mm.Settings is { } s)
+        {
+            var rows = new StackPanel { Margin = new Thickness(16, 0, 16, 0) };
+            FrameworkElement Row(string title, UIElement control, string? note = null)
+            {
+                var t = Parts.VStack(2, G.Text(title, 13, G.Ink, wrap: true));
+                if (note is not null) t.Children.Add(G.Text(note, 11.5, G.Ink3, wrap: true));
+                t.VerticalAlignment = VerticalAlignment.Center;
+                var g = Parts.Cols("* auto", t, control);
+                ((FrameworkElement)control).VerticalAlignment = VerticalAlignment.Center;
+                g.MinHeight = 50;
+                g.Margin = new Thickness(0, 4, 0, 4);
+                return g;
+            }
+            ToggleSwitch Sw(string key, bool on)
+            {
+                var sw = new ToggleSwitch { IsOn = on, OnContent = "", OffContent = "", MinWidth = 0, Margin = new Thickness(0, 0, -80, 0) };
+                sw.Toggled += (_, _) => { if (sw.IsOn != on) _ = mm.SetAsync(key, sw.IsOn ? "true" : "false"); };
+                return sw;
+            }
+            rows.Children.Add(Row("Workspace layout", Parts.Segmented([("minimal", "Minimal"), ("standard", "Standard"), ("verbose", "Verbose")], s.Layout ?? "standard", v => _ = mm.SetAsync("layout", v))));
+            rows.Children.Add(G.Divider());
+            rows.Children.Add(Row("Window mode", Parts.Segmented([("half", "Beside you"), ("full", "Its own window")], s.Window ?? "half", v => _ = mm.SetAsync("window", v))));
+            rows.Children.Add(G.Divider());
+            rows.Children.Add(Row("Default agent", Parts.Picker([("none", "None"), ("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI"), ("opencode", "OpenCode"), ("antigravity", "Antigravity"), ("hermes", "Hermes")], s.Agent ?? "none", v => _ = mm.SetAsync("agent", v), 160)));
+            rows.Children.Add(G.Divider());
+            rows.Children.Add(Row("Bypass permissions", Sw("bypass", s.Bypass ?? false), "Starts the agent without its permission prompts."));
+            rows.Children.Add(G.Divider());
+            rows.Children.Add(Row("Keep other tools' panes out of the workspace window", Sw("ownWindows", s.OwnWindows ?? true)));
+            var card = G.Raised(rows, 14);
+            card.VerticalAlignment = VerticalAlignment.Top;
+            content = Scroll(card);
+        }
+        else content = mm.Errors.ContainsKey(Section.Settings) ? new Border() : Spinner();
+        return Pane(Section.Settings, "How your workspace opens. Each change is saved as you make it.", content, fill: true);
+    }
+
+    // MARK: The key, in the window
+
+    private FrameworkElement LicenseCard(LicenseNote note)
+    {
+        var member = note.Plan.IsMembership();
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        head.Children.Add(G.Seal(18));
+        head.Children.Add(G.Text(member ? "Welcome, member" : "You're all set", 16, G.Ink, semibold: true));
+        if (member && note.MemberPlan is { } p && note.Ends is { } d)
+            head.Children.Add(G.Text($"{p} plan, renews {Words.Date(d)}", 12.5, G.Ink2));
+        var x = G.Bare(new Grid { Width = 24, Height = 24, Children = { G.Icon("", 9.5, G.Ink2) } }, um.DismissNote, 12);
+        ((FrameworkElement)((Grid)((Button)x).Content).Children[0]).HorizontalAlignment = HorizontalAlignment.Center;
+        var top = Parts.Cols("* auto", head, x);
+        var key = G.Text(note.Key, 11, G.Sage, mono: true, wrap: true);
+        key.IsTextSelectionEnabled = true;
+        key.MaxLines = 3;
+        key.TextTrimming = TextTrimming.CharacterEllipsis;
+        var copy = G.CopyKey("Copy", () => note.Key);
+        copy.VerticalAlignment = VerticalAlignment.Top;
+        copy.Margin = new Thickness(10, 0, 0, 0);
+        var well = G.Well(Parts.Cols("* auto", key, copy), 10, new Thickness(12));
+        var s = Parts.VStack(12, top, well, G.Text("We also emailed this to you.", 12, G.Ink3));
+        var card = G.Raised(s, 14, pad: new Thickness(16));
+        // The card's gold rim.
+        return new Border { CornerRadius = new CornerRadius(15), BorderBrush = G.Br(0xf0c15c, 0.5), BorderThickness = new Thickness(1), Child = card };
+    }
+}

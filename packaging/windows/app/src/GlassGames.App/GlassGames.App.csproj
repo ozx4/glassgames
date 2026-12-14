@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- GlassGames Studio Manager for Windows: a WinUI 3 interface over the data layer and ggd. It builds only on Windows (the
+       Windows App SDK's XAML compiler); GlassGames.Core builds anywhere. Unpackaged and self-contained, so `dotnet build`
+       and the .exe run without an MSIX install. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>GlassGames.App</RootNamespace>
+    <AssemblyName>GlassGames</AssemblyName>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- The SDK's own MSIX tooling makes the resources index (resources.pri) under `dotnet build`, with no Visual Studio. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Program.cs is the entry point: a second launch hands its link to the first. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="Assets\mark-sage.svg" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Fonts\Quantico-Bold.ttf" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Fonts\OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../GlassGames.Core/GlassGames.Core.csproj" />
+  </ItemGroup>
+</Project>

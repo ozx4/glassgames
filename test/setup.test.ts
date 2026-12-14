@@ -1453,13 +1453,13 @@ test("in a terminal setup asks before it installs, naming what will run; a no in
   assert.deepEqual(no.installs, []);
 });
 
-test("a Mac without developer tools has Apple's dialog started with --yes, and Tailscale's signed package fetched from its own host", async () => {
+test("a Mac without developer tools has Apple's dialog started with --install-missing, and Tailscale's signed package fetched from its own host", async () => {
   const { h, installs } = lacking("darwin", { gone: ["xcode-select", "tailscale"] });
   const calls: string[] = [];
   const inner = h.deps.run;
   h.deps.run = async (cmd, args, o) => {
     calls.push(`${cmd} ${args.join(" ")}`);
-    return cmd === "/usr/bin/xcode-select" && args[0] === "--install" ? ok() : cmd === "/usr/sbin/pkgutil" ? ok("Developer ID Installer: Tailscale Inc. (W5364U7YZB)\nNotarization: trusted by the Apple notary service") : cmd === "/usr/bin/open" ? ok() : inner(cmd, args, o);
+    return cmd === "/usr/bin/xcode-select" && args[0] === "--install" ? ok() : cmd === "/usr/sbin/pkgutil" ? ok("Package \"x\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Notarization: trusted by the Apple notary service\n   Certificate Chain:\n    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n") : cmd === "/usr/bin/open" ? ok() : inner(cmd, args, o);
   };
   h.deps.deps = { ...h.deps.deps, run: h.deps.run };
   await setupCommand(undefined, { join: "studio", yes: true, installMissing: true, noAgent: true, noOpen: true, json: true, newWorkspace: true, name: "g" }, h.deps);

@@ -23,7 +23,7 @@ import {
   runArgs, runKey, TAILSCALE_VOLUME, validLogin, validRole, validTag, type Inspected, type RunSettings, type StatusReport, type TailscaleView,
 } from "./host_core.ts";
 import { firstLine, realRun, type Run } from "./host_run.ts";
-import { ensureDir, files, hostDir, readMirror, readState, withFresh, writePrivate, writeState, type HostState } from "./host_state.ts";
+import { ensureDir, files, hostDir, readMirror, readState, withFresh, withStateLock, writePrivate, writeState, type HostState } from "./host_state.ts";
 import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { approve as approveRequest, codeId, deny as denyRequest, formatCode, hashToken, inviteApi, newCode, newRevoke, newToken, sealInvite, waiting, type InviteApi, type JoinRequest } from "./host_join.ts";
@@ -54,6 +54,8 @@ export interface HostOptions {
   policyDone?: boolean;
   /** `ggd host approve ID --role R`: a role other than the invite's. */
   role?: string;
+  /** `ggd host approve ID --check XXXX`: the check value the joiner read out; it must match (the agent tool needs it). */
+  check?: string;
   /** `ggd host invite ROLE --hours N`: how long a code is good for (24 unless given; a week at most). */
   hours?: number;
   /** `ggd host invite ROLE --link`: the older Tailscale link that adds whoever accepts it, instead of a code. */
@@ -434,6 +436,19 @@ export async function remove(o: HostOptions, d: HostDeps): Promise<number> {
 export async function people(sub: string, pos: string[], o: HostOptions, d: HostDeps): Promise<number> {
   const dir = hostDir(d.env, d.home);
   ensureDir(dir);
+  if (sub !== "list") {
+    // Changed with the state locked, so a knock recorded meanwhile can't bring back what this removes.
+    let s: HostState = { enabled: false, people: {} };
+    withStateLock(dir, () => {
+      s = readState(dir);
+      changePeople(sub, pos, s, d);
+      writeState(dir, s);
+    });
+    if (!o.json) return applyPeople(d, o, dir, s, sub === "add");
+    await applyPeople({ ...d, out: () => undefined }, o, dir, s, false);
+    d.out(JSON.stringify({ people: s.people }));
+    return 0;
+  }
   const s = readState(dir);
   if (sub === "list") {
     if (o.json) return d.out(JSON.stringify({ people: s.people, devices: s.devices ?? {}, machines: s.machines ?? {} })), 0;
@@ -442,6 +457,11 @@ export async function people(sub: string, pos: string[], o: HostOptions, d: Host
     d.out(all.length ? all.map(([l, r]) => `${l}\t${r}${tagsOf(l) ? `\ton devices ${tagsOf(l)}` : ""}`).join("\n") : "Nobody yet: ggd host people add LOGIN ROLE");
     return 0;
   }
+  return 0;
+}
+
+/** `people add LOGIN ROLE` or `people remove LOGIN`, on a state read under the lock. */
+function changePeople(sub: string, pos: string[], s: HostState, d: HostDeps): void {
   if (sub === "add") {
     const [login, role] = pos;
     if (!login || !role) throw new Error("ggd host people add LOGIN ROLE (roles: viewer, dev, owner)");
@@ -460,11 +480,6 @@ export async function people(sub: string, pos: string[], o: HostOptions, d: Host
     if (s.machines && Object.keys(s.machines).length === 0) delete s.machines;
     d.out(`${login} may no longer join.`);
   } else throw new Error("ggd host people add LOGIN ROLE | remove LOGIN | list");
-  writeState(dir, s);
-  if (!o.json) return applyPeople(d, o, dir, s, sub === "add");
-  await applyPeople({ ...d, out: () => undefined }, o, dir, s, false);
-  d.out(JSON.stringify({ people: s.people }));
-  return 0;
 }
 
 // ---------- host devices ----------
@@ -586,7 +601,10 @@ export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promis
   if (first === "revoke" && second && (s.codes ?? []).some((c) => c.id === second.toUpperCase())) {
     const c = s.codes!.find((x) => x.id === second.toUpperCase())!;
     await inviteBox(d).revoke(c.id, c.revokeToken).catch((e: Error) => d.out(`glassgames.dev: ${e.message} Its token is dropped here all the same, so the code lets nobody in.`));
-    writeState(dir, { ...s, codes: s.codes!.filter((x) => x.id !== c.id), requests: (s.requests ?? []).filter((r) => r.invite !== c.id || r.status !== "waiting") });
+    withStateLock(dir, () => {
+      const now = readState(dir);
+      writeState(dir, { ...now, codes: (now.codes ?? []).filter((x) => x.id !== c.id), requests: (now.requests ?? []).filter((r) => r.invite !== c.id || r.status !== "waiting") });
+    });
     say(d, o, { revoked: c.id }, [`Revoked code ${c.id}: it lets nobody knock now.`]);
     return 0;
   }
@@ -710,8 +728,10 @@ async function inviteCode(roleArg: string | undefined, o: HostOptions, d: HostDe
       if ((e as { status?: number }).status === 409 && attempt < 2) continue; // that id is someone else's: another code
       throw e;
     }
-    const fresh = readState(dir);
-    writeState(dir, { ...fresh, codes: [...(fresh.codes ?? []).filter((c) => c.expires > nowS || c.used), { id, role, tokenHash: hashToken(token), revokeToken: rv.token, created: nowS, expires }] });
+    withStateLock(dir, () => {
+      const fresh = readState(dir);
+      writeState(dir, { ...fresh, codes: [...(fresh.codes ?? []).filter((c) => c.expires > nowS || c.used), { id, role, tokenHash: hashToken(token), revokeToken: rv.token, created: nowS, expires }] });
+    });
     const shown = formatCode(code);
     const line = `ggd join ${shown}`;
     const prompt = `Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code ${shown}`;
@@ -752,17 +772,24 @@ async function requests(o: HostOptions, d: HostDeps): Promise<number> {
 async function answer(what: "approve" | "deny", id: string | undefined, o: HostOptions, d: HostDeps): Promise<number> {
   if (!id || !/^r[0-9a-f]{8}$/.test(id)) throw new Error(`ggd host ${what} ID (ggd host requests lists them)`);
   const dir = hostDir(d.env, d.home);
-  const s = readState(dir);
   const nowS = Math.floor(d.now() / 1000);
-  const r = (s.requests ?? []).find((x) => x.id === id);
-  if (r && !waiting(s, nowS).some((x) => x.id === id) && r.status === "waiting") throw new Error("That request's code has expired or was used: make a new one with ggd host invite.");
   if (what === "deny") {
-    writeState(dir, denyRequest(s, id));
+    const r = withStateLock(dir, () => {
+      const s = readState(dir);
+      writeState(dir, denyRequest(s, id));
+      return (s.requests ?? []).find((x) => x.id === id);
+    });
     say(d, o, { denied: id }, [`Denied ${r ? who(r) : id}. Their code still lets nobody in.`]);
     return 0;
   }
-  const done = approveRequest(s, id, nowS, o.role === undefined ? undefined : validRole(o.role));
-  writeState(dir, done.state);
+  const { r, done } = withStateLock(dir, () => {
+    const s = readState(dir);
+    const r = (s.requests ?? []).find((x) => x.id === id);
+    if (o.check !== undefined && r && o.check.toUpperCase() !== r.check) throw new Error("That check value doesn't match this request: ask them to read theirs again, and turn it down if it still differs.");
+    const done = approveRequest(s, id, nowS, o.role === undefined ? undefined : validRole(o.role));
+    writeState(dir, done.state);
+    return { r, done };
+  });
   // The box at glassgames.dev isn't needed any more: it goes now rather than when it expires (best effort).
   const used = done.state.codes?.find((c) => c.id === r!.invite);
   if (used) await inviteBox(d).revoke(used.id, used.revokeToken).catch(() => undefined);

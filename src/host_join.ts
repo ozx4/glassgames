@@ -79,7 +79,8 @@ export function openInvite(code: string, box: string): InvitePayload {
   let p: Record<string, unknown>;
   try {
     const raw = Buffer.from(box, "base64url");
-    const d = crypto.createDecipheriv("aes-256-gcm", keyOf(code), raw.subarray(0, 12));
+    if (raw.length < 12 + 16 + 2) throw new Error("short");
+    const d = crypto.createDecipheriv("aes-256-gcm", keyOf(code), raw.subarray(0, 12), { authTagLength: 16 });
     d.setAuthTag(raw.subarray(12, 28));
     p = JSON.parse(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString("utf8")) as Record<string, unknown>;
   } catch {
@@ -198,8 +199,15 @@ export const newRevoke = (): { token: string; hash: string } => {
   return { token: b.toString("hex"), hash: crypto.createHash("sha256").update(b).digest("hex") };
 };
 
-/** The people key a request is approved under: a person's login, or `machine:NAME` for a tagged machine. */
-export const requestKey = (r: Pick<JoinRequest, "kind" | "login" | "machine">): string => (r.kind === "person" ? r.login!.toLowerCase() : `machine:${r.machine.toLowerCase()}`);
+/**
+ * The people key a request is approved under: a person's login, or `machine:NAME-XXXXXX` for a tagged machine, where the
+ * suffix comes from its node ID: two machines with one name are two keys, two requests and two check values (found in
+ * review: keyed by name alone, a machine named like the real joiner's could have taken its place).
+ */
+export const requestKey = (r: Pick<JoinRequest, "kind" | "login" | "machine" | "nodeId">): string =>
+  r.kind === "person" ? r.login!.toLowerCase() : `machine:${r.machine.toLowerCase()}-${crypto.createHash("sha256").update(r.nodeId ?? "").digest("hex").slice(0, 6)}`;
+
+const RANK: Record<Role, number> = { viewer: 0, dev: 1, owner: 2 };
 
 const ROLE_OK = (v: unknown): v is Role => v === "viewer" || v === "dev" || v === "owner";
 const MACHINE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
@@ -258,7 +266,7 @@ export function knock<S extends JoinState>(s: S, k: Knock, now: number): { state
   const tags = (k.tags ?? []).map((t) => t.toLowerCase()).filter((t) => TS_TAG.test(t)).sort();
   const kind = tags.length ? "machine" : "person";
   if (!inv || !MACHINE.test(k.machine) || (kind === "person" && (!k.login || !LOGIN.test(k.login))) || (kind === "machine" && (!k.nodeId || !NODE_ID.test(k.nodeId)))) return { state: s, answer: { status: "invalid" } };
-  const key = requestKey({ kind, login: k.login, machine: k.machine });
+  const key = requestKey({ kind, login: k.login, machine: k.machine, nodeId: k.nodeId });
   const mine = (s.requests ?? []).find((r) => r.invite === inv.id && requestKey(r) === key);
   if (mine) return { state: s, answer: { status: mine.status, role: mine.role, request: mine } };
   // A used or expired code takes no new knocks; one person's answer above still stands.
@@ -284,8 +292,13 @@ export function approve<S extends JoinState>(s: S, id: string, now: number, role
   const r = (s.requests ?? []).find((x) => x.id === id);
   if (!r) throw new Error(`No join request ${id.slice(0, 20)}: ggd host requests lists them.`);
   if (r.status !== "waiting") throw new Error(`That request was already ${r.status}.`);
+  const code = (s.codes ?? []).find((c) => c.id === r.invite);
+  if (!code || code.used || code.expires <= now) throw new Error("That request's code has expired or was used: make a new one with ggd host invite.");
   const give = role ?? r.role;
+  // An answer never gives more than the code did: an owner is made by hand (ggd host people add LOGIN owner).
+  if (RANK[give] > RANK[r.role]) throw new Error(`The code was for a ${r.role}: approve as ${r.role} or less, then change it by hand if you mean it (ggd host people add LOGIN ROLE).`);
   const key = requestKey(r);
+  if (Object.hasOwn(s.people, key) && s.people[key] !== give) throw new Error(`${key} is already a ${s.people[key]}: change that by hand (ggd host people add ${key} ROLE) rather than through a request.`);
   const people = { ...s.people, [key]: give };
   let machines = s.machines;
   let note: string | undefined;

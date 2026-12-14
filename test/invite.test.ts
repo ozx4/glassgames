@@ -524,10 +524,12 @@ test("ggd host invite makes a code that lets someone ask, keeping only its id an
   assert.deepEqual([req.kind, req.login, req.machine, req.os, req.role], ["person", "sam@example.com", "sams-laptop", "macOS", "dev"]);
   assert.match(req.check, /^[0-9A-Z]{4}$/);
   assert.deepEqual(readState(t.dir).people, { "owner@github": "owner" }, "nobody in yet");
+  await assert.rejects(hostCommand(["approve", req.id], { ...t.o2, check: "ZZZZ" }, deps), /check value doesn't match/, "a wrong check refuses");
+  assert.deepEqual(readState(t.dir).people, { "owner@github": "owner" }, "and lets nobody in");
   // approved: let in, applied to the running studio, the box gone from glassgames.dev
   const before = t.restarts();
   t.out.length = 0;
-  await hostCommand(["approve", req.id], { ...t.o2, json: true }, deps);
+  await hostCommand(["approve", req.id], { ...t.o2, json: true, check: req.check.toLowerCase() }, deps);
   assert.deepEqual(JSON.parse(t.out.at(-1)!), { approved: { id: req.id, key: "sam@example.com", role: "dev" } });
   assert.equal(readState(t.dir).people["sam@example.com"], "dev");
   assert.equal(t.restarts(), before + 1, "applied");

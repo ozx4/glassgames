@@ -26,7 +26,7 @@ import { loadConfig, type HubConfig } from "./config.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
 import { gameOf } from "./host_core.ts";
-import { hostDir, readState, recordMirror, writeState } from "./host_state.ts";
+import { hostDir, readState, recordMirror, withStateLock, writeState } from "./host_state.ts";
 import { applyPush, oneAtATime, parseUpdates, sweepIncoming, syncServed, watchShared, type Update } from "./shared_repo.ts";
 import { BuildTime, type Estimate, type EstimateInput, type Estimator } from "./project/buildtime.ts";
 import { GitHubCli, type GitHubProvider, type Thread, type ThreadDetail } from "./project/github.ts";
@@ -176,7 +176,10 @@ export function createBridge(deps: BridgeDeps): http.Server {
       const url = new URL(req.url ?? "/", "http://bridge.invalid");
       if (url.pathname === "/join/knock") {
         if (!deps.join) throw new Refused("this studio takes no invite codes", 404);
-        limited("knock", "door", 30);
+        // Per address the door says it came from, and a higher limit for them all: one visitor can't lock others out.
+        const from = typeof b.from === "string" && /^[0-9a-fA-F.:]{3,45}$/.test(b.from) ? b.from : "unknown";
+        limited("knock", `from:${from}`, 10);
+        limited("knock", "door", 120);
         const opt = (v: unknown, re: RegExp, name: string): string | undefined => {
           if (v === undefined || v === "") return undefined;
           if (typeof v !== "string" || !re.test(v)) throw new Refused(`${name}?`);
@@ -336,14 +339,15 @@ export class BridgeClient {
  * answers it with ggd host approve or deny, their coding agent, ggd manage or the Mac app.
  */
 export function knockHere(k: Knock, dir = hostDir(), now = Math.floor(Date.now() / 1000), notify: (text: string) => void = notifyHost): KnockAnswer {
-  const s = readState(dir);
-  const { state, answer } = knock(s, k, now);
-  if (state !== s) {
-    writeState(dir, state);
-    if (answer.status === "waiting") {
-      const r = answer.request;
-      notify(`${r.kind === "person" ? r.login : `The machine ${r.machine}`} wants to join as ${r.role} (check ${r.check}). Approve: ggd host approve ${r.id}`);
-    }
+  const { changed, answer } = withStateLock(dir, () => {
+    const s = readState(dir);
+    const r = knock(s, k, now);
+    if (r.state !== s) writeState(dir, r.state);
+    return { changed: r.state !== s, answer: r.answer };
+  });
+  if (changed && answer.status === "waiting") {
+    const r = answer.request;
+    notify(`Join request: ${r.kind === "person" ? r.login : `the machine ${r.machine}`} wants to join as ${r.role} (check ${r.check}). Approve: ggd host approve ${r.id}`);
   }
   return answer;
 }

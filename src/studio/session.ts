@@ -25,7 +25,7 @@ export async function knockOnDoor(token: string, sshClient: string | undefined, 
   if (!addr || self.has(addr) || self.size === 0) return { line: "invalid", code: 1 };
   const w = await whois(addr);
   if (!w?.machine) return { line: "invalid", code: 1 };
-  const r = await send({ token, machine: w.machine, ...(w.login && !(w.tags ?? []).length ? { login: w.login, name: w.name ?? "" } : {}), ...(w.tags?.length ? { tags: w.tags, ...(w.nodeId ? { nodeId: w.nodeId } : {}) } : {}), ...(w.os ? { os: w.os } : {}) });
+  const r = await send({ token, from: addr, machine: w.machine, ...(w.login && !(w.tags ?? []).length ? { login: w.login, name: w.name ?? "" } : {}), ...(w.tags?.length ? { tags: w.tags, ...(w.nodeId ? { nodeId: w.nodeId } : {}) } : {}), ...(w.os ? { os: w.os } : {}) });
   if (r.status === "waiting" && r.check) return { line: `waiting ${r.check}`, code: 3 };
   if (r.status === "approved" && r.role) return { line: `approved ${r.role}`, code: 0 };
   if (r.status === "denied") return { line: "denied", code: 4 };

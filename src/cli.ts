@@ -267,7 +267,7 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "host") {
     // Hosting the shared studio on this computer: the background service, its Docker container, its Tailscale sign-in.
     const { hostCommand } = await import("./host.ts");
-    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
+    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), check: str(opt.check), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
   }
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
   // `ggd manage [--popout]`: the host's management screen; in Rex, --popout floats it over the workspace.
@@ -299,7 +299,12 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "join") {
     if (pos.length !== 1) throw new Error("ggd join CODE: the invite code your host sent (XXXX-XXXX-XXXX-XXXX)");
     // In Rex, --popout runs the join in a floating window over the agent, where the person sees it wait for the host.
-    if (opt.popout === true && process.env.REX_BLOCK) return rexPopout(selfArgv(["join", pos[0]]), "GlassGames join");
+    if (opt.popout === true && process.env.REX_BLOCK) {
+      const { formatCode, parseCode } = await import("./host_join.ts");
+      const code = parseCode(pos[0]);
+      if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
+      return rexPopout(selfArgv(["join", formatCode(code)]), "GlassGames join");
+    }
     opt.code = pos[0];
     pos.length = 0;
     cmd = "setup";

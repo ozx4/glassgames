@@ -135,8 +135,39 @@ export function withFresh(dir: string, prior: HostState, next: HostState): HostS
   const now = readState(dir);
   const people = { ...next.people };
   for (const [login, role] of Object.entries(now.people)) if (!Object.hasOwn(prior.people, login) && !Object.hasOwn(people, login)) people[login] = role;
-  const { apiKeyFile: _k, invites: _i, policyDue: _p, ...rest } = next;
-  return { ...rest, people, ...(now.apiKeyFile ? { apiKeyFile: now.apiKeyFile } : {}), ...(now.invites ? { invites: now.invites } : {}), ...(now.policyDue ? { policyDue: true } : {}) };
+  const { apiKeyFile: _k, invites: _i, policyDue: _p, codes: _c, requests: _r, machines: _m, ...rest } = next;
+  // Codes, their requests and the machines let in by them are the bridge's and the host's answers' to change, never up's.
+  return { ...rest, people, ...(now.apiKeyFile ? { apiKeyFile: now.apiKeyFile } : {}), ...(now.invites ? { invites: now.invites } : {}), ...(now.policyDue ? { policyDue: true } : {}), ...(now.codes ? { codes: now.codes } : {}), ...(now.requests ? { requests: now.requests } : {}), ...(now.machines ? { machines: now.machines } : {}) };
+}
+
+/**
+ * Run a read-change-write of the state with the state locked, so the bridge recording a knock and a command answering
+ * one never undo each other (found in review: a stale write could have brought back someone the host had removed). A
+ * lock left by a process that died is taken over after 10 seconds. Only the call that made the lock removes it.
+ */
+export function withStateLock<T>(dir: string, fn: () => T): T {
+  ensureDir(dir);
+  const lock = path.join(dir, "state.lock");
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let tries = 0; ; tries++) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch {
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) fs.rmdirSync(lock);
+      } catch {
+        // gone already: try again
+      }
+      if (tries > 200) throw new Error("the host's state is busy: try again in a moment");
+      Atomics.wait(wait, 0, 0, 25);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmdirSync(lock);
+  }
 }
 
 /** Replace the state file whole and at once (the service reads it while ggd writes it). */

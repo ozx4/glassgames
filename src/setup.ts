@@ -243,7 +243,8 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     const box = await inviteApi(d.fetch).get(codeId(code));
     if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
     const p = openInvite(code, box.box);
-    o = { ...o, join: p.studio, ...(o.repo === undefined && p.repo ? { repo: p.repo } : {}), ...(o.invite === undefined && p.share ? { invite: p.share } : {}) };
+    // The studio's full name on its tailnet when the code says it: ssh then trusts the name the host gave, not a short one.
+    o = { ...o, join: p.tailnet ? `${p.studio}.${p.tailnet}` : p.studio, ...(o.repo === undefined && p.repo ? { repo: p.repo } : {}), ...(o.invite === undefined && p.share ? { invite: p.share } : {}) };
     st.answers.joinToken = p.token;
     say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);
   }
@@ -1309,8 +1310,10 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
           delete a.joinToken;
           return say(`Your host let you in, as ${answer.split(" ")[1]}. ${remote} answers.`);
         }
-        if (answer === "denied") return say("Your host turned this request down. Ask them for a new code if that was a mistake.");
         if (answer.startsWith("waiting")) return say("Your host hasn't answered yet: run this again once they have approved you.");
+        // A final answer: the token is no use any more.
+        delete a.joinToken;
+        if (answer === "denied") return say("Your host turned this request down. Ask them for a new code if that was a mistake.");
         return say("The studio doesn't take that code any more (used, expired or revoked): ask your host for a new one.");
       }
       if (NOT_LISTED.test(text)) return say(`${remote} let you in over Tailscale, but you're not on the studio's list: send the host your Tailscale login, for them to add (ggd host people add LOGIN dev).`);

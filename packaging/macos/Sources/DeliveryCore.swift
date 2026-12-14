@@ -130,7 +130,25 @@ enum EngineAfterBuy: Equatable {
     }
 }
 
+/// Whether a license being saved is new on this Mac. Only a new one buys (opens the Engine tab and installs): the quiet retry of
+/// a purchase, or a click on the unlock link, brings the key already saved, and must not put back an engine someone removed.
+enum LicenseNews {
+    static func isNew(saved old: String?, incoming new: String) -> Bool {
+        old?.trimmingCharacters(in: .whitespacesAndNewlines) != new.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 enum EngineInstall {
+    /// How long ggd may take before the app stops it: an install or update (a download), and a status or register.
+    static let installLimit: TimeInterval = 15 * 60
+    static let quickLimit: TimeInterval = 60
+
+    /// "ggd didn't finish in 15 minutes."
+    static func timeoutLine(_ seconds: TimeInterval) -> String {
+        let n = Int(seconds)
+        return n >= 120 && n % 60 == 0 ? "ggd didn't finish in \(n / 60) minutes." : "ggd didn't finish in \(n) second\(n == 1 ? "" : "s")."
+    }
+
     enum State: Equatable {
         case idle
         case working(percent: Int?, line: String)
@@ -156,18 +174,19 @@ enum EngineInstall {
 
     static func status() async -> EngineStatus? {
         let d = devArgs()
-        let r = await Runner.run(Engine.ggd, ["engine", "status", "--json"] + d.args, env: d.env)
+        let r = await Runner.run(Engine.ggd, ["engine", "status", "--json"] + d.args, env: d.env, timeout: quickLimit)
         return EngineStatus.parse(r.out)
     }
 
     /// install or update (`mcp`: also connect Claude Code, as a purchase does). Returns ggd's answer, and the failure text, or nil on success.
     static func run(_ verb: String, mcp: Bool = false, line: @escaping @MainActor (String) -> Void) async -> (failure: String?, reply: EngineReply?) {
         let d = devArgs()
-        let r = await Runner.run(Engine.ggd, ["engine", verb, "--yes"] + (mcp ? ["--mcp"] : []) + ["--json"] + d.args, line: line, env: d.env)
-        return outcome(r.out, err: r.err, code: r.code)
+        let r = await Runner.run(Engine.ggd, ["engine", verb, "--yes"] + (mcp ? ["--mcp"] : []) + ["--json"] + d.args, line: line, env: d.env, timeout: installLimit)
+        return outcome(r.out, err: r.err, code: r.code, timedOut: r.timedOut, limit: installLimit)
     }
 
-    static func outcome(_ out: String, err: String, code: Int32) -> (failure: String?, reply: EngineReply?) {
+    static func outcome(_ out: String, err: String, code: Int32, timedOut: Bool = false, limit: TimeInterval = installLimit) -> (failure: String?, reply: EngineReply?) {
+        if timedOut { return (timeoutLine(limit), nil) }
         guard let reply = EngineReply.parse(out) else {
             return ("ggd didn't answer (\(err.split(separator: "\n").last.map(String.init) ?? "code \(code)")).", nil)
         }
@@ -176,7 +195,8 @@ enum EngineInstall {
 
     /// `ggd engine register --yes`: connects Claude Code. With no Claude Code it answers ok:false with `mcp:"no-agent"`.
     static func register() async -> (failure: String?, reply: EngineReply?) {
-        let r = await Runner.run(Engine.ggd, ["engine", "register", "--yes", "--json"])
+        let r = await Runner.run(Engine.ggd, ["engine", "register", "--yes", "--json"], timeout: quickLimit)
+        if r.timedOut { return (timeoutLine(quickLimit), nil) }
         guard let reply = EngineReply.parse(r.out) else { return ("ggd didn't answer.", nil) }
         return (reply.ok || reply.agentMissing ? nil : (reply.message ?? "Couldn't connect your agent."), reply)
     }

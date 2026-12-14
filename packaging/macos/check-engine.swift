@@ -49,6 +49,22 @@ struct CheckEngine {
         check(EngineAfterBuy.decide(EngineStatus(installed: true, version: "0.1.0", mcp: false)) == .register, "installed, not connected: register")
         check(EngineAfterBuy.decide(EngineStatus(installed: true, version: "0.1.0", updateAvailable: true, mcp: true)) == .nothing, "installed and connected: nothing (an update waits for its button)")
 
+        // A hung ggd can't leave the engine row "working" for ever: an engine call is stopped after its limit.
+        let tm0 = Date()
+        let slow = await Runner.run("/bin/sleep", ["30"], timeout: 0.5, grace: 0.5)
+        check(slow.timedOut && Date().timeIntervalSince(tm0) < 5, "a child still running after the timeout is stopped (SIGTERM) and the run says it timed out")
+        let tm1 = Date()
+        let stubborn = await Runner.run("/bin/sh", ["-c", "trap '' TERM; sleep 30 & wait"], timeout: 0.5, grace: 0.5)
+        check(stubborn.timedOut && Date().timeIntervalSince(tm1) < 8, "a child that ignores SIGTERM is killed (SIGKILL) after the grace, and a grandchild holding the pipes doesn't hold the run")
+        let quick = await Runner.run("/bin/echo", ["hi"], timeout: 5)
+        check(!quick.timedOut && quick.code == 0 && quick.out == "hi\n", "a run that finishes in time is untouched")
+        check(EngineInstall.timeoutLine(EngineInstall.installLimit) == "ggd didn't finish in 15 minutes." && EngineInstall.timeoutLine(EngineInstall.quickLimit) == "ggd didn't finish in 60 seconds.", "the timeout says so in plain words")
+        check(EngineInstall.outcome("", err: "", code: 15, timedOut: true).failure == "ggd didn't finish in 15 minutes." && EngineInstall.installLimit == 900 && EngineInstall.quickLimit == 60, "a timed-out install is a plain failure; installs get 15 minutes, status and register 60 seconds")
+
+        // Only a license that differs from the one already saved buys: a retry or a re-clicked link with the saved key leaves a removed engine removed.
+        check(LicenseNews.isNew(saved: nil, incoming: "gge1.a.b") && LicenseNews.isNew(saved: "gge1.a.b", incoming: "gge1.c.d"), "no saved license, or another one: new")
+        check(!LicenseNews.isNew(saved: "gge1.a.b\n", incoming: "  gge1.a.b ") , "the saved key again (trimmed): not new")
+
         // The host's line and the PowerShell one carry the same flags; a bare name is a studio's name.
         let unix = JoinLine.parse("curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join GlassGames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbC123")
         check(unix == JoinLine(host: "glassgames", repo: "example/my-game", invite: "https://login.tailscale.com/admin/invite/AbC123"), "the host's line: studio, repo and invite")

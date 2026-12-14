@@ -168,7 +168,7 @@ private struct CodingAgentRow: View {
                 }
                 .padding(10).well()
             } else if um.engineStatus?.installed == true {
-                Button("Connect it to Claude Code") { Task { await um.connectAgent() } }.buttonStyle(GraphiteKey())
+                Button("Connect it to Claude Code") { Task { await um.connectAgent() } }.buttonStyle(GraphiteKey()).disabled(um.engineBusy)
             } else {
                 Text("Connects once the engine is installed.").font(.system(size: 12.5)).foregroundStyle(GG.ink3)
             }

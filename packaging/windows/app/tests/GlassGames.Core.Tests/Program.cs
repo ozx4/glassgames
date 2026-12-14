@@ -35,6 +35,7 @@ internal static class Program
         JsonWords.Run();
         Setup.Run();
         await Store.RunAsync();
+        await EngineTabTests.RunAsync();
         await GitHub.RunAsync();
         Review.Run();
         await UpdateChecks.RunAsync();

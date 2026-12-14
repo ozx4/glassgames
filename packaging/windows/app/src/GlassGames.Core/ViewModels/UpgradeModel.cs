@@ -68,6 +68,16 @@ public sealed class UpgradeModel
     public string InstallLine { get; private set; } = "";
     public int? InstallPercent { get; private set; }
     public string? InstallError { get; private set; }
+    /// <summary>What the last install or register answered about the link to Claude Code, and the server to add by hand when it isn't on this PC.</summary>
+    private string? _mcp, _mcpConfig, _mcpNote;
+    /// <summary>The Engine tab's Coding agent row.</summary>
+    public AgentRow Agent => EngineTab.Agent(EngineState, _mcp, _mcpConfig, _mcpNote);
+    /// <summary>Counts up each time a license is newly saved here (a purchase finishing, a late answer, the unlock link, a pasted key): the window opens the Engine tab.</summary>
+    public int Saved { get; private set; }
+    /// <summary>The engine's state, read once more for the buy-installs-it step; tests replace it.</summary>
+    public Func<Task<EngineStatus?>> ReadStatus { get; set; } = EngineInstall.StatusAsync;
+    /// <summary>What buying does after the decision; tests replace it.</summary>
+    public Func<AutoStep, Task>? OnAuto { get; set; }
 
     /// <summary>Each time a payment page is started, a new token: a late message from an earlier page is ignored.</summary>
     public int Token { get; private set; }
@@ -239,8 +249,8 @@ public sealed class UpgradeModel
         if (st != EngineState) { EngineState = st; Notify(); }
     }
 
-    /// <summary>"Install the engine" (or "Update"): one press is the yes; ggd does the verified download.</summary>
-    public async Task InstallEngineAsync(bool update)
+    /// <summary>"Install the engine" (or "Update"): one press is the yes; ggd does the verified download. <paramref name="mcp"/>: and connects it to Claude Code (buying's own yes).</summary>
+    public async Task InstallEngineAsync(bool update, bool mcp = false)
     {
         if (Installing) return;
         Installing = true;
@@ -248,19 +258,49 @@ public sealed class UpgradeModel
         InstallPercent = null;
         InstallLine = update ? "Updating…" : "Starting…";
         Notify();
-        var failure = await EngineInstall.RunAsync(update ? "update" : "install", line =>
+        var a = await EngineInstall.RunAsync(update ? "update" : "install", line =>
         {
             if (EngineInstall.Percent(line) is { } p) { InstallPercent = p; InstallLine = $"Downloading {p}%"; Notify(); }
-        });
-        InstallError = failure;
+        }, mcp);
+        TakeAgent(a);
+        InstallError = a.Failure;
         Installing = false;
         await RefreshEngineAsync();
     }
 
     public async Task ConnectAgentAsync()
     {
-        InstallError = await EngineInstall.RegisterAsync();
+        var a = await EngineInstall.RegisterAsync();
+        TakeAgent(a);
+        InstallError = a.Answered ? null : a.Message;
         await RefreshEngineAsync();
+    }
+
+    private void TakeAgent(EngineAnswer a)
+    {
+        if (a.Mcp is null) return;
+        _mcp = a.Mcp;
+        _mcpConfig = a.McpConfig;
+        _mcpNote = a.Mcp == "failed" ? a.Message : null;
+    }
+
+    /// <summary>
+    /// A license was newly saved: the Engine tab opens (the window watches <see cref="Saved"/>) and, without another press, the engine
+    /// is installed and connected to Claude Code as far as it isn't already (<see cref="EngineTab.Decide"/>). The purchase or the unlock
+    /// is the person's yes to both. Never at launch, on a reload or on a membership renewal: only <see cref="Celebrate"/> comes here.
+    /// </summary>
+    private async Task AutoEngineAsync()
+    {
+        try
+        {
+            var st = await ReadStatus();
+            if (st is not null) { EngineState = st; Notify(); }
+            var step = EngineTab.Decide(st);
+            if (OnAuto is { } hook) await hook(step);
+            else if (step == AutoStep.Install) await InstallEngineAsync(false, mcp: true);
+            else if (step == AutoStep.Register) await ConnectAgentAsync();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { InstallError = "Couldn't install the engine yet. Press Install the engine."; Notify(); }
     }
 
     /// <summary>"Continue to payment": the panel grows into the checkout page. A new token starts this page's purchase.</summary>
@@ -395,7 +435,9 @@ public sealed class UpgradeModel
         Unlocking = n.Plan;
         PanelOpen = false;
         Token++;
+        Saved++;
         Notify();
+        if (!Mode.Fake) _ = AutoEngineAsync();
         _ = Task.Run(async () =>
         {
             await StoreClient.Delay(TimeSpan.FromSeconds(0.55));

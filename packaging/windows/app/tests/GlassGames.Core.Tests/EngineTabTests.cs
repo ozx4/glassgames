@@ -1,0 +1,55 @@
+using GlassGames.Licensing;
+using GlassGames.ViewModels;
+
+namespace GlassGames.Tests;
+
+/// <summary>The Engine tab: what buying does next, the Coding agent row, and that only a newly saved license starts it.</summary>
+internal static class EngineTabTests
+{
+    private static string Tmp(string name) => Path.Combine(Path.GetTempPath(), "gg-tests-" + Guid.NewGuid().ToString("N"), name);
+
+    public static async Task RunAsync()
+    {
+        // The decision (docs/studio-manager.md, "Buying installs it").
+        T.Check(EngineTab.Decide(null) == AutoStep.Install, "buying with no word from ggd installs the engine (and connects it)");
+        T.Check(EngineTab.Decide(new EngineStatus(false, null, null, false, false)) == AutoStep.Install, "not installed: install");
+        T.Check(EngineTab.Decide(new EngineStatus(true, "0.1.0", null, false, false)) == AutoStep.Register, "installed but not connected: connect it");
+        T.Check(EngineTab.Decide(new EngineStatus(true, "0.1.0", "0.2.0", true, true)) == AutoStep.None, "installed and connected: nothing, even with an update waiting");
+
+        // The Coding agent row.
+        var installed = new EngineStatus(true, "0.1.0", null, false, false);
+        T.Check(EngineTab.Agent(null, null, null, null).Kind == AgentKind.Hidden && EngineTab.Agent(new EngineStatus(false, null, null, false, false), "registered", null, null).Kind == AgentKind.Hidden, "no Coding agent row until the engine is installed");
+        T.Check(EngineTab.Agent(installed with { Mcp = true }, null, null, null).Kind == AgentKind.Connected && EngineTab.Agent(installed, "registered", null, null).Kind == AgentKind.Connected, "connected: from the status or from the answer");
+        var nf = EngineTab.Agent(installed, "no-agent", "{ }", "x");
+        T.Check(nf is { Kind: AgentKind.NotFound, Config: "{ }" }, "Claude Code wasn't found: the server to add by hand is shown");
+        T.Check(EngineTab.Agent(installed, "failed", "{ }", "claude mcp add failed: x") is { Kind: AgentKind.Connect, Note: "claude mcp add failed: x" } && EngineTab.Agent(installed, "not-asked", null, null) is { Kind: AgentKind.Connect, Note: null }, "otherwise Connect, with why the last try failed");
+
+        // A license newly saved starts it, once; a reload, a sync and a failed unlock don't.
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);
+        var engineFile = Tmp("engine-license"); var memberFile = Tmp("membership-license");
+        GgEnv.Get = n => n switch { "GG_LICENSE_PUBKEY" => Vectors.PublicKey, "GG_LICENSE_FILE" => engineFile, "GG_MEMBERSHIP_FILE" => memberFile, "GG_STORE_URL" => "https://store.test", _ => null };
+        Mode.Now = () => now;
+        var seen = new List<AutoStep>();
+        var status = new EngineStatus(false, null, null, false, false);
+        var um = new UpgradeModel(AppSettings.Memory()) { ReadStatus = () => Task.FromResult<EngineStatus?>(status), OnAuto = s => { seen.Add(s); return Task.CompletedTask; } };
+        um.Reload();
+        await um.SyncAsync();
+        T.Check(um.Saved == 0 && seen.Count == 0, "nothing starts at launch, on a reload or on a sync");
+        T.Check(!um.Unlock("gge1.nonsense") && um.Saved == 0, "a key that doesn't check out starts nothing");
+        T.Check(um.Unlock(Vectors.Engine) && um.Saved == 1, "a pasted key opens the Engine tab");
+        await Task.Delay(100);
+        T.Check(seen.SequenceEqual([AutoStep.Install]), "and installs the engine without another press");
+        status = new EngineStatus(true, "0.1.0", null, false, false);
+        um.Handle($"glassgames://engine/unlock?license={Vectors.Engine}");
+        await Task.Delay(100);
+        T.Check(um.Saved == 2 && seen.SequenceEqual([AutoStep.Install, AutoStep.Register]), "the unlock link on an installed but unconnected engine connects it");
+        status = new EngineStatus(true, "0.1.0", null, false, true);
+        um.Unlock(Vectors.Engine);
+        await Task.Delay(100);
+        T.Check(um.Saved == 3 && seen.Count == 3 && seen[2] == AutoStep.None, "installed and connected: nothing runs");
+        await um.RefreshMembershipAsync();
+        um.Reload();
+        await Task.Delay(50);
+        T.Check(um.Saved == 3 && seen.Count == 3, "a refresh or a reload afterwards starts nothing");
+    }
+}

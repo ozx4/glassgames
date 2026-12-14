@@ -742,3 +742,86 @@ test("remove says the engine isn't installed when only the container's folder is
   await removeEngine(fx.e, true);
   assert.ok(fx.say.some((x) => x.includes(`the GlassGames Engine's files in ${l.root}`)));
 });
+
+// ---------- C# games: ggengine setup (the engine's NuGet packages) ----------
+
+/** A bundle whose fake ggengine also answers `setup` like the real one: it logs each call and makes or removes <engine home>/nuget. */
+function setupBundle(log: string, version = "0.1.0", answer = ""): Buffer {
+  return bundle(version, (d) => {
+    const ok = answer || `{"type":"setup","ok":true,"feed":"$GLASSGAMES_ENGINE_HOME/nuget","nuget_config":"x","packages":[],"changed":true}`;
+    fs.writeFileSync(path.join(d, "ggengine"), [
+      "#!/bin/sh",
+      `if [ "$1" = help ]; then echo '{"type":"help","name":"ggengine","version":"${version}"}'; exit 0; fi`,
+      `if [ "$1" = setup ]; then echo "$* home=$GLASSGAMES_ENGINE_HOME" >> '${log}'`,
+      `  if [ "$2" = --remove ]; then rm -rf "$GLASSGAMES_ENGINE_HOME/nuget"; else mkdir -p "$GLASSGAMES_ENGINE_HOME/nuget"; fi`,
+      `  echo '${ok}' | sed "s#\\$GLASSGAMES_ENGINE_HOME#$GLASSGAMES_ENGINE_HOME#"; exit 0; fi`,
+      "",
+    ].join("\n"), { mode: 0o755 });
+  });
+}
+
+test("install runs ggengine setup with the engine's root, so C# games can reference the engine package", async () => {
+  const log = path.join(tmp("gglog-"), "setup.log");
+  const fx = fixture({ bytes: setupBundle(log) });
+  saveLicense(fx);
+  const r = await installEngine(fx.e, opts());
+  assert.equal(r.ok, true, r.message);
+  const l = layout(fx.e.env, fx.home);
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), [`setup --json home=${l.root}`]);
+  assert.equal(r.dotnet?.ok, true, r.dotnet?.message);
+  assert.equal(r.dotnet?.feed, path.join(l.root, "nuget"));
+  assert.ok(fx.say.some((s) => /GlassGames\.Engine package/.test(s)));
+  // an up-to-date install runs it again (it is idempotent), so a fixed NuGet config takes effect without a new version
+  const again = await installEngine(fx.e, opts());
+  assert.equal(again.action, "current");
+  assert.equal(again.dotnet?.ok, true);
+  assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, 2);
+});
+
+test("a failing ggengine setup is a warning in the answer, never a failed install", async () => {
+  const log = path.join(tmp("gglog-"), "setup.log");
+  const fx = fixture({ bytes: setupBundle(log, "0.1.0", `{"type":"error","code":"bad_nuget_config","message":"NuGet.Config is not valid XML","fix":"repair it"}`) });
+  saveLicense(fx);
+  const r = await installEngine(fx.e, opts());
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.action, "installed");
+  assert.equal(r.dotnet?.ok, false);
+  assert.match(r.dotnet!.message, /NuGet\.Config is not valid XML/);
+  assert.match(r.dotnet!.message, /ggengine setup/);
+  // an engine with no setup command (0.1.0) answers nothing: still installed
+  const old = fixture();
+  saveLicense(old);
+  const o = await installEngine(old.e, opts());
+  assert.equal(o.ok, true);
+  assert.equal(o.dotnet?.ok, false);
+});
+
+test("remove takes the NuGet source away first, with the engine binary, and then the whole folder", async () => {
+  const log = path.join(tmp("gglog-"), "setup.log");
+  const fx = fixture({ bytes: setupBundle(log) });
+  saveLicense(fx);
+  await installEngine(fx.e, opts());
+  const l = layout(fx.e.env, fx.home);
+  assert.ok(fs.existsSync(path.join(l.root, "nuget")));
+  const r = await removeEngine(fx.e, true);
+  assert.equal(r.ok, true, r.message);
+  assert.equal(r.dotnet?.ok, true, r.dotnet?.message);
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n"), [`setup --json home=${l.root}`, `setup --remove --json home=${l.root}`]);
+  assert.equal(fs.existsSync(l.root), false);
+});
+
+test("remove with the engine binary gone keeps the feed (restores keep working) and says how to remove the source", async () => {
+  const log = path.join(tmp("gglog-"), "setup.log");
+  const fx = fixture({ bytes: setupBundle(log) });
+  saveLicense(fx);
+  await installEngine(fx.e, opts());
+  const l = layout(fx.e.env, fx.home);
+  fs.rmSync(readCurrent(l)!.exe);
+  const r = await removeEngine(fx.e, true);
+  assert.equal(r.ok, true);
+  assert.equal(r.dotnet?.ok, false);
+  assert.match(r.dotnet!.message, /dotnet nuget remove source glassgames-engine/);
+  assert.ok(fs.existsSync(path.join(l.root, "nuget")));
+  // no setup ran without the binary
+  assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, 1);
+});

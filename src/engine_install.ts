@@ -572,6 +572,14 @@ export interface Result {
   message: string;
   mcp?: "registered" | "declined" | "no-agent" | "not-asked" | "failed";
   mcpConfig?: unknown;
+  /** C# games: whether `ggengine setup` made the engine's NuGet packages restorable here (a warning when not, never a failed install). */
+  dotnet?: DotnetSetup;
+}
+export interface DotnetSetup {
+  ok: boolean;
+  feed?: string;
+  changed?: boolean;
+  message: string;
 }
 
 const say2 = (e: EngineEnv, s: string) => e.out(s);
@@ -604,7 +612,9 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
       const cur = readCurrent(l);
       const cmp = cur ? compareVersions(manifest.version, cur.version) : undefined;
       if (cur && cmp !== undefined && cmp <= 0 && fs.existsSync(cur.exe)) {
-        return { ok: true, action: "current", version: cur.version, path: cur.exe, message: `The engine ${cur.version} is installed${cmp < 0 ? ` (the store's is ${manifest.version}; ggd never goes backward)` : " and up to date"}.` } satisfies Result;
+        const res: Result = { ok: true, action: "current", version: cur.version, path: cur.exe, message: `The engine ${cur.version} is installed${cmp < 0 ? ` (the store's is ${manifest.version}; ggd never goes backward)` : " and up to date"}.` };
+        res.dotnet = await dotnetSetup(e, l, cur.exe, false);
+        return res;
       }
       if (o.update && !cur) return { ok: false, action: "refused", message: "The engine isn't installed. Run: ggd engine install" } satisfies Result;
       say2(e, `${cur ? "Update" : "Install"} the GlassGames Engine ${manifest.version} (${sizeText(entry.size)}, ${platform}) into ${l.root}, and put ggengine on your PATH.`);
@@ -659,6 +669,8 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
         for (const d of fs.readdirSync(l.versions)) if (d !== manifest.version && d !== cur?.version) fs.rmSync(path.join(l.versions, d), { recursive: true, force: true });
         for (const n of notes) say2(e, n);
         const res: Result = { ok: true, action: cur ? "updated" : "installed", version: manifest.version, path: installedExe, message: `The engine ${manifest.version} is installed: ${installedExe}` };
+        res.dotnet = await dotnetSetup(e, l, installedExe, false);
+        say2(e, res.dotnet.message);
         await mcpStep(e, l, o, res, next);
         return res;
       } finally {
@@ -669,6 +681,30 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
     if (err instanceof Refused) return { ok: false, action: "refused", message: err.message };
     return { ok: false, action: "refused", message: `The engine wasn't installed: ${(err as Error).message}` };
   }
+}
+
+// ---------- C# games: the engine's NuGet packages ----------
+
+/**
+ * Runs the engine's own `ggengine setup` (or `setup --remove`): it copies the bundle's nupkgs into `<root>/nuget` and registers that
+ * folder as the user-level NuGet source `glassgames-engine`, so a C# game's plain PackageReference restores on any machine with the
+ * engine installed. The root is passed explicitly because `layout()` follows GLASSGAMES_TOOLS_HOME and the engine reads only
+ * GLASSGAMES_ENGINE_HOME. Its answer is one JSON line; a failure is a warning in the result, never a failed install.
+ */
+export async function dotnetSetup(e: EngineEnv, l: Layout, exe: string, remove: boolean): Promise<DotnetSetup> {
+  const r = await e.run(exe, ["setup", ...(remove ? ["--remove"] : []), "--json"], { timeoutMs: 60_000, env: { GLASSGAMES_ENGINE_HOME: l.root } });
+  const line = r.out.split(/\r?\n/).reverse().find((x) => x.trim().startsWith("{"));
+  let a: { ok?: unknown; feed?: unknown; changed?: unknown; message?: unknown } | undefined;
+  try {
+    a = line ? JSON.parse(line) : undefined;
+  } catch {}
+  const short = (t: string) => t.trim().split("\n")[0]?.slice(0, 200) ?? "";
+  if (a && a.ok === true) {
+    const feed = typeof a.feed === "string" ? a.feed : undefined;
+    return { ok: true, ...(feed ? { feed } : {}), changed: a.changed === true, message: remove ? "Removed the engine's NuGet source (glassgames-engine)." : `C# games can reference the GlassGames.Engine package${feed ? `: it is in ${feed}` : ""}.` };
+  }
+  const why = a && typeof a.message === "string" ? short(a.message) : r.timedOut ? "it timed out" : short(r.err) || "no answer";
+  return { ok: false, message: remove ? `The engine's NuGet source wasn't removed (${why}). Remove it with: dotnet nuget remove source glassgames-engine` : `C# games can't restore the engine's package yet (${why}). Run: ggengine setup` };
 }
 
 // ---------- PATH ----------
@@ -845,6 +881,15 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
   say2(e, `Remove the GlassGames Engine's files in ${l.root}, its ggengine link${cur?.mcp ? " and its MCP registration" : ""}.`);
   if (!(await confirm(e, yes, "Go ahead?"))) return { ok: false, action: "declined", message: "Not removed: it needs a yes (ggd engine remove --yes)." };
   return withLock(l.lock, async () => {
+    // The NuGet source first: setup needs the engine binary, and a source left pointing at a deleted folder breaks every restore.
+    // Its feed folder stays when that fails, so restores keep working until the source is removed by hand.
+    let dotnet: DotnetSetup | undefined;
+    if (fs.existsSync(path.join(l.root, "nuget"))) {
+      dotnet = e.exists(cur.exe)
+        ? await dotnetSetup(e, l, cur.exe, true)
+        : { ok: false, message: "The engine's NuGet source wasn't removed (the engine binary is missing). Remove it with: dotnet nuget remove source glassgames-engine" };
+      say2(e, dotnet.message);
+    }
     if (cur?.mcp) {
       const claude = findDep("claude", { platform: e.platform, arch: e.arch, home: e.home, env: e.env, exists: e.exists });
       if (claude) await e.run(claude, ["mcp", "remove", "--scope", "user", "ggengine"], { timeoutMs: 30_000 });
@@ -859,7 +904,7 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
     // Only the game engine's own entries. The folder is shared with the studio's container runtime (vm/, docker-config/), which
     // must survive. The lock is held by this run and goes when it ends.
     for (const d of fs.readdirSync(l.root)) if (d === "versions" || d === "bin" || d === "current.json" || d.startsWith("current.json.") || d.startsWith(".stage-")) fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
-    return { ok: true, action: "installed", message: "The engine was removed." } satisfies Result;
+    return { ok: true, action: "installed", message: "The engine was removed.", ...(dotnet ? { dotnet } : {}) } satisfies Result;
   }, { waitMs: 120_000 }).finally(() => {
     // The folder goes only if nothing else lives in it.
     try {

@@ -799,6 +799,7 @@ private struct StepRow: View {
 
 private struct DoneStep: View {
     @Environment(SetupModel.self) private var m
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 0) {
@@ -811,6 +812,7 @@ private struct DoneStep: View {
                 VStack(spacing: 14) {
                     if m.report?.standUp == true { BuildWithAgent() }
                     InviteSomeone()
+                    Button("Manage studio") { openWindow(id: "manage") }.buttonStyle(GraphiteKey())
                 }
                 .padding(.horizontal, 44)
             }

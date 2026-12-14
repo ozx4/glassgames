@@ -11,6 +11,7 @@ joiner's workspace on the shared studio, or the host's own studio. Opened again,
 | File | What it is |
 |---|---|
 | `Sources/` | The SwiftUI app (macOS 14 or newer). `Design.swift` holds glassgames.dev's materials: graphite, silver keys, sage commands. |
+| `Sources/Manage.swift` | The "Manage studio" window (⌘⇧M, or the Done step's key): invites, join requests, people, studio status and workspace settings, each a `ggd ... --json` call (`Manage` in `Engine.swift` decodes them). |
 | `render-art.swift` | Draws the app's pictures from `assets/emblem/mark-sage.svg`: the mark, the icon, the disk image's window. |
 | `Resources/fonts/` | Quantico Bold for the wordmark, with its license (SIL OFL 1.1). |
 | `build-app.sh` | `GlassGames-ARCH.app` around one ggd, ad hoc signed for local use. |
@@ -27,6 +28,8 @@ packaging/sign-macos.sh --dmg                   # the release: signed, notarized
 
 Pictures of each step, with nothing run (for review):
 `GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_STATE=waiting GG_FAKE=1 dist/GlassGames-arm64.app/Contents/MacOS/GlassGames`
-(App.swift lists the settings). For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
+(App.swift lists the settings). The Manage window, with sample data:
+`GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 ...` (`GG_MANAGE_FRESH=1`
+shows a just-made invite). For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
 `XDG_CONFIG_HOME` move ggd, the PATH line and setup's progress into a folder of your choosing. The bridge service and
 the studio's container are the Mac's own, so a host setup run for real sets up this Mac.

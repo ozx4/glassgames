@@ -8,13 +8,18 @@ import SwiftUI
 struct GlassGamesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = SetupModel()
+    @State private var manage = ManageModel()
 
     init() { GG.registerFonts() }
 
     var body: some Scene {
         Window("GlassGames", id: "setup") {
-            SetupView()
+            Group {
+                // GG_STEP=manage: the picture of the Manage window, drawn in place of the setup window.
+                if Snapshot.manage { ManageView() } else { SetupView() }
+            }
                 .environment(model)
+                .environment(manage)
                 .task {
                     if Snapshot.active { Snapshot.seed(model) } else { await model.launch() }
                     await model.arrive()
@@ -22,7 +27,28 @@ struct GlassGamesApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
-        .commands { CommandGroup(replacing: .newItem) {} }
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+            ManageCommands()
+        }
+
+        Window("Manage studio", id: "manage") {
+            ManageView()
+                .environment(model)
+                .environment(manage)
+        }
+        .windowResizability(.contentSize)
+    }
+}
+
+private struct ManageCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .appSettings) {
+            Button("Manage Studio…") { openWindow(id: "manage") }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+        }
     }
 }
 
@@ -45,8 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// tools (a program missing), failed or complete; GG_GAME (game) is local (the default, "my-game"), github, gh-new (a new
 /// repo), gh-new-taken, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local game; GG_STANDUP=1
 /// (done) a new game the agent stands up; GG_DELAY the seconds to wait before the picture (1.2).
+///
+/// The Manage window, with sample data (GG_FAKE=1 runs no program):
+///
+///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
+    static var manage: Bool { active && Env.process["GG_STEP"] == "manage" }
 
     @MainActor static func seed(_ m: SetupModel) {
         let side = Side(rawValue: Env.process["GG_SIDE"] ?? "host") ?? .host

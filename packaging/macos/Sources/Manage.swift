@@ -1,0 +1,710 @@
+import AppKit
+import SwiftUI
+
+// The "Manage studio" window: a thin screen over `ggd host invite|requests|approve|deny|people|status` and
+// `ggd settings`, each run with --json through Runner. The terminal studio has the same screen (ggd manage).
+
+@MainActor @Observable
+final class ManageModel {
+    enum Section: String, CaseIterable, Identifiable {
+        case invites, requests, people, studio, settings
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .invites: "Invites"
+            case .requests: "Join requests"
+            case .people: "People"
+            case .studio: "Studio"
+            case .settings: "Settings"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .invites: "ticket"
+            case .requests: "person.crop.circle.badge.questionmark"
+            case .people: "person.2"
+            case .studio: "server.rack"
+            case .settings: "slider.horizontal.3"
+            }
+        }
+    }
+
+    struct StatusLine: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+        let warn: Bool
+    }
+
+    /// No program is run in a snapshot or demo (GG_FAKE=1): the sample data below stands in, and actions change it.
+    let fake = Env.process["GG_FAKE"] == "1"
+    var section: Section = .invites
+    /// One plain line per section, shown under it: "Couldn't approve: ...".
+    var errors: [Section: String] = [:]
+    var working: Set<String> = []
+
+    var inviteRole = "dev"
+    var fresh: Manage.Invite?
+    var invites: [Manage.Invite] = []
+    var requests: [Manage.Request] = []
+    var requestRoles: [String: String] = [:]
+    var people: Manage.People?
+    var status: [StatusLine]?
+    var statusOK: Bool?
+    var settings: Manage.Settings?
+
+    init() {
+        if fake { seed() }
+        if fake, Env.process["GG_MANAGE_FRESH"] == "1" {
+            fresh = Manage.Invite(id: "R8TW4N", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", role: "dev", created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
+            invites.insert(fresh!, at: 0)
+        }
+        if let s = Env.process["GG_MANAGE"].flatMap(Section.init(rawValue:)) { section = s }
+    }
+
+    // MARK: Reading
+
+    func refresh(_ s: Section) async {
+        if fake { return }
+        do {
+            switch s {
+            case .invites:
+                invites = try Manage.decode([Manage.Invite].self, try await Manage.call(["host", "invite", "list"]), key: "invites")
+            case .requests:
+                requests = try Manage.decode([Manage.Request].self, try await Manage.call(["host", "requests"]), key: "requests")
+                for r in requests where requestRoles[r.id] == nil { requestRoles[r.id] = r.role == "viewer" ? "viewer" : "dev" }
+            case .people:
+                people = try Manage.decode(Manage.People.self, try await Manage.call(["host", "people", "list"]))
+            case .studio:
+                let o = try await Manage.call(["host", "status"])
+                statusOK = o["ok"] as? Bool
+                status = Self.lines(o)
+            case .settings:
+                settings = try Manage.decode(Manage.Settings.self, try await Manage.call(["settings"]))
+            }
+            errors[s] = nil
+        } catch {
+            errors[s] = "Couldn't read \(s.title.lowercased()): \(error.localizedDescription)"
+        }
+    }
+
+    /// The join requests, again every 5 seconds, for as long as the caller's task lives (the section is on screen).
+    func pollRequests() async {
+        while !Task.isCancelled {
+            await refresh(.requests)
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    // MARK: Acting
+
+    /// Runs one action: shows "Couldn't <what>: message" under the section if it fails.
+    private func act(_ s: Section, _ what: String, key: String, _ body: () async throws -> Void) async {
+        guard !working.contains(key) else { return }
+        working.insert(key)
+        defer { working.remove(key) }
+        do { try await body(); errors[s] = nil }
+        catch { errors[s] = "Couldn't \(what): \(error.localizedDescription)" }
+    }
+
+    func makeInvite() async {
+        await act(.invites, "make an invite", key: "invite") {
+            if fake {
+                let n = invites.count
+                fresh = Manage.Invite(id: "N\(n)WXYZ", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", role: inviteRole, created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
+            } else {
+                fresh = try Manage.decode(Manage.Invite.self, try await Manage.call(["host", "invite", inviteRole]), key: "invite")
+            }
+            if let f = fresh { invites.removeAll { $0.id == f.id }; invites.insert(f, at: 0) }
+            if !fake { await refresh(.invites) }
+        }
+    }
+
+    func revoke(_ i: Manage.Invite) async {
+        await act(.invites, "revoke the invite", key: "revoke-\(i.id)") {
+            if !fake { _ = try await Manage.call(["host", "invite", "revoke", i.id]) }
+            invites.removeAll { $0.id == i.id }
+            if fresh?.id == i.id { fresh = nil }
+        }
+    }
+
+    func approve(_ r: Manage.Request) async {
+        let role = requestRoles[r.id] ?? "dev"
+        await act(.requests, "approve", key: "request-\(r.id)") {
+            if !fake { _ = try await Manage.call(["host", "approve", r.id, "--role", role]) }
+            requests.removeAll { $0.id == r.id }
+            if fake, !r.isMachine, var p = people { p = Manage.People(people: p.people.merging([r.who: role]) { $1 }, devices: p.devices); people = p }
+        }
+    }
+
+    func deny(_ r: Manage.Request) async {
+        await act(.requests, "deny", key: "request-\(r.id)") {
+            if !fake { _ = try await Manage.call(["host", "deny", r.id]) }
+            requests.removeAll { $0.id == r.id }
+        }
+    }
+
+    func setRole(_ login: String, _ role: String) async {
+        await act(.people, "change the role", key: "person-\(login)") {
+            if fake { people = Manage.People(people: (people?.people ?? [:]).merging([login: role]) { $1 }, devices: people?.devices ?? [:]); return }
+            people = try Manage.decode(Manage.People.self, try await Manage.call(["host", "people", "add", login, role]))
+        }
+        if errors[.people] != nil { await refresh(.people) }
+    }
+
+    func remove(_ login: String) async {
+        await act(.people, "remove \(login)", key: "person-\(login)") {
+            if fake {
+                var p = people?.people ?? [:]; p[login] = nil
+                people = Manage.People(people: p, devices: (people?.devices ?? [:]).filter { $0.value != login })
+                return
+            }
+            people = try Manage.decode(Manage.People.self, try await Manage.call(["host", "people", "remove", login]))
+        }
+    }
+
+    func set(_ key: String, _ value: String) async {
+        await act(.settings, "save the setting", key: "setting-\(key)") {
+            if fake {
+                switch key {
+                case "layout": settings?.layout = value
+                case "window": settings?.window = value
+                case "agent": settings?.agent = value
+                case "bypass": settings?.bypass = value == "true"
+                case "ownWindows": settings?.ownWindows = value == "true"
+                default: break
+                }
+                return
+            }
+            settings = try Manage.decode(Manage.Settings.self, try await Manage.call(["settings", "set", key, value]))
+        }
+        if errors[.settings] != nil { await refresh(.settings) }
+    }
+
+    // MARK: Status lines
+
+    /// `ggd host status --json` as plain lines: the keys this window knows first, any others after.
+    static func lines(_ o: [String: Any]) -> [StatusLine] {
+        var out: [StatusLine] = []
+        func add(_ t: String, warn: Bool = false) { out.append(StatusLine(text: Manage.plain(t), warn: warn)) }
+        if let ok = o["ok"] as? Bool { add(ok ? "The studio is running." : "The studio isn't ready.", warn: !ok) }
+        if let todo = o["todo"] as? String, !todo.isEmpty { add("To do: \(todo)", warn: true) }
+        if let c = o["container"] as? [String: Any] {
+            let state = (c["state"] as? String) ?? "unknown"
+            add("Container: \(state)" + ((c["version"] as? String).map { ", version \($0)" } ?? "") + ((c["stale"] as? Bool) == true ? ", out of date" : ""))
+        }
+        if let t = o["tailscale"] as? [String: Any] {
+            let online = (t["online"] as? Bool) == true
+            add("Tailscale: " + (online ? "online" : (t["loginNeeded"] as? Bool) == true ? "needs sign-in" : "offline") + ((t["dnsName"] as? String).map { " as \($0)" } ?? ""), warn: !online)
+        } else if o.keys.contains("tailscale") {
+            add("Tailscale: not found", warn: true)
+        }
+        if let p = o["people"] {
+            add("Who may join: " + describe(p, people: true))
+        }
+        let known: Set<String> = ["ok", "todo", "container", "tailscale", "people"]
+        for k in o.keys.sorted() where !known.contains(k) {
+            guard let v = o[k], !(v is NSNull) else { continue }
+            add("\(k.prefix(1).uppercased() + k.dropFirst()): \(describe(v, people: false))")
+        }
+        return out
+    }
+
+    private static func describe(_ v: Any, people: Bool) -> String {
+        switch v {
+        case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID(): return n.boolValue ? "yes" : "no"
+        case let n as NSNumber: return people ? "\(n) \(n.intValue == 1 ? "person" : "people")" : "\(n)"
+        case let s as String: return s
+        case let a as [Any]: return a.isEmpty ? "nobody" : a.map { describe($0, people: false) }.joined(separator: ", ")
+        case let d as [String: Any]:
+            if d.isEmpty { return people ? "nobody" : "none" }
+            return d.keys.sorted().map { people ? "\($0) (\(describe(d[$0]!, people: false)))" : "\($0) \(describe(d[$0]!, people: false))" }.joined(separator: ", ")
+        default: return "\(v)"
+        }
+    }
+
+    // MARK: Sample data
+
+    private func seed() {
+        let now = Date().timeIntervalSince1970
+        invites = [Manage.Invite(id: "K7QM2D", code: nil, line: nil, role: "dev", created: now - 3600, expires: now + 82_800, used: false)]
+        requests = [
+            Manage.Request(id: "r1", kind: "person", login: "sam@example.com", name: "Sam", machine: "sams-laptop", tags: nil, os: "macOS", role: "dev", at: now - 150),
+            Manage.Request(id: "r2", kind: "machine", login: nil, name: nil, machine: "build-box", tags: ["tag:buildbox"], os: "windows", role: "dev", at: now - 60),
+        ]
+        for r in requests { requestRoles[r.id] = r.role ?? "dev" }
+        people = Manage.People(
+            people: ["ada@example.com": "owner", "sam@example.com": "dev", "kim@example.com": "viewer"],
+            devices: ["tag:buildbox": "machine:build-box", "tag:sams-mini": "sam@example.com"])
+        status = Self.lines([
+            "ok": true,
+            "container": ["state": "running", "version": "0.2.5"],
+            "tailscale": ["online": true, "loginNeeded": false, "dnsName": "glassgames.tail1234.ts.net"],
+            "people": ["ada@example.com": "owner", "sam@example.com": "dev", "kim@example.com": "viewer"],
+            "supervisor": true,
+        ])
+        statusOK = true
+        settings = Manage.Settings(layout: "minimal", window: "full", agent: "claude", bypass: false, ownWindows: true)
+    }
+}
+
+// MARK: - Views
+
+struct ManageView: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Sidebar()
+                .frame(width: 200)
+            Rectangle().fill(Color.white.opacity(0.06)).frame(width: 1)
+            Group {
+                switch mm.section {
+                case .invites: InvitesSection()
+                case .requests: RequestsSection()
+                case .people: PeopleSection()
+                case .studio: StudioSection()
+                case .settings: SettingsSection()
+                }
+            }
+            .id(mm.section)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(width: 920, height: 560)
+        .background { SceneGround() }
+        .preferredColorScheme(.dark)
+        .tint(GG.sage)
+    }
+}
+
+private struct Sidebar: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("MANAGE STUDIO")
+                .font(.system(size: 10.5, weight: .semibold)).kerning(1.2)
+                .foregroundStyle(GG.ink3)
+                .padding(.leading, 12).padding(.bottom, 8)
+            ForEach(ManageModel.Section.allCases) { s in
+                let on = mm.section == s
+                Button { mm.section = s } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: s.symbol).font(.system(size: 13, weight: .medium)).frame(width: 18)
+                            .foregroundStyle(on ? GG.sage : GG.ink3)
+                        Text(s.title).font(.system(size: 13, weight: on ? .semibold : .regular)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if s == .requests, !mm.requests.isEmpty {
+                            Text("\(mm.requests.count)")
+                                .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(GG.engraved)
+                                .padding(.horizontal, 6).padding(.vertical, 1).background(Capsule().fill(GG.amber))
+                        }
+                    }
+                    .foregroundStyle(on ? GG.ink : GG.ink2)
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background {
+                        if on { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.07)) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12).padding(.top, 28)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// A section's frame: title, one line about it, its content, then the one-line failure.
+private struct Pane<Content: View>: View {
+    @Environment(ManageModel.self) private var mm
+    var section: ManageModel.Section
+    var line: String
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(section.title).font(.system(size: 20, weight: .semibold)).foregroundStyle(GG.ink)
+            Text(line).font(.system(size: 12.5)).foregroundStyle(GG.ink2).padding(.top, 3).padding(.bottom, 16)
+            content
+            Spacer(minLength: 0)
+            if let e = mm.errors[section] {
+                Label(e, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12.5)).foregroundStyle(GG.amber)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 10)
+            }
+        }
+        .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 22)
+        .task { await mm.refresh(section) }
+    }
+}
+
+private struct RolePicker: View {
+    @Binding var role: String
+    var roles: [(String, String)] = [("dev", "Dev"), ("viewer", "Viewer")]
+
+    var body: some View {
+        Picker("Role", selection: $role) {
+            ForEach(roles, id: \.0) { Text($0.1).tag($0.0) }
+        }
+        .labelsHidden()
+        .frame(width: 96)
+    }
+}
+
+private func roleName(_ r: String) -> String { r.prefix(1).uppercased() + r.dropFirst() }
+
+private func osName(_ s: String?) -> String? {
+    guard let s, !s.isEmpty else { return nil }
+    switch s.lowercased() {
+    case "macos", "darwin": return "macOS"
+    case "windows": return "Windows"
+    case "linux": return "Linux"
+    default: return s
+    }
+}
+
+private struct Empty: View {
+    var symbol: String
+    var text: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 22, weight: .regular)).foregroundStyle(GG.ink3)
+            Text(text).font(.system(size: 13)).foregroundStyle(GG.ink2).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 30).padding(.horizontal, 20)
+        .well(radius: 12)
+    }
+}
+
+// MARK: Invites
+
+private struct InvitesSection: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        @Bindable var mm = mm
+        Pane(section: .invites, line: "A code lets one person ask to join. You approve them under Join requests.") {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    RolePicker(role: $mm.inviteRole)
+                    Button(mm.working.contains("invite") ? "Making…" : "New invite") { Task { await mm.makeInvite() } }
+                        .buttonStyle(SilverKey())
+                        .disabled(mm.working.contains("invite"))
+                    Spacer()
+                }
+                if let f = mm.fresh, let code = f.code { FreshInvite(invite: f, code: code) }
+                Text("Open invites").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
+                if mm.invites.isEmpty {
+                    Empty(symbol: "ticket", text: "No open invites.")
+                } else {
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(mm.invites) { i in InviteRow(invite: i) }
+                        }
+                        .padding(.vertical, 2).padding(.horizontal, 1)
+                    }
+                    .scrollClipDisabled()
+                }
+            }
+        }
+    }
+}
+
+private struct FreshInvite: View {
+    var invite: Manage.Invite
+    var code: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center) {
+                Text(code)
+                    .font(.system(size: 26, weight: .semibold, design: .monospaced)).kerning(1)
+                    .foregroundStyle(GG.sage).textSelection(.enabled)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 12)
+                Button(copied ? "Copied" : "Copy code") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(code, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+                }
+                .buttonStyle(GraphiteKey(compact: true))
+            }
+            .padding(14).well(radius: 10)
+            Text("\(roleName(invite.role)) invite, expires \(Manage.when(invite.expires)). Send them this line:")
+                .font(.system(size: 12)).foregroundStyle(GG.ink2)
+            CommandWell(text: invite.line ?? "ggd join \(code)")
+        }
+        .padding(16).raised()
+    }
+}
+
+private struct InviteRow: View {
+    @Environment(ManageModel.self) private var mm
+    var invite: Manage.Invite
+
+    var body: some View {
+        let expired = invite.expires < Date().timeIntervalSince1970
+        HStack(spacing: 12) {
+            Text(roleName(invite.role))
+                .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(GG.sage)
+                .padding(.horizontal, 9).padding(.vertical, 3)
+                .background(Capsule().fill(GG.sage.opacity(0.12)))
+            Text(invite.used == true ? "Used" : expired ? "Expired" : "Expires \(Manage.when(invite.expires))")
+                .font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+            Text(invite.id).font(GG.mono).foregroundStyle(GG.ink3)
+            Spacer()
+            Button("Revoke") { Task { await mm.revoke(invite) } }
+                .buttonStyle(GraphiteKey(compact: true))
+                .disabled(mm.working.contains("revoke-\(invite.id)"))
+        }
+        .padding(.horizontal, 14).frame(height: 46)
+        .raised(radius: 11)
+    }
+}
+
+// MARK: Join requests
+
+private struct RequestsSection: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        Pane(section: .requests, line: "People and machines that typed an invite code. Nothing happens until you approve.") {
+            if mm.requests.isEmpty {
+                Empty(symbol: "tray", text: "Nobody is waiting. Share an invite code to bring someone in.")
+            } else {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(mm.requests) { r in RequestRow(request: r) }
+                    }
+                    .padding(.vertical, 2).padding(.horizontal, 1)
+                }
+                .scrollClipDisabled()
+            }
+        }
+        .task { await mm.pollRequests() }
+    }
+}
+
+private struct RequestRow: View {
+    @Environment(ManageModel.self) private var mm
+    var request: Manage.Request
+
+    var body: some View {
+        @Bindable var mm = mm
+        let role = Binding(get: { mm.requestRoles[request.id] ?? "dev" }, set: { mm.requestRoles[request.id] = $0 })
+        let busy = mm.working.contains("request-\(request.id)")
+        HStack(spacing: 12) {
+            Image(systemName: request.isMachine ? "desktopcomputer" : "person.fill")
+                .font(.system(size: 15)).foregroundStyle(GG.ink2).frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(request.who).font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink).lineLimit(1)
+                Text(detail).font(.system(size: 12)).foregroundStyle(GG.ink2).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            RolePicker(role: role)
+            Button("Approve") { Task { await mm.approve(request) } }.buttonStyle(SilverKey())
+            Button("Deny") { Task { await mm.deny(request) } }.buttonStyle(GraphiteKey(compact: true))
+        }
+        .disabled(busy)
+        .padding(.horizontal, 14).frame(minHeight: 58)
+        .raised(radius: 11)
+    }
+
+    private var detail: String {
+        var parts = [request.isMachine ? "Machine" : "Person"]
+        if request.isMachine {
+            if let t = request.tags, !t.isEmpty { parts.append(t.joined(separator: ", ")) }
+        } else if let m = request.machine { parts.append(m) }
+        if let os = osName(request.os) { parts.append(os) }
+        parts.append(Manage.when(request.at))
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: People
+
+private struct PeopleSection: View {
+    @Environment(ManageModel.self) private var mm
+    @State private var removing: String?
+
+    var body: some View {
+        Pane(section: .people, line: "Everyone who may open the studio. A role change applies at once.") {
+            if let p = mm.people {
+                if p.people.isEmpty {
+                    Empty(symbol: "person.2", text: "Nobody has access yet. Make an invite to bring someone in.")
+                } else {
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            ForEach(p.people.keys.sorted(), id: \.self) { login in
+                                PersonRow(login: login, role: p.people[login] ?? "viewer", machines: machines(of: login, p)) { removing = login }
+                            }
+                            let own = p.devices.filter { $0.value.hasPrefix("machine:") }
+                            if !own.isEmpty {
+                                Text("Machines").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                                ForEach(own.keys.sorted(), id: \.self) { tag in
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "desktopcomputer").foregroundStyle(GG.ink2).frame(width: 22)
+                                        Text(own[tag]!.dropFirst("machine:".count)).font(.system(size: 13)).foregroundStyle(GG.ink)
+                                        Text(tag).font(GG.mono).foregroundStyle(GG.ink3)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 14).frame(height: 44).raised(radius: 11)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2).padding(.horizontal, 1)
+                    }
+                    .scrollClipDisabled()
+                }
+            } else if mm.errors[.people] == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 40)
+            }
+        }
+        .alert("Remove \(removing ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove", role: .destructive) { if let l = removing { Task { await mm.remove(l) } }; removing = nil }
+            Button("Cancel", role: .cancel) { removing = nil }
+        } message: {
+            Text("They lose access to the studio, and so do the machines claimed for them.")
+        }
+    }
+
+    private func machines(of login: String, _ p: Manage.People) -> [String] {
+        p.devices.filter { $0.value == login }.keys.sorted()
+    }
+}
+
+private struct PersonRow: View {
+    @Environment(ManageModel.self) private var mm
+    var login: String
+    var role: String
+    var machines: [String]
+    var onRemove: () -> Void
+
+    var body: some View {
+        let binding = Binding(get: { role }, set: { new in if new != role { Task { await mm.setRole(login, new) } } })
+        HStack(spacing: 12) {
+            Image(systemName: "person.fill").font(.system(size: 15)).foregroundStyle(GG.ink2).frame(width: 22)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(login).font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink).lineLimit(1)
+                if !machines.isEmpty {
+                    Label(machines.joined(separator: ", "), systemImage: "desktopcomputer")
+                        .font(.system(size: 12)).foregroundStyle(GG.ink2).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            RolePicker(role: binding, roles: [("viewer", "Viewer"), ("dev", "Dev"), ("owner", "Owner")])
+            Button("Remove", action: onRemove).buttonStyle(GraphiteKey(compact: true))
+        }
+        .disabled(mm.working.contains("person-\(login)"))
+        .padding(.horizontal, 14).frame(minHeight: 52)
+        .raised(radius: 11)
+    }
+}
+
+// MARK: Studio
+
+private struct StudioSection: View {
+    @Environment(ManageModel.self) private var mm
+    @Environment(SetupModel.self) private var setup
+
+    var body: some View {
+        Pane(section: .studio, line: "How the shared studio is doing, from ggd host status.") {
+            VStack(alignment: .leading, spacing: 16) {
+                if let lines = mm.status {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(lines) { l in
+                            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                                Circle().fill(l.warn ? GG.amber : GG.sage).frame(width: 6, height: 6).offset(y: -1)
+                                Text(l.text).font(.system(size: 13)).foregroundStyle(l.warn ? GG.amber : GG.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).raised()
+                } else if mm.errors[.studio] == nil {
+                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 40)
+                }
+                HStack(spacing: 10) {
+                    Button("Open the studio") { setup.openStudio() }.buttonStyle(SilverKey())
+                    Button("Check again") { Task { await mm.refresh(.studio) } }.buttonStyle(GraphiteKey())
+                }
+            }
+        }
+    }
+}
+
+// MARK: Settings
+
+private struct SettingsSection: View {
+    @Environment(ManageModel.self) private var mm
+
+    private static let agents: [(String, String)] = [
+        ("none", "None"), ("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini CLI"),
+        ("opencode", "OpenCode"), ("antigravity", "Antigravity"), ("hermes", "Hermes"),
+    ]
+
+    var body: some View {
+        Pane(section: .settings, line: "How your workspace opens. Each change is saved as you make it.") {
+            if let s = mm.settings {
+                VStack(spacing: 0) {
+                    row("Workspace layout") {
+                        Picker("Layout", selection: bind("layout", s.layout ?? "standard")) {
+                            Text("Minimal").tag("minimal"); Text("Standard").tag("standard"); Text("Verbose").tag("verbose")
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                    }
+                    divider
+                    row("Window mode") {
+                        Picker("Window", selection: bind("window", s.window ?? "half")) {
+                            Text("Beside you").tag("half"); Text("Its own window").tag("full")
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 250)
+                    }
+                    divider
+                    row("Default agent") {
+                        Picker("Agent", selection: bind("agent", s.agent ?? "none")) {
+                            ForEach(Self.agents, id: \.0) { Text($0.1).tag($0.0) }
+                        }.labelsHidden().frame(width: 160)
+                    }
+                    divider
+                    row("Bypass permissions", note: "Starts the agent without its permission prompts.") {
+                        Toggle("Bypass permissions", isOn: flag("bypass", s.bypass ?? false)).labelsHidden().toggleStyle(.switch)
+                    }
+                    divider
+                    row("Keep other tools' panes out of the workspace window") {
+                        Toggle("Keep other tools' panes out of the workspace window", isOn: flag("ownWindows", s.ownWindows ?? true)).labelsHidden().toggleStyle(.switch)
+                    }
+                }
+                .padding(.horizontal, 16).raised()
+            } else if mm.errors[.settings] == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 40)
+            }
+        }
+    }
+
+    private var divider: some View { Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1) }
+
+    private func row<C: View>(_ title: String, note: String? = nil, @ViewBuilder _ control: () -> C) -> some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13)).foregroundStyle(GG.ink).fixedSize(horizontal: false, vertical: true)
+                if let note { Text(note).font(.system(size: 11.5)).foregroundStyle(GG.ink3) }
+            }
+            Spacer(minLength: 12)
+            control()
+        }
+        .frame(minHeight: 50).padding(.vertical, 4)
+    }
+
+    private func bind(_ key: String, _ value: String) -> Binding<String> {
+        Binding(get: { value }, set: { new in if new != value { Task { await mm.set(key, new) } } })
+    }
+
+    private func flag(_ key: String, _ value: Bool) -> Binding<Bool> {
+        Binding(get: { value }, set: { new in if new != value { Task { await mm.set(key, new ? "true" : "false") } } })
+    }
+}

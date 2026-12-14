@@ -297,7 +297,7 @@ public sealed class UpgradeModel
         {
             var a = await EngineInstall.RegisterAsync();
             TakeAgent(a);
-            InstallError = a.Answered ? null : a.Message;
+            InstallError = a.Failure ?? (a.Answered ? null : a.Message);
         }
         finally { Connecting = false; }
         await RefreshEngineAsync();

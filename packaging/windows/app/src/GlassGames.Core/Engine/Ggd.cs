@@ -74,9 +74,12 @@ public static class Ggd
         return list;
     }
 
-    public static async Task<JsonElement> CallAsync(params string[] args)
+    public static Task<JsonElement> CallAsync(params string[] args) => CallAsync(TimeSpan.FromSeconds(60), args);
+
+    /// <summary>The same with its own time limit (a clone may take 30 minutes: ggd allows it). A run that hits it is killed and says so.</summary>
+    public static async Task<JsonElement> CallAsync(TimeSpan timeout, params string[] args)
     {
-        var r = await Runner.RunAsync(Exe, CallArgs(args), timeout: TimeSpan.FromSeconds(60));
+        var r = await Runner.RunAsync(Exe, CallArgs(args), timeout: timeout);
         return ManageJson.Object(r.Code, r.Out, r.Err);
     }
 }

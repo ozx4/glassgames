@@ -55,19 +55,24 @@ public abstract record GameSource
     public IReadOnlyList<string> Args(string name)
     {
         var a = new List<string> { "games", "add" };
+        // A value that starts with a dash ("--" as a name) is joined to its flag, so it is never read as the end of the options.
+        void Opt(string flag, string value)
+        {
+            if (value.StartsWith('-')) a.Add($"{flag}={value}"); else a.AddRange([flag, value]);
+        }
         switch (this)
         {
-            case Folder f: a.AddRange(["--folder", f.Path]); break;
+            case Folder f: Opt("--folder", f.Path); break;
             case NewLocal: a.Add("--new"); break;
-            case GitHub g: a.AddRange(["--github", g.RepoName]); break;
+            case GitHub g: Opt("--github", g.RepoName); break;
             case NewGitHub n:
-                a.AddRange(["--new-github", n.RepoName]);
+                Opt("--new-github", n.RepoName);
                 if (n.IsPublic) a.Add("--public");
                 var d = n.Description.Trim();
-                if (d.Length > 0) a.AddRange(["--description", d.Length > 350 ? d[..350] : d]);
+                if (d.Length > 0) Opt("--description", GamesJson.Cut(d, 350));
                 break;
         }
-        if (name.Trim() is { Length: > 0 } nm) a.AddRange(["--name", nm]);
+        if (name.Trim() is { Length: > 0 } nm) Opt("--name", nm);
         return a;
     }
 
@@ -205,9 +210,17 @@ public static class GamesJson
     public static string Initials(string name)
     {
         var words = Regex.Split(name.ToUpperInvariant(), "[^\\p{L}\\p{N}]+").Where(w => w.Length > 0).ToList();
-        if (words.Count >= 2) return words[0][..1] + words[1][..1];
-        var w0 = words.FirstOrDefault() ?? "GG";
-        return w0.Length > 2 ? w0[..2] : w0;
+        if (words.Count >= 2) return Cut(words[0], 1) + Cut(words[1], 1);
+        return Cut(words.FirstOrDefault() ?? "GG", 2);
+    }
+
+    /// <summary>The first <paramref name="n"/> characters as a person counts them (text elements: a surrogate pair is never split).</summary>
+    public static string Cut(string s, int n)
+    {
+        var e = StringInfo.GetTextElementEnumerator(s);
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < n && e.MoveNext(); i++) sb.Append((string)e.Current);
+        return sb.ToString();
     }
 
     /// <summary>An ISO 8601 time from ggd ("2026-12-14T09:30:00.000Z"), as Unix seconds.</summary>

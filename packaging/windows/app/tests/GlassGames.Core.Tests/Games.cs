@@ -60,6 +60,21 @@ internal static class GamesTests
         T.Check(GitHubError.Plain("fatal: destination path 'x' already exists and is not an empty directory.").StartsWith("There is already a different folder"), "a folder that is in the way");
         T.Check(GitHubError.Plain("boom\nsecond").StartsWith("GitHub said: boom"), "anything else says GitHub's first line");
 
+        // A name that is a bare "--" stays joined to its flag; descriptions and initials are cut by text elements.
+        T.Check(new GameSource.NewLocal().Args("--").SequenceEqual(["games", "add", "--new", "--name=--"]) && new GameSource.Folder("-x").Args("").SequenceEqual(["games", "add", "--folder=-x"]), "add: a value that starts with a dash is joined to its flag");
+        T.Check(Ggd.CallArgs(new GameSource.NewLocal().Args("--")).SequenceEqual(["games", "add", "--new", "--name=--", "--json"]), "and --json is still added at the end");
+        var pair = "\U0001F600";
+        T.Check(GamesJson.Cut(pair + pair, 1) == pair && GamesJson.Cut(pair + "ab", 2) == pair + "a" && GamesJson.Cut("é", 2) == "é", "cuts never split a surrogate pair");
+        T.Check(new GameSource.NewGitHub("a/b", false, new string('x', 349) + pair + "yy").Args("").Last() == new string('x', 349) + pair, "a description cut at 350 keeps whole characters");
+        T.Check(GlassGames.Setup.GameName.IsRepo("a/b") && !GlassGames.Setup.GameName.IsRepo("a/b\n"), "a repo name with a trailing newline is not a repo");
+
+        // Every answer is the last stdout line that begins with "{": a progress line before it, errors included.
+        var cloned = "Cloned a/b into D\n{\"added\":\"b\",\"name\":\"B\",\"repo\":null,\"github\":\"a/b\"}\n";
+        T.Check(ManageJson.Object(0, cloned, "").GetProperty("added").GetString() == "b", "a progress line before the JSON doesn't break the answer");
+        try { ManageJson.Object(1, "Cloning…\n{\"error\":\"Repository not found\"}\n", ""); T.Check(false, "error"); } catch (GgdException e) { T.Check(e.Message == "Repository not found", "an error answer after a progress line is read"); }
+        try { ManageJson.Object(124, "", "timed out"); T.Check(false, "124"); } catch (GgdException e) { T.Check(e.Message == ManageJson.TookTooLong, "a run that hit its time limit says it took too long"); }
+        T.Check(ManageModel.AddTimeout == TimeSpan.FromMinutes(30), "adding a game gets the 30 minutes ggd allows a clone");
+
         // The tabs (docs/studio-manager.md).
         T.Check(string.Join(",", Sections.Host.Select(s => s.Title())) == "Games,Engine,Invites,Join requests,People,Studio,Settings" && string.Join(",", Sections.Joined.Select(s => s.Title())) == "Engine,Studio,Settings", "the Manage window's tabs, as the spec has them");
         T.Check(Sections.Parse("engine") == Section.Engine && Sections.Parse("games") == Section.Games && Sections.Parse("nope") is null, "GG_MANAGE names the new tabs");

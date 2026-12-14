@@ -27,6 +27,8 @@ public sealed partial class ManageModel
     /// <summary>Counts up when ggd drew a thumbnail again, so the cards load the new picture.</summary>
     public int ThumbRev { get; private set; }
     private bool _drawing;
+    /// <summary>ggd allows a clone 30 minutes.</summary>
+    public static readonly TimeSpan AddTimeout = TimeSpan.FromMinutes(30);
 
     /// <summary>The game the studio opens on without being told (the one opened last), else the first.</summary>
     public Game? CurrentGame => Games.FirstOrDefault(g => g.Current) ?? Games.FirstOrDefault();
@@ -140,7 +142,12 @@ public sealed partial class ManageModel
         Assets = [];
         Notify();
         if (Fake) return;
-        if (await TryAsync(async () => GamesJson.DecodeOptions(await Ggd.CallAsync("games", "settings", "--", g.Id))) is { } opts) GameOptions = opts;
+        try { GameOptions = GamesJson.DecodeOptions(await Ggd.CallAsync("games", "settings", "--", g.Id)); }
+        catch (GgdException e)
+        {
+            // No options, no panel: say why instead of a gear that does nothing.
+            if (GameOptions is null) { Editing = null; Errors[Section.Games] = $"Couldn't read this game's settings: {e.Message}"; Notify(); return; }
+        }
         if (await TryAsync(async () => GamesJson.DecodeAssets(await Ggd.CallAsync("games", "assets", "--", g.Id))) is { } list) Assets = list;
         Notify();
     }
@@ -222,14 +229,15 @@ public sealed partial class ManageModel
         if (Fake) return;
         try
         {
-            var o = await Ggd.CallAsync([.. p.Source.Args(p.Name)]);
+            var o = await Ggd.CallAsync(AddTimeout, [.. p.Source.Args(p.Name)]);
             Pending.Remove(p);
             await RefreshGamesAsync();
             if (o.TryGetProperty("added", out var a) && a.ValueKind == JsonValueKind.String && a.GetString() is { } id) await ImportGameAsync(id);
         }
         catch (GgdException e)
         {
-            p.Failure = p.Source.Repo is not null ? GitHubError.Plain(e.Message, p.Source.Repo) : e.Message;
+            p.Failure = e.Message == ManageJson.TookTooLong ? "That took too long (over 30 minutes), so it was stopped. A partly copied folder may be left in ~\\GlassGames: remove it, then try again."
+                : p.Source.Repo is not null ? GitHubError.Plain(e.Message, p.Source.Repo) : e.Message;
             Notify();
         }
     }

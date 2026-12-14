@@ -300,7 +300,12 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
         row.Children.Add(Tile(chosen is null, "Automatic: the first scene, else the first animation", auto, () => _ = mm.SetGameAsync(g.Id, "hero", null)));
         foreach (var a in mm.Assets)
         {
-            FrameworkElement pic = File.Exists(a.Path) ? new Image { Stretch = Stretch.Uniform, Source = new BitmapImage { UriSource = new Uri(a.Path), CreateOptions = BitmapCreateOptions.IgnoreImageCache } } : new Border();
+            FrameworkElement pic = new Border();
+            if (File.Exists(a.Path))
+            {
+                try { pic = new Image { Stretch = Stretch.Uniform, Source = new BitmapImage { UriSource = new Uri(a.Path), CreateOptions = BitmapCreateOptions.IgnoreImageCache } }; }
+                catch (UriFormatException) { }
+            }
             var key = a.Key;
             row.Children.Add(Tile(chosen == a.Key, a.Name, pic, () => _ = mm.SetGameAsync(g.Id, "hero", key)));
         }

@@ -22,7 +22,7 @@ import { parseGltf, parseObj, renderMesh, modelIcon } from "./model.ts";
 import { drawLine, openFont, type Font } from "./ttf.ts";
 
 /** Bump when what the scanner makes from a file changes: the cache and the hub's cached manifests are then not reused. */
-export const SCANNER_REV = 1;
+export const SCANNER_REV = 2;
 
 export const LIMITS = {
   /** Files looked at in all. */
@@ -32,7 +32,7 @@ export const LIMITS = {
   /** Assets per kind. */
   perKind: { image: 700, font: 120, audio: 300, model: 200, other: 0 } as Record<string, number>,
   /** The longest side of a picture in the manifest: bigger ones are scaled down to this. */
-  side: 64,
+  side: 128,
   /** Frames in one animation. */
   frames: 96,
   /** The pixels of every frame together (the spec allows 64 MiB). */

@@ -609,8 +609,11 @@ function rawRows(mode: Mode): Row[] {
       // A heading with nothing under it (the scenes' heading, here) is left out.
       return raw.filter((r, i) => !r.header || (raw[i + 1] && !raw[i + 1].header));
     }
-    case "scenes":
-      return scenes().map((s) => ({ label: s.name, key: s.key, note: `${(s.count / s.fps).toFixed(1)}s` }));
+    case "scenes": {
+      const list = scenes().map((s) => ({ label: s.name, key: s.key, note: `${(s.count / s.fps).toFixed(1)}s` }));
+      // Art that came from the importer's scanner (or any source) with no scenes says so, instead of an empty pane.
+      return list.length ? list : [{ label: st.loaded ? "No scenes yet" : sources?.find(srcId) ? "Loading…" : "No art source yet", key: "none" }];
+    }
     case "code": {
       const rows: Row[] = [];
       let dir = "";
@@ -1348,7 +1351,7 @@ function inspectorLines(): string[] {
     }
     case "scenes": {
       const s = curScene();
-      if (!s) return ["Pick a scene."];
+      if (!s) return [scenes().length ? "Pick a scene." : st.loaded ? `${fg(C.muted)}No scenes yet. Scenes come from a game's own art command (docs/spec/assets-1.md); Assets has what the scanner found.${RESET}` : ""];
       const L = layout();
       const here = [...s.markers].reverse().find((m) => m.frame <= st.scene.frame);
       return [

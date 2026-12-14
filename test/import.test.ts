@@ -262,3 +262,41 @@ test("autoImport runs once and never throws", async () => {
   assert.equal(await autoImport("/nonexistent/hub.json"), undefined);
   assert.ok(MCP_GAME_IMPORT);
 });
+
+// ---------- the Assets view of a scanner manifest ----------
+
+import { animBox, loadAssets } from "../src/view/model.ts";
+import { animPicture } from "../src/view/draw.ts";
+import { fitZoom, picture, shrinkToFit } from "../src/studio/term.ts";
+
+const bmp24 = (w: number, h: number): Buffer => {
+  const stride = Math.ceil((w * 3) / 4) * 4;
+  const b = Buffer.alloc(54 + stride * h);
+  b.write("BM", 0); b.writeUInt32LE(b.length, 2); b.writeUInt32LE(54, 10); b.writeUInt32LE(40, 14); b.writeInt32LE(w, 18); b.writeInt32LE(h, 22); b.writeUInt16LE(1, 26); b.writeUInt16LE(24, 28);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) b.set([200, 80, 40], 54 + y * stride + x * 3);
+  return b;
+};
+
+test("the Assets list has a row for every font sample and the BMP, and no picture is wider than its pane", () => {
+  const r = tmp();
+  put(r, "Content/Fonts/Hud.spritefont", "<XnaContent><Asset><FontName>Nonexistent Face</FontName><Size>22</Size></Asset></XnaContent>");
+  put(r, "Content/Fonts/Title.spritefont", "<XnaContent><Asset><FontName>Other Face Bold Display</FontName><Size>52</Size><Style>Bold</Style></Asset></XnaContent>");
+  put(r, "Icon.bmp", bmp24(256, 256));
+  const m = validateManifest(JSON.parse(JSON.stringify(scanRepo(r, { noCache: true }).manifest)));
+  const assets = loadAssets(m);
+  const rows = assets.items.flatMap((i) => (i.kind === "header" ? [`# ${i.label}`] : i.kind === "anim" ? [i.anim.name] : []));
+  assert.equal(rows.filter((x) => !x.startsWith("#")).length, 3, rows.join(" | "));
+  assert.ok(rows.some((x) => x.startsWith("Icon.bmp")));
+  const caps = { kitty: false, cellW: 8, cellH: 16 };
+  const region = { row: 2, col: 37, cols: 113, rows: 38 };
+  for (const it of assets.items) {
+    if (it.kind !== "anim") continue;
+    const box = animBox(it.anim);
+    const pic = animPicture(assets, it.anim, { variant: 0, frame: 0, zoom: fitZoom(caps, region, box.w, box.h, 8), mirror: false, onion: false, ground: "dark" }, box);
+    const drawn = picture(caps, region, pic, 1);
+    // Every drawn line stays inside the region: a wider one would wrap over the list in a terminal.
+    for (const line of drawn.split("\x1b[").filter((x) => x.includes("▀"))) assert.ok([...line.replace(/\x1b\[[0-9;]*m/g, "").replace(/^[0-9;]*H/, "")].filter((c) => c === "▀").length <= region.cols, it.anim.name);
+  }
+  const big = shrinkToFit({ w: 400, h: 50, rgb: new Uint8Array(400 * 50 * 3) }, 100, 80);
+  assert.ok(big.w <= 100 && big.h <= 80);
+});

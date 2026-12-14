@@ -892,3 +892,11 @@ export async function unlockLicense(e: EngineEnv, o: { cfg: StoreCfg; licenseFil
   }
   return { ok: true, action: "unlocked", kind: lic.kind, message: lic.kind === "membership" ? "GlassGames Member unlocked." : "GlassGames Engine unlocked." };
 }
+
+/** Removes a saved license of one kind from where the apps keep it (the engine, if installed, stays). */
+export function forgetLicense(e: EngineEnv, kind: string | undefined): { ok: boolean; action: "forgot" | "refused"; message: string } {
+  const c = savedLicenseFiles(e.platform, e.home, e.env).find((x) => x.kind === kind);
+  if (!c) return { ok: false, action: "refused", message: "Say which: --kind engine or --kind membership." };
+  fs.rmSync(c.file, { force: true });
+  return { ok: true, action: "forgot", message: kind === "membership" ? "The membership was removed from this computer." : "The license was removed from this computer." };
+}

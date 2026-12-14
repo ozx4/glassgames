@@ -5,14 +5,15 @@
 //   ggd engine update  [--license-file F|-] [--yes] [--json]           the same verified path, when the store has a newer one
 //   ggd engine remove  [--yes] [--json]                                take it away (folder, link, PATH entry, MCP registration)
 //   ggd engine register [--yes] [--json]                               register the engine's MCP server with your coding agent
+//   ggd engine forget  --kind engine|membership [--json]               remove that saved license from this computer
 //   ggd engine unlock  [--license-file F|-] [--json]                   check a pasted license with the store and save it where the apps keep theirs
 //
 // The license is read from the app's saved copy (or a file, or stdin with `-`), never from the command line. Purchases are
 // made in the GlassGames app or on the site, not here. Nothing downloads without --yes (or a terminal's yes); the agent's MCP
 // server is registered only with --mcp (or a terminal's yes).
-import { engineStatus, installEngine, realEngineEnv, registerCommand, removeEngine, storeConfig, unlockLicense } from "./engine_install.ts";
+import { engineStatus, installEngine, realEngineEnv, registerCommand, forgetLicense, removeEngine, storeConfig, unlockLicense } from "./engine_install.ts";
 
-export const ENGINE_OPTIONS = ["license-file", "yes", "mcp", "json", "test-pubkey"];
+export const ENGINE_OPTIONS = ["license-file", "kind", "yes", "mcp", "json", "test-pubkey"];
 
 export async function engineCommand(pos: string[], opt: Record<string, string | true>): Promise<number> {
   const unknown = Object.keys(opt).find((k) => !ENGINE_OPTIONS.includes(k));
@@ -41,6 +42,11 @@ export async function engineCommand(pos: string[], opt: Record<string, string | 
       print(r, r.message);
       return r.ok ? 0 : 1;
     }
+    if (sub === "forget") {
+      const r = forgetLicense(e, typeof opt.kind === "string" ? opt.kind : undefined);
+      print(r, r.message);
+      return r.ok ? 0 : 1;
+    }
     if (sub === "remove") {
       const r = await removeEngine(e, yes);
       print(r, r.message);
@@ -51,7 +57,7 @@ export async function engineCommand(pos: string[], opt: Record<string, string | 
       print(r, r.message);
       return r.ok ? 0 : 1;
     }
-    throw new Error("ggd engine install|status|update|remove|register|unlock");
+    throw new Error("ggd engine install|status|update|remove|register|unlock|forget");
   } catch (err) {
     const msg = (err as Error).message;
     if (json) console.log(JSON.stringify({ ok: false, action: "refused", message: msg }));

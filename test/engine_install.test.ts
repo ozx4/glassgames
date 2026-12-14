@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { realSetupRun, type SetupRun } from "../src/setup_run.ts";
 import {
   PRODUCTION, PRODUCTION_STORE, RELEASE_KEY_PEM, checkFresh, checkListing, compareVersions, downloadBundle, editPathValue, engineStatus, installEngine, layout, platformId, readCurrent, readSeen,
-  registerCommand, removeEngine, signerMatches, storeConfig, unlockLicense, verifyManifest, type EngineEnv, type StoreCfg, type Trust,
+  registerCommand, removeEngine, forgetLicense, signerMatches, storeConfig, unlockLicense, verifyManifest, type EngineEnv, type StoreCfg, type Trust,
 } from "../src/engine_install.ts";
 
 // A fake store: the manifest endpoint and the download endpoint, authorized by license; everything signed with a test P-256 key.
@@ -686,4 +686,15 @@ test("status carries what a License row needs, read from the saved license's pay
   saveLicense(g, "ggm1." + b64u({ v: 1, product: "glassgames-membership", plan: "annual", member: "abc123", iat: 5, exp: NOW_SEC + 9 }) + ".c2ln", "membership-license");
   const t = await engineStatus(g.e, { cfg: CFG });
   assert.deepEqual([t.purchase, t.plan, t.issuedAt, t.expires], ["abc123", "annual", 5, NOW_SEC + 9]);
+});
+
+test("forget removes only the named kind's saved license", () => {
+  const fx = fixture();
+  saveLicense(fx);
+  saveLicense(fx, MEMBER(NOW_SEC + 5), "membership-license");
+  assert.equal(forgetLicense(fx.e, undefined).ok, false);
+  assert.equal(forgetLicense(fx.e, "membership").ok, true);
+  const dir = path.join(fx.home, ".config", "glassgames");
+  assert.equal(fs.existsSync(path.join(dir, "membership-license")), false);
+  assert.ok(fs.existsSync(path.join(dir, "engine-license")));
 });

@@ -10,6 +10,7 @@ ggd engine update  [--license-file F|-] [--yes] [--json]
 ggd engine remove  [--yes] [--json]
 ggd engine register [--yes] [--json]     # register the engine's MCP server with Claude Code
 ggd engine unlock  [--license-file F|-] [--json]   # check a pasted license with the store, and save it where the apps keep theirs
+ggd engine forget  --kind engine|membership [--json]   # remove that saved license from this computer (an installed engine stays)
 ```
 
 - **The license** is read from the app's saved copy (macOS `~/Library/Application Support/GlassGames`, Windows

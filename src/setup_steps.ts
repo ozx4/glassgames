@@ -123,6 +123,8 @@ export interface Facts {
   tags?: string[];
   authKey?: boolean;
   gh?: "missing" | "signed-out" | "ok";
+  /** The computer's platform (process.platform), where what setup says to do differs by it. */
+  platform?: NodeJS.Platform;
   invited?: string[];
   /** Both sides. */
   claude?: boolean;
@@ -151,6 +153,13 @@ export const invitees = (people: Record<string, Role>): string[] => Object.entri
 
 /** One argument as a POSIX shell reads it: bare when it is safe, else single-quoted. */
 export const quote = (s: string): string => (/^[\w@./:=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+/**
+ * What to say when gh is missing. On Windows the installer carries it (ggd\gh\bin, beside ggd.exe), so nobody goes to
+ * download it: a missing one means a damaged install, and running the installer again puts it back.
+ */
+export const ghMissing = (f: Pick<Facts, "platform">): string =>
+  f.platform === "win32" ? "gh is missing: the GlassGames installer carries it, so run GlassGames Setup (or its .msi) again to put it back" : "gh isn't installed (https://cli.github.com)";
 
 export function plan(f: Facts): Step[] {
   const a = f.answers;
@@ -230,7 +239,7 @@ export function plan(f: Facts): Step[] {
     else if (!invitees(who).length) add("github-invites", "done", "nobody to invite");
     else if (!todo.length) add("github-invites", "done", "every person is invited");
     else if (!f.githubKnown) add("github-invites", "skipped", "local: the game isn't on GitHub");
-    else if (f.gh !== "ok") add("github-invites", "blocked", f.gh === "missing" ? "gh isn't installed (https://cli.github.com)" : "gh isn't signed in: gh auth login", "gh auth login");
+    else if (f.gh !== "ok") add("github-invites", "blocked", f.gh === "missing" ? ghMissing(f) : "gh isn't signed in: gh auth login", "gh auth login");
     else add("github-invites", "needed", `to invite: ${todo.join(", ")} (outward: needs --invite-github, or a yes each in a terminal)`, cmd("github-invites", "--invite-github"));
 
     // A share is for people on other tailnets: co-devs. Owners, like the GitHub invites, get none.
@@ -269,7 +278,7 @@ export function plan(f: Facts): Step[] {
   if (f.cloneIsGit) add("clone", "done", a.dir ?? "the clone exists");
   else if (a.cloneRepo?.startsWith("studio:") && a.joinToken) add("clone", "blocked", "the studio shares the game: it waits for your host to let you in");
   else if (!a.cloneRepo) add("clone", "needed", "the game's repo isn't chosen", cmd("clone", "--repo <owner/name>   (or --new-workspace)"));
-  else if (!a.cloneRepo.startsWith("studio:") && f.gh !== "ok") add("clone", "blocked", f.gh === "missing" ? "gh isn't installed (https://cli.github.com)" : "gh isn't signed in: gh auth login (and accept the repo invite from GitHub)", "gh auth login");
+  else if (!a.cloneRepo.startsWith("studio:") && f.gh !== "ok") add("clone", "blocked", f.gh === "missing" ? ghMissing(f) : "gh isn't signed in: gh auth login (and accept the repo invite from GitHub)", "gh auth login");
   else if (a.cloneRepo.startsWith("studio:") && !f.hostReachable) add("clone", "blocked", "the studio shares the game: it needs the studio's machine on your tailnet first");
   else add("clone", "needed", `${a.cloneRepo} isn't cloned`, cmd("clone", `--repo ${a.cloneRepo}${a.dir ? ` --dir ${quote(a.dir)}` : ""}`));
 

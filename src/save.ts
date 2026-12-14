@@ -28,6 +28,16 @@ export function gitBin(env: NodeJS.ProcessEnv = process.env, exe = process.execP
   return exists(beside) ? beside : "git";
 }
 
+/**
+ * gh: GH_BIN, else the copy that came with GlassGames when there is one (the Windows installer carries it beside ggd.exe, in
+ * gh\\bin\\gh.exe, so a person never downloads it), else the gh on the PATH.
+ */
+export function ghBin(env: NodeJS.ProcessEnv = process.env, exe = process.execPath, exists = fs.existsSync): string {
+  if (env.GH_BIN) return env.GH_BIN;
+  const beside = path.join(path.dirname(exe), "gh", "bin", process.platform === "win32" ? "gh.exe" : "gh");
+  return exists(beside) ? beside : "gh";
+}
+
 /** ssh for the studio: its host key learned the first time (Tailscale SSH: no keys of the person's own), then checked. */
 const SSH = "ssh -o StrictHostKeyChecking=accept-new";
 

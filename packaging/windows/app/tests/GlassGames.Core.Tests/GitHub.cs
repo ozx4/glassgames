@@ -47,6 +47,13 @@ internal static class GitHub
         }
         finally { GgEnv.Get = oldGet; GitHubCli.Locate = oldLocate; }
 
+        // gh comes with GlassGames (the installer puts it in ggd\\gh\\bin): found there first, so a person never fetches it.
+        var bundled = Path.Combine(Installer.BinDir, "gh", "bin", "gh.exe");
+        T.Check(Tools.Gh(@"C:\Tools", p => p == bundled || (p.StartsWith(@"C:\Tools") && p.EndsWith("gh.exe"))) == bundled, "github: the gh the installer carries is used before one on the PATH");
+        T.Check(Tools.Gh(@"C:\Tools", p => p.StartsWith(@"C:\Tools") && p.EndsWith("gh.exe")) is { } own && own.StartsWith(@"C:\Tools"), "github: with no bundled gh, the person's own is still found");
+        T.Check(Tools.Gh(@"C:\Tools", _ => false) is null, "github: no gh anywhere is null");
+        T.Check(Tools.Look(Side.Host, @"C:\Tools", _ => false).All(t => t.Id != "gh"), "github: gh is not in the tools list (it comes with GlassGames)");
+
         // Run with an array of arguments, never from the current folder, no positional taken from a person's words.
         var psi = GitHubCli.Login.Start(@"C:\Tools\gh.exe");
         T.Check(psi.ArgumentList.SequenceEqual(["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"]) && psi.Arguments.Length == 0, "github: the sign-in's arguments are an array");
@@ -108,7 +115,7 @@ internal static class GitHub
             GitHubCli.Locate = () => null;
             var none = new SetupModel(AppSettings.Memory());
             await none.CheckGitHubAsync();
-            T.Check(none.Gh == SetupModel.GitHubState.Missing, "github: no gh shows where to get it");
+            T.Check(none.Gh == SetupModel.GitHubState.Missing, "github: with no gh at all the picker says the install is damaged (there is nothing to go and get)");
             T.Check((await GitHubCli.ReposAsync()).Count == 0 && (await GitHubCli.OwnersAsync()).Count == 0 && !await GitHubCli.SignedInAsync(), "github: with no gh, nothing is listed and nobody is signed in");
         }
         finally { GitHubCli.Exec = oldExec; GitHubCli.Locate = oldLocate; }

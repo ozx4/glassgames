@@ -36,13 +36,13 @@ internal static class Setup
         // Programs, found the way a terminal would find them.
         static bool Has(string p) => p.EndsWith("git.exe") || p.EndsWith("tailscale.exe") || p.EndsWith("claude.cmd");
         var tools = Tools.Look(Side.Host, @"C:\bin;C:\other", Has);
-        T.Check(tools.Count == 5 && tools.Single(t => t.Id == "git").Found && tools.Single(t => t.Id == "claude").Found && !tools.Single(t => t.Id == "docker").Found, "tools are found by name on the PATH, with .exe, .cmd or .bat");
+        T.Check(tools.Count == 4 && tools.Single(t => t.Id == "git").Found && tools.Single(t => t.Id == "claude").Found && !tools.Single(t => t.Id == "docker").Found, "tools are found by name on the PATH, with .exe, .cmd or .bat");
         T.Check(Tools.Look(Side.Join, "", _ => false).All(t => t.Need != Tool.Needs.Host), "a joiner is not asked for Docker");
         T.Check(Tools.Which("x", @"C:\a;C:\b", [@"C:\fallback\x.exe"], p => p == @"C:\fallback\x.exe") == @"C:\fallback\x.exe", "a program is looked for at its usual place when it isn't on the PATH");
 
         // PATH edits.
         T.Check(PathEdit.With(@"C:\a;C:\b", @"C:\ggd") == @"C:\a;C:\b;C:\ggd" && PathEdit.With(@"C:\a;C:\GGD\", @"C:\ggd") is null && PathEdit.With("", @"C:\ggd") == @"C:\ggd" && PathEdit.With(@"C:\a;", @"C:\ggd") == @"C:\a;C:\ggd", "ggd's folder is added to the PATH once");
-        T.Check(PathEdit.ForChild(@"C:\a;C:\ggd;C:\b", @"C:\ggd") == @"C:\a;C:\b;C:\ggd;" + Path.Combine(@"C:\ggd", "git", "cmd"), "a child's PATH keeps the person's own first and ggd's folder and its git at the end");
+        T.Check(PathEdit.ForChild(@"C:\a;C:\ggd;C:\b", @"C:\ggd") == @"C:\a;C:\b;C:\ggd;" + Path.Combine(@"C:\ggd", "git", "cmd") + ";" + Path.Combine(@"C:\ggd", "gh", "bin"), "a child's PATH keeps the person's own first and ggd's folder, its git and its GitHub CLI at the end");
 
         // The pending purchases.
         var tp = DateTimeOffset.FromUnixTimeSeconds(1_790_000_000);

@@ -363,6 +363,16 @@ test("join --new-workspace: a local workspace instead of a clone, and the worksp
   assert.equal(JSON.parse(fs.readFileSync(h.deps.settingsFile, "utf8")).repo, dir);
 });
 
+test("a missing gh: on Windows the installer carries it (so it says to run the installer again), elsewhere it names where to get it", () => {
+  const j = (platform: NodeJS.Platform): Facts => ({ mode: "join", answers: { host: "glassgames", cloneRepo: "o/r", dir: "/c/r" }, marks: {}, config: "missing", claude: false, tailscale: "ok", hostReachable: true, gh: "missing", platform });
+  const win = plan(j("win32")).find((s) => s.id === "clone")!;
+  assert.equal(win.status, "blocked");
+  assert.match(win.detail, /GlassGames installer carries it/);
+  assert.ok(!win.detail.includes("cli.github.com"), "nobody is sent to download it on Windows");
+  const mac = plan(j("darwin")).find((s) => s.id === "clone")!;
+  assert.match(mac.detail, /cli\.github\.com/);
+});
+
 test("the join plan: tailscale, the share, the clone, the workspace, the check", () => {
   const j = (f: Partial<Facts> = {}): Facts => ({ mode: "join", answers: { host: "glassgames", cloneRepo: "o/r", dir: "/c/r" }, marks: {}, config: "missing", claude: false, ...f });
   let by = Object.fromEntries(plan(j({ tailscale: "missing" })).map((s) => [s.id, s]));

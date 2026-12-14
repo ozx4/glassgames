@@ -145,7 +145,7 @@ internal sealed class EngineFoot(UpgradeModel um)
         var never = new CheckBox { Content = "Never ask again", FontSize = 12, Foreground = G.Ink2, MinWidth = 0 };
         var s = new StackPanel { Spacing = 10, Padding = new Thickness(16), Width = 270 };
         s.Children.Add(G.TwoTone("GlassGames ", "Engine", 14));
-        s.Children.Add(Parts.VStack(4, G.Text("A real game engine your coding agent drives, start to finish.", 12, G.Ink2, wrap: true), G.Text("Deterministic, with replays. $5, once.", 12, G.Ink2, wrap: true)));
+        s.Children.Add(Parts.VStack(4, G.Text("A real game engine your coding agent drives, start to finish.", 12, G.Ink2, wrap: true), G.Text("With the GlassGames Pack. $5, once.", 12, G.Ink2, wrap: true)));
         var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 2, 0, 0) };
         keys.Children.Add(G.Key("Buy", () => { um.PitchOpen = false; um.Open(Plan.Engine); }, G.KeyKind.Silver));
         keys.Children.Add(G.Key("No Thanks", () => um.PutAway(never.IsChecked == true), G.KeyKind.Graphite));

@@ -29,11 +29,11 @@ Title "Engine"; the line under it: "A game engine your coding agent drives, star
 ### Not bought
 
 - What it gives, these four lines exactly (each is true of the engine today; see `docs/engine.md`):
-  - "Deterministic, with replays you can verify"
-  - "An MCP server your coding agent drives"
-  - "A headless runner, with screenshots"
   - "2D, isometric, hex and 3D games, in any language"
-- "$5, once." and the actions "Buy GlassGames Engine" (the purchase panel on the engine plan), "Become a member" (the panel
+  - "The GlassGames Pack: over 100 ready-made pieces"
+  - "An MCP server your coding agent drives, with screenshots"
+  - "Deterministic, with replays you can verify"
+- "$5, once: the engine and the GlassGames Pack." and the actions "Buy GlassGames Engine" (the purchase panel on the engine plan), "Become a member" (the panel
   on the annual plan) and "I have a license" (paste a `gge1.…` or `ggm1.…` key, then Unlock).
 - The terminal has no checkout: `b` opens `{site}/engine/` in the browser and prints the address, and `p` asks for a pasted
   key, which `ggd engine unlock --license-file - --json` checks with the store and saves where the apps keep it.

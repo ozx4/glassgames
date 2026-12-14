@@ -25,10 +25,10 @@ private struct NotBought: View {
     @Environment(UpgradeModel.self) private var um
 
     private let points: [(String, String)] = [
-        ("equal.circle", "Deterministic, with replays you can verify"),
-        ("terminal", "An MCP server your coding agent drives"),
-        ("camera", "A headless runner, with screenshots"),
         ("cube", "2D, isometric, hex and 3D games, in any language"),
+        ("shippingbox", "The GlassGames Pack: over 100 ready-made pieces"),
+        ("terminal", "An MCP server your coding agent drives, with screenshots"),
+        ("equal.circle", "Deterministic, with replays you can verify"),
     ]
 
     var body: some View {
@@ -43,7 +43,7 @@ private struct NotBought: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(18).raised()
-            Text("$5, once.").font(.system(size: 15, weight: .semibold)).foregroundStyle(GG.ink)
+            Text("$5, once: the engine and the GlassGames Pack.").font(.system(size: 15, weight: .semibold)).foregroundStyle(GG.ink)
             HStack(spacing: 10) {
                 Button("Buy GlassGames Engine") { um.open(.engine) }.buttonStyle(SilverKey())
                 Button("Become a member") { um.open(.annual) }.buttonStyle(GraphiteKey())

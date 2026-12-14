@@ -712,7 +712,7 @@ private struct PitchCard: View {
             twoTone("GlassGames ", "Engine").font(.system(size: 14, weight: .semibold))
             VStack(alignment: .leading, spacing: 4) {
                 Text("A real game engine your coding agent drives, start to finish.")
-                Text("Deterministic, with replays. $5, once.")
+                Text("With the GlassGames Pack. $5, once.")
             }
             .font(.system(size: 12)).foregroundStyle(GG.ink2)
             .fixedSize(horizontal: false, vertical: true)
@@ -832,10 +832,10 @@ private struct Offer: View {
     @Environment(UpgradeModel.self) private var um
 
     private let points: [(String, String)] = [
-        ("equal.circle", "Deterministic, with replays you can verify"),
-        ("terminal", "An MCP server your coding agent drives"),
-        ("camera", "A headless runner, with screenshots"),
         ("cube", "2D, isometric, hex and 3D games, in any language"),
+        ("shippingbox", "The GlassGames Pack: over 100 ready-made pieces"),
+        ("terminal", "An MCP server your coding agent drives, with screenshots"),
+        ("equal.circle", "Deterministic, with replays you can verify"),
     ]
 
     private var plans: [Plan] { um.engineUnlocked ? [.monthly, .annual] : Plan.allCases }

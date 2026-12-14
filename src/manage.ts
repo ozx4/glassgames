@@ -317,14 +317,14 @@ const settingValue = (key: string, v: Settings): string => {
 /** The prompt's text as shown: a license shows only its first 8 characters, never the whole key. */
 export const promptShown = (p: { kind: "add" | "paste"; text: string }): string => (p.kind === "paste" ? (p.text.length > 8 ? `${p.text.slice(0, 8)}… (${p.text.length} characters)` : p.text) : p.text);
 
-export const ENGINE_PITCH = ["Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "2D, isometric, hex and 3D games, in any language"];
+export const ENGINE_PITCH = ["2D, isometric, hex and 3D games, in any language", "The GlassGames Pack: over 100 ready-made pieces", "An MCP server your coding agent drives, with screenshots", "Deterministic, with replays you can verify"];
 
 /** The Engine tab's lines (docs/studio-manager.md, "The Engine tab"). `site` is where `b` goes. */
 export function engineLines(e: EngineStatus | undefined, ui: EngineUi, now: number, site: string): string[] {
   const out = ["Engine", "A game engine your coding agent drives, start to finish.", ""];
   if (!e) return [...out, "Checking the engine…"];
   if (!engineBought(e)) {
-    out.push(...ENGINE_PITCH.map((l) => `  ${l}`), "", "$5, once.", `b Buy GlassGames Engine (opens ${site}/engine/) · p I have a license (paste a key)`);
+    out.push(...ENGINE_PITCH.map((l) => `  ${l}`), "", "$5, once: the engine and the GlassGames Pack.", `b Buy GlassGames Engine (opens ${site}/engine/) · p I have a license (paste a key)`);
     if (e.license === "invalid" && e.message) out.push("", e.message);
     return out;
   }

@@ -55,7 +55,7 @@ final class ManageModel {
     init() {
         if fake { seed() }
         if fake, Env.process["GG_MANAGE_FRESH"] == "1" {
-            fresh = Manage.Invite(id: "R8TW4N", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", role: "dev", created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
+            fresh = Manage.Invite(id: "R8TW4N", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", prompt: "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code R8TW-4NHC-2KPD-7VQE", role: "dev", created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
             invites.insert(fresh!, at: 0)
         }
         if let s = Env.process["GG_MANAGE"].flatMap(Section.init(rawValue:)) { section = s }
@@ -110,7 +110,7 @@ final class ManageModel {
         await act(.invites, "make an invite", key: "invite") {
             if fake {
                 let n = invites.count
-                fresh = Manage.Invite(id: "N\(n)WXYZ", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", role: inviteRole, created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
+                fresh = Manage.Invite(id: "N\(n)WXYZ", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", prompt: "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code R8TW-4NHC-2KPD-7VQE", role: inviteRole, created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
             } else {
                 fresh = try Manage.decode(Manage.Invite.self, try await Manage.call(["host", "invite", inviteRole]), key: "invite")
             }
@@ -226,15 +226,15 @@ final class ManageModel {
 
     private func seed() {
         let now = Date().timeIntervalSince1970
-        invites = [Manage.Invite(id: "K7QM2D", code: nil, line: nil, role: "dev", created: now - 3600, expires: now + 82_800, used: false)]
+        invites = [Manage.Invite(id: "K7QM2D", code: nil, line: nil, prompt: nil, role: "dev", created: now - 3600, expires: now + 82_800, used: false)]
         requests = [
-            Manage.Request(id: "r1", kind: "person", login: "sam@example.com", name: "Sam", machine: "sams-laptop", tags: nil, os: "macOS", role: "dev", at: now - 150),
-            Manage.Request(id: "r2", kind: "machine", login: nil, name: nil, machine: "build-box", tags: ["tag:buildbox"], os: "windows", role: "dev", at: now - 60),
+            Manage.Request(id: "r1", kind: "person", login: "sam@example.com", name: "Sam", machine: "sams-laptop", tags: nil, os: "macOS", role: "dev", check: "7F3A", at: now - 150),
+            Manage.Request(id: "r2", kind: "machine", login: nil, name: nil, machine: "build-box", tags: ["tag:buildbox"], os: "windows", role: "dev", check: "Q2ZK", at: now - 60),
         ]
         for r in requests { requestRoles[r.id] = r.role ?? "dev" }
         people = Manage.People(
-            people: ["ada@example.com": "owner", "sam@example.com": "dev", "kim@example.com": "viewer"],
-            devices: ["tag:buildbox": "machine:build-box", "tag:sams-mini": "sam@example.com"])
+            people: ["ada@example.com": "owner", "sam@example.com": "dev", "kim@example.com": "viewer", "machine:build-box": "dev"],
+            devices: ["tag:sams-mini": "sam@example.com"])
         status = Self.lines([
             "ok": true,
             "container": ["state": "running", "version": "0.2.5"],
@@ -438,6 +438,11 @@ private struct FreshInvite: View {
             Text("\(roleName(invite.role)) invite, expires \(Manage.when(invite.expires)). Send them this line:")
                 .font(.system(size: 12)).foregroundStyle(GG.ink2)
             CommandWell(text: invite.line ?? "ggd join \(code)")
+            if let prompt = invite.prompt {
+                Text("Or they paste this into their coding agent:")
+                    .font(.system(size: 12)).foregroundStyle(GG.ink2)
+                CommandWell(text: prompt)
+            }
         }
         .padding(16).raised()
     }
@@ -521,6 +526,7 @@ private struct RequestRow: View {
             if let t = request.tags, !t.isEmpty { parts.append(t.joined(separator: ", ")) }
         } else if let m = request.machine { parts.append(m) }
         if let os = osName(request.os) { parts.append(os) }
+        if let check = request.check { parts.append("check \(check)") }
         parts.append(Manage.when(request.at))
         return parts.joined(separator: " · ")
     }
@@ -540,19 +546,22 @@ private struct PeopleSection: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 8) {
-                            ForEach(p.people.keys.sorted(), id: \.self) { login in
+                            ForEach(p.people.keys.filter { !$0.hasPrefix("machine:") }.sorted(), id: \.self) { login in
                                 PersonRow(login: login, role: p.people[login] ?? "viewer", machines: machines(of: login, p)) { removing = login }
                             }
-                            let own = p.devices.filter { $0.value.hasPrefix("machine:") }
+                            // Machines let in by themselves (an approved join request from a tagged machine): that one
+                            // machine, by its node ID; removing it is `ggd host people remove machine:NAME`.
+                            let own = p.people.keys.filter { $0.hasPrefix("machine:") }.sorted()
                             if !own.isEmpty {
                                 Text("Machines").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-                                ForEach(own.keys.sorted(), id: \.self) { tag in
+                                ForEach(own, id: \.self) { key in
                                     HStack(spacing: 10) {
                                         Image(systemName: "desktopcomputer").foregroundStyle(GG.ink2).frame(width: 22)
-                                        Text(own[tag]!.dropFirst("machine:".count)).font(.system(size: 13)).foregroundStyle(GG.ink)
-                                        Text(tag).font(GG.mono).foregroundStyle(GG.ink3)
+                                        Text(key.dropFirst("machine:".count)).font(.system(size: 13)).foregroundStyle(GG.ink)
+                                        Text(p.people[key] ?? "").font(GG.mono).foregroundStyle(GG.ink3)
                                         Spacer()
+                                        Button("Remove") { removing = key }.buttonStyle(GraphiteKey(compact: true))
                                     }
                                     .padding(.horizontal, 14).frame(height: 44).raised(radius: 11)
                                 }

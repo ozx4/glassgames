@@ -528,6 +528,8 @@ enum Manage {
         /// Only the call that makes an invite returns its code (and the line to send); the list never does.
         let code: String?
         let line: String?
+        /// The line for the joiner's coding agent (only with a new code).
+        let prompt: String?
         let role: String
         let created: Double?
         let expires: Double
@@ -544,6 +546,8 @@ enum Manage {
         let tags: [String]?
         let os: String?
         let role: String?
+        /// Four characters the joiner also sees: to confirm with them that the request is theirs.
+        let check: String?
         let at: Double
 
         var isMachine: Bool { kind == "machine" }
@@ -554,8 +558,9 @@ enum Manage {
     struct People: Decodable, Equatable {
         /// login to role.
         let people: [String: String]
-        /// tag to the login it is claimed for, or "machine:NAME" for a tagged machine of its own.
+        /// tag to the login it is claimed for (a person's own tagged machines).
         let devices: [String: String]
+        /// Machines let in by themselves, by node ID: their people key is "machine:NAME".
 
         init(people: [String: String], devices: [String: String] = [:]) { self.people = people; self.devices = devices }
         init(from d: Decoder) throws {

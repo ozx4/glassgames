@@ -11,7 +11,7 @@
       "name": "glassgames",
       "source": "./plugin",
       "description": "Set up GlassGames (host a shared studio, or join one) from Claude Code, and give Claude the GlassGames MCP server",
-      "version": "0.2.11",
+      "version": "0.3.0",
       "license": "Apache-2.0",
       "category": "development"
     }

@@ -81,6 +81,8 @@ export interface Data {
 export interface EngineUi {
   progress?: string;
   failure?: string;
+  /** Why connecting Claude Code failed (ggd's own line), shown on the Coding agent row. */
+  agentFailure?: string;
   mcpConfig?: unknown;
   welcome?: { kind: "engine" | "membership"; plan?: string; ends?: number };
 }
@@ -343,7 +345,7 @@ export function engineLines(e: EngineStatus | undefined, ui: EngineUi, now: numb
   if (ui.mcpConfig !== undefined) out.push("  Claude Code wasn't found. Add this server to your agent's MCP settings:", `  ${JSON.stringify(ui.mcpConfig)}`);
   else if (e.installed && e.mcp) out.push("  ✓ Connected to Claude Code");
   else if (!e.installed) out.push("  Connects once the engine is installed.");
-  else out.push("  Connect it to Claude Code  (c)");
+  else out.push("  Connect it to Claude Code  (c)", ...(ui.agentFailure ? [`  ${ui.agentFailure}`] : []));
   return out;
 }
 const bar = (progress: string): string => {
@@ -425,6 +427,8 @@ export interface GgdResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** The ms it was given and didn't finish in (it was stopped). */
+  timedOut?: number;
 }
 export interface ManageDeps {
   /** `ggd host … --json` (or `ggd settings … --json`): its JSON, or it throws with the reason. */
@@ -432,7 +436,7 @@ export interface ManageDeps {
   settings: (pos: string[]) => Settings;
   hosting: () => boolean;
   /** Runs `ggd ARGS` (always with --json) as its own process: stdin text if given, each stderr line (its progress) as it comes. */
-  ggd: (args: string[], o?: { stdin?: string; onLine?: (line: string) => void }) => Promise<GgdResult>;
+  ggd: (args: string[], o?: { stdin?: string; onLine?: (line: string) => void; signal?: AbortSignal }) => Promise<GgdResult>;
   /** `ggd games open GAME` after the screen is closed: the terminal is the command's own. */
   openGame: (id: string) => Promise<number>;
   /** Opens an address in the browser; false when there is no browser to open. */
@@ -441,8 +445,9 @@ export interface ManageDeps {
 }
 
 /** ggd's answer to `args`, or a plain error. Its stderr tail says why when it didn't answer. */
-async function call(d: ManageDeps, args: string[], o?: { stdin?: string; onLine?: (l: string) => void }): Promise<Record<string, unknown>> {
+async function call(d: ManageDeps, args: string[], o?: { stdin?: string; onLine?: (l: string) => void; signal?: AbortSignal }): Promise<Record<string, unknown>> {
   const r = await d.ggd(args, o);
+  if (r.timedOut) throw new Error(`ggd didn't finish in ${waited(r.timedOut)}, so it was stopped.`);
   const ans = parseAnswer(r.stdout);
   if (!ans) throw new Error(`ggd didn't answer.${r.stderr.trim() ? ` ${r.stderr.trim().split("\n").at(-1)!.slice(0, 160)}` : ""}`);
   return ans;
@@ -471,11 +476,15 @@ export interface ActResult {
 export interface ActHooks {
   /** The engine's progress line ("Downloading 40%") as ggd says it. */
   progress?: (line: string) => void;
+  /** Aborting it stops the ggd child. */
+  signal?: AbortSignal;
   /** The engine tab's state now, for what an action changes along the way. */
   engine?: EngineUi;
   status?: EngineStatus;
 }
 
+/** "15 minutes", "60 seconds". */
+export const waited = (ms: number): string => (ms >= 120_000 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 1000)} seconds`);
 const firstLine = (t: unknown, d = "ggd didn't say why."): string => String(t ?? d).split("\n")[0].slice(0, 200);
 
 /** Install, update or register through ggd, and what the Engine tab shows after. */
@@ -487,12 +496,13 @@ async function runEngine(d: ManageDeps, which: "install" | "update" | "register"
   } catch (e) {
     return { message: (e as Error).message, ui: { ...ui, progress: undefined, failure: (e as Error).message } };
   }
-  const next: EngineUi = { ...ui, progress: undefined, failure: ans.ok === true || ans.mcp === "no-agent" ? undefined : firstLine(ans.message), mcpConfig: ans.mcp === "no-agent" ? ans.mcpConfig : undefined };
+  const next: EngineUi = { ...ui, progress: undefined, failure: ans.ok === true || ans.mcp === "no-agent" ? undefined : firstLine(ans.message), mcpConfig: ans.mcp === "no-agent" ? ans.mcpConfig : undefined, agentFailure: ans.mcp === "failed" ? firstLine(ans.message) : undefined };
   return { message: firstLine(ans.message, ans.ok === true ? "Done." : "That didn't work."), ui: next };
 }
 
 /** Do an action; the message to show. */
-export async function act(d: ManageDeps, a: Exclude<Action, { kind: "quit" } | { kind: "open" }>, h: ActHooks = {}): Promise<ActResult> {
+export async function act(d0: ManageDeps, a: Exclude<Action, { kind: "quit" } | { kind: "open" }>, h: ActHooks = {}): Promise<ActResult> {
+  const d: ManageDeps = h.signal ? { ...d0, ggd: (args, o) => d0.ggd(args, { ...o, signal: h.signal }) } : d0;
   const ui: EngineUi = h.engine ?? {};
   try {
     if (a.kind === "approve") return { message: `Approved: ${String(((await d.host(["approve", a.id], { role: a.role })).approved as { key?: string })?.key ?? a.id)} may join as ${a.role}.` };
@@ -542,6 +552,8 @@ export async function act(d: ManageDeps, a: Exclude<Action, { kind: "quit" } | {
         if (typeof r.license === "string") st = r as unknown as EngineStatus;
       } catch {}
       const next: EngineUi = { ...ui, failure: undefined, mcpConfig: undefined, welcome: { kind, ...(st?.plan ? { plan: st.plan } : {}), ...(st?.expires ? { ends: st.expires } : {}) } };
+      // The same key that was already saved here: an engine someone removed stays removed.
+      if (ans.changed === false) return { message: `${firstLine(ans.message)} It was already saved here, so nothing was installed.`, engine: ui };
       const todo = st ? afterUnlock(st) : "install";
       if (todo === "none") return { message: `${firstLine(ans.message)} The engine is installed and connected.`, engine: next };
       const r = await runEngine(d, todo === "install" ? "install" : "register", h, next);
@@ -579,9 +591,25 @@ export function parseManageKeys(input: string): Key[] {
 // ---------- ggd as a child process ----------
 
 /** Runs a command: its stdout and stderr, stdin text if given, and each stderr line (ggd's progress) as it arrives. Never throws. */
-export function spawnAnswer(argv: string[], o: { stdin?: string; onLine?: (line: string) => void; env?: NodeJS.ProcessEnv } = {}): Promise<GgdResult> {
+export function spawnAnswer(argv: string[], o: { stdin?: string; onLine?: (line: string) => void; env?: NodeJS.ProcessEnv; timeoutMs?: number; killAfterMs?: number; signal?: AbortSignal } = {}): Promise<GgdResult> {
   return new Promise((resolve) => {
-    const child = spawn(argv[0], argv.slice(1), { stdio: ["pipe", "pipe", "pipe"], env: o.env ?? process.env });
+    // Its own process group (not on Windows), so a program it started (claude mcp add) is stopped with it.
+    const child = spawn(argv[0], argv.slice(1), { stdio: ["pipe", "pipe", "pipe"], env: o.env ?? process.env, detached: process.platform !== "win32" });
+    let timedOut: number | undefined;
+    let hardKill: NodeJS.Timeout | undefined;
+    const stop = () => {
+      const sig = (g: NodeJS.Signals) => {
+        try {
+          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, g);
+          else child.kill(g);
+        } catch {}
+      };
+      sig("SIGTERM");
+      hardKill ??= setTimeout(() => sig("SIGKILL"), o.killAfterMs ?? 5_000);
+    };
+    const timer = o.timeoutMs ? setTimeout(() => ((timedOut = o.timeoutMs), stop()), o.timeoutMs) : undefined;
+    if (o.signal?.aborted) stop();
+    else o.signal?.addEventListener("abort", stop, { once: true });
     let stdout = "";
     let stderr = "";
     let pending = "";
@@ -595,20 +623,29 @@ export function spawnAnswer(argv: string[], o: { stdin?: string; onLine?: (line:
       for (const l of parts) if (l.trim()) o.onLine?.(l.trim());
     });
     child.stdin.on("error", () => {});
-    child.on("error", (e) => resolve({ code: 127, stdout, stderr: `${stderr}${e.message}` }));
+    const end = () => (clearTimeout(timer), clearTimeout(hardKill), o.signal?.removeEventListener("abort", stop));
+    child.on("error", (e) => (end(), resolve({ code: 127, stdout, stderr: `${stderr}${e.message}` })));
     child.on("close", (code) => {
+      end();
       if (pending.trim()) o.onLine?.(pending.trim());
-      resolve({ code: code ?? 1, stdout, stderr });
+      resolve({ code: code ?? 1, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
     });
     child.stdin.end(o.stdin ?? "");
   });
+}
+
+/** How long a ggd command may take: an install or update 15 minutes, a game clone 10, anything else 60 seconds. */
+export function timeoutFor(args: string[]): number {
+  if (args[0] === "engine" && (args[1] === "install" || args[1] === "update")) return 15 * 60_000;
+  if (args[0] === "games" && args[1] === "add") return 10 * 60_000;
+  return 60_000;
 }
 
 /** The pieces of ManageDeps that run other programs, for the real command. */
 export function realExtras(config: string): Pick<ManageDeps, "ggd" | "openGame" | "openUrl" | "site"> {
   const withConfig = (args: string[]): string[] => (args[0] === "games" ? [...args, "--config", config] : args);
   return {
-    ggd: (args, o) => spawnAnswer(selfArgv(withConfig(args)), o),
+    ggd: (args, o) => spawnAnswer(selfArgv(withConfig(args)), { ...o, timeoutMs: timeoutFor(args) }),
     openGame: (id) => new Promise((resolve) => {
       const argv = selfArgv(["games", "open", id, "--config", config]);
       const c = spawn(argv[0], argv.slice(1), { stdio: "inherit" });
@@ -636,7 +673,9 @@ export async function runManage(d: ManageDeps): Promise<number> {
   let data = await loadData(d);
   let s: ManageState = { section: data.hosting ? "games" : "engine", index: 0, role: "dev", message: "" };
   if (data.hosting && data.requests.length) s = { ...s, section: "requests" };
+  let closed = false;
   const draw = () => {
+    if (closed) return;
     const lines = manageScreen(s, data, { w: stdout.columns || 80, h: stdout.rows || 24, now: Math.floor(Date.now() / 1000), site: d.site });
     stdout.write(`\x1b[H${lines.map((l, i) => (i === 0 ? `\x1b[1m${l}\x1b[0m` : l)).map((l) => `${l}\x1b[K`).join("\n")}\x1b[J`);
   };
@@ -644,58 +683,101 @@ export async function runManage(d: ManageDeps): Promise<number> {
   stdin.setRawMode(true);
   stdin.resume();
   let busy = false;
+  /** Counts actions started and finished: a refresh that began before the last one is thrown away. */
+  let seq = 0;
+  const stop = new AbortController();
+  let longRunning = false;
   const refresh = setInterval(async () => {
     if (busy) return;
-    data = await loadData(d, data.fresh, { games: s.section === "games" && !s.edit, engine: false }, data).catch(() => data);
+    const mine = seq;
+    const fresh = await loadData(d, data.fresh, { games: s.section === "games" && !s.edit, engine: false }, data).catch(() => data);
+    if (busy || mine !== seq) return;
+    data = fresh;
     draw();
   }, 3_000);
   draw();
-  return new Promise((resolve) => {
-    const leave = () => {
+  return new Promise((resolve, reject) => {
+    // Give the terminal back however this ends: a signal, the process exiting, or a draw that throws.
+    const restore = () => {
+      if (closed) return;
+      closed = true;
       clearInterval(refresh);
-      stdin.off("data", onData);
-      stdin.setRawMode(false);
-      stdin.pause();
+      try {
+        stdin.off("data", onData);
+        stdin.setRawMode(false);
+        stdin.pause();
+      } catch {}
       stdout.write("\x1b[?25h\x1b[?1049l");
+      process.off("exit", restore);
+      process.off("SIGTERM", onSignal);
+      process.off("SIGHUP", onSignal);
     };
-    const done = () => (leave(), resolve(0));
+    const onSignal = () => {
+      stop.abort();
+      restore();
+      process.exit(1);
+    };
+    process.once("exit", restore);
+    process.once("SIGTERM", onSignal);
+    process.once("SIGHUP", onSignal);
+    const leave = restore;
+    const done = () => {
+      // Closing while an install runs stops it (its folder is cleaned on the next install); one plain line says so.
+      const was = longRunning;
+      if (was) stop.abort();
+      leave();
+      if (was) console.log("Closed while the engine was installing: the install was stopped. Run ggd engine install (or open ggd manage and press i) to try again.");
+      resolve(0);
+    };
     const onData = async (buf: Buffer) => {
-      for (const k of parseManageKeys(buf.toString("utf8"))) {
-        if (busy) {
-          // A long install is under way: only closing the screen is heard (the install carries on without it).
-          if (k === "ctrl-c" || (typeof k === "object" && k.char === "q")) return done();
-          continue;
+      try {
+        for (const k of parseManageKeys(buf.toString("utf8"))) {
+          if (closed) return;
+          if (busy) {
+            if (k === "ctrl-c" || (typeof k === "object" && k.char === "q")) return done();
+            continue;
+          }
+          const was = s.section;
+          const r = manageKey(s, data, k);
+          s = r.state;
+          if (r.act?.kind === "quit") return done();
+          if (r.act?.kind === "open") {
+            leave();
+            return resolve(await d.openGame(r.act.id));
+          }
+          const act1 = r.act;
+          if (act1) {
+            busy = true;
+            seq++;
+            const engineAct = act1.kind.startsWith("engine");
+            const long = act1.kind === "engine-install" || act1.kind === "engine-register" || act1.kind === "engine-unlock";
+            longRunning = long;
+            if (long) s = { ...s, engine: { ...s.engine, progress: "Working…" }, message: "" };
+            draw();
+            const res = await act(d, act1, { engine: s.engine, signal: stop.signal, progress: (l) => { s = { ...s, engine: { ...s.engine, progress: l } }; draw(); } });
+            longRunning = false;
+            if (closed) return;
+            if (res.engine) s = { ...s, engine: res.engine };
+            if (res.edit !== undefined) s = { ...s, edit: res.edit ?? undefined };
+            const games = act1.kind === "game-default" || act1.kind === "game-add" || act1.kind === "game-remove";
+            data = await loadData(d, res.fresh ?? data.fresh, { games, engine: engineAct && act1.kind !== "engine-buy" }, data).catch(() => data);
+            s = { ...s, message: res.message, index: s.edit ? s.index : Math.min(s.index, Math.max(0, rows(s, data) - 1)) };
+            seq++;
+            busy = false;
+          } else if (s.section === "engine" && was !== "engine") {
+            busy = true;
+            seq++;
+            draw();
+            data = await loadData(d, data.fresh, { games: false, engine: true }, data).catch(() => data);
+            seq++;
+            busy = false;
+          }
         }
-        const was = s.section;
-        const r = manageKey(s, data, k);
-        s = r.state;
-        if (r.act?.kind === "quit") return done();
-        if (r.act?.kind === "open") {
-          leave();
-          return resolve(await d.openGame(r.act.id));
-        }
-        const act1 = r.act;
-        if (act1) {
-          busy = true;
-          const engineAct = act1.kind.startsWith("engine");
-          const long = act1.kind === "engine-install" || act1.kind === "engine-register" || act1.kind === "engine-unlock";
-          if (long) s = { ...s, engine: { ...s.engine, progress: "Working…" }, message: "" };
-          draw();
-          const res = await act(d, act1, { engine: s.engine, progress: (l) => { s = { ...s, engine: { ...s.engine, progress: l } }; draw(); } });
-          if (res.engine) s = { ...s, engine: res.engine };
-          if (res.edit !== undefined) s = { ...s, edit: res.edit ?? undefined };
-          const games = act1.kind === "game-default" || act1.kind === "game-add" || act1.kind === "game-remove";
-          data = await loadData(d, res.fresh ?? data.fresh, { games, engine: engineAct && act1.kind !== "engine-buy" }, data).catch(() => data);
-          s = { ...s, message: res.message, index: s.edit ? s.index : Math.min(s.index, Math.max(0, rows(s, data) - 1)) };
-          busy = false;
-        } else if (s.section === "engine" && was !== "engine") {
-          busy = true;
-          draw();
-          data = await loadData(d, data.fresh, { games: false, engine: true }, data).catch(() => data);
-          busy = false;
-        }
+        draw();
+      } catch (e) {
+        restore();
+        reject(e);
       }
-      draw();
     };
     stdin.on("data", onData);
   });

@@ -488,7 +488,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     {
         var s = new StackPanel { Spacing = 10 };
         var points = new StackPanel { Spacing = 8 };
-        foreach (var text in new[] { "Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "2D, isometric, hex and 3D games, in any language" })
+        foreach (var text in new[] { "2D, isometric, hex and 3D games, in any language", "The GlassGames Pack: over 100 ready-made pieces", "An MCP server your coding agent drives, with screenshots", "Deterministic, with replays you can verify" })
         {
             var i = G.Icon("\uE73E", 12, G.Sage);
             i.HorizontalAlignment = HorizontalAlignment.Center;
@@ -498,7 +498,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         }
         s.Children.Add(G.TwoTone("GlassGames ", "Engine", 16));
         s.Children.Add(points);
-        s.Children.Add(G.Text("$5, once.", 14, G.Gold, semibold: true));
+        s.Children.Add(G.Text("$5, once: the engine and the GlassGames Pack.", 14, G.Gold, semibold: true));
         var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 4, 0, 0) };
         keys.Children.Add(G.Key("Buy GlassGames Engine", () => um.Open(Plan.Engine), G.KeyKind.Silver));
         keys.Children.Add(G.Key("Become a member", () => um.Open(Plan.Annual), G.KeyKind.Graphite));

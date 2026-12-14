@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Role } from "./config.ts";
+import { cleanEngine, type EngineRecord } from "./engine.ts";
 import type { RunSettings } from "./host_core.ts";
 import { restrictToUser, type AclOptions } from "./private.ts";
 import { cleanCodes, cleanRequests, type CodeInvite, type JoinRequest } from "./host_join.ts";
@@ -32,6 +33,11 @@ export interface HostState {
   policyDue?: boolean;
   /** What `docker run` needs, so the service can make the container again without ggd's help. */
   run?: RunSettings;
+  /**
+   * The container engine this host runs on (src/engine.ts). Absent on a host made before engines were recorded
+   * (0.2.x), which is on Docker: it stays there, with its volumes.
+   */
+  engine?: EngineRecord;
 }
 
 export interface PendingInvite {
@@ -159,10 +165,11 @@ export function readState(dir: string): HostState {
     const invites = cleanInvites(j.invites);
     const codes = cleanCodes(j.codes);
     const requests = cleanRequests(j.requests);
+    const engine = cleanEngine(j.engine);
     return {
       ...(codes ? { codes } : {}),
       ...(j.machines && typeof j.machines === "object" && !Array.isArray(j.machines) ? { machines: Object.fromEntries(Object.entries(j.machines as Record<string, unknown>).filter(([id, k]) => /^[A-Za-z0-9_-]{1,64}$/.test(id) && typeof k === "string").map(([id, k]) => [id, (k as string).toLowerCase()])) } : {}),
-      ...(requests ? { requests } : {}), enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}) };
+      ...(requests ? { requests } : {}), enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}), ...(engine ? { engine } : {}) };
   } catch {
     return { enabled: false, people: {} };
   }
@@ -270,4 +277,42 @@ export function readMirror(dir: string): MirrorNote | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What the engine layer needs from the state: the recorded engine, and whether a host was made here before (a 0.2.x host has settings but no engine). */
+export function recordedEngine(dir: string): { record?: EngineRecord; hasHost: boolean } {
+  const s = readState(dir);
+  return { ...(s.engine ? { record: s.engine } : {}), hasHost: !!s.run };
+}
+
+/** The state file is there but can't be read as a state (damaged, or not JSON): `readState` shows that as an empty state, which is not the same as no host. */
+export function stateUnreadable(dir: string): boolean {
+  let text: string;
+  try {
+    text = fs.readFileSync(files(dir).state, "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  try {
+    const j = JSON.parse(text);
+    return !j || typeof j !== "object" || Array.isArray(j);
+  } catch {
+    return true;
+  }
+}
+
+/** The port a GLASSGAMES_BRIDGE_PORT names: a whole number from 1024 to 65535, never anything `Number()` would let through (-5, 3.5, 1e3, 0x1F90). */
+export function parsePort(v: string): number {
+  if (!/^[0-9]{1,5}$/.test(v) || Number(v) < 1024 || Number(v) > 65535) throw new Error(`GLASSGAMES_BRIDGE_PORT=${v.slice(0, 30)}: a port is a whole number from 1024 to 65535`);
+  return Number(v);
+}
+
+/**
+ * The bridge's port, the same in every process: GLASSGAMES_BRIDGE_PORT if set (validated), else the port the host was
+ * made with (kept in its state, so the service, setup and the app agree without the variable), else 8791.
+ */
+export function bridgePort(env: NodeJS.ProcessEnv, dir: string): number {
+  if (env.GLASSGAMES_BRIDGE_PORT !== undefined && env.GLASSGAMES_BRIDGE_PORT !== "") return parsePort(env.GLASSGAMES_BRIDGE_PORT);
+  const kept = readState(dir).run?.port;
+  return Number.isInteger(kept) && kept! >= 1 && kept! <= 65535 ? kept! : 8791;
 }

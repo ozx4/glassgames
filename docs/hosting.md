@@ -1,7 +1,7 @@
 # Hosting a shared studio
 
-A shared studio is one GlassGames terminal studio that everyone on your team uses at once. It runs in a Docker
-container that is its own Tailscale machine, with its own SSH door. Co-devs join with `ssh studio@glassgames` and see the same tasks, ideas,
+A shared studio is one GlassGames terminal studio that everyone on your team uses at once. It runs in a container
+(on a free, open-source engine by default) that is its own Tailscale machine, with its own SSH door. Co-devs join with `ssh studio@glassgames` and see the same tasks, ideas,
 bugs, art and live game, with a line at the top saying who else is in.
 
 This page is for the host (the studio's owner). Co-devs read [joining.md](joining.md). Before you host, read the
@@ -51,7 +51,10 @@ unprivileged user (the **builder**).
 
 ## What you need
 
-- A computer that stays on while the team works, a Mac, Linux or Windows PC, with Docker (Docker Desktop on a Mac or Windows).
+- A computer that stays on while the team works: a Mac, Linux or Windows PC. A Mac needs nothing else for the container (macOS 13 or newer):
+  GlassGames sets up its own free container engine (see [The container engine](#the-container-engine)), with no Docker
+  Desktop, no Homebrew and no admin rights. Windows does the same with Podman on WSL, with one Windows prompt to
+  install WSL if the PC lacks it (see [On Windows](#on-windows)). Linux uses Docker Engine.
 - A Tailscale account. The studio's machine signs in with a link you approve in your browser; an auth key is optional.
   You need no admin rights and no changes to your tailnet's policy.
 - git. (Node 24 or newer only if you run GlassGames from a source checkout; the installer's `ggd` carries its own.)
@@ -109,24 +112,44 @@ exact command that does it; `ggd skill show` prints the agent's guide. Keys are 
 
 ## On Windows
 
-A Windows 10 or 11 PC hosts the way a Mac does: Docker Desktop runs the studio's container, and a small background
-service on your PC (the bridge) answers it.
+A Windows 10 or 11 PC hosts the way a Mac does: GlassGames runs the studio's Linux container on its own free engine,
+Podman in a small WSL 2 machine, and a small background service on your PC (the bridge) answers it. No Docker Desktop.
 
-**What you need:** Docker Desktop for Windows (<https://www.docker.com/products/docker-desktop/>) with its WSL 2
-backend. WSL 2 is Docker Desktop's own requirement: if it isn't installed, Docker Desktop says so in its window and
-`ggd host up` passes on what Docker reported; run `wsl --install` in a terminal, restart, and run `ggd host up` again.
-Everything else is as above (Tailscale, git, `gh` if you use GitHub). No administrator rights are needed once Docker
-Desktop is installed.
+**What you need:** nothing to install by hand. Tailscale and git as above (and `gh` if you use GitHub). **Only a host
+ever needs more, and only once:** if the PC has no WSL, `ggd host up` asks to install it, and Windows shows **one
+permission prompt** (the GlassGames window shows "Allow GlassGames to install WSL" first). Everything after that
+(Podman, its machine, the container, updates) runs as you, with no administrator rights. People who join a studio need
+neither WSL nor administrator rights: nothing here runs for them.
 
 **`ggd host up` on Windows:**
 
-- finds `docker.exe` on the PATH, or in `%ProgramFiles%\Docker\Docker\resources\bin`. If Docker Desktop isn't running it
-  starts `%ProgramFiles%\Docker\Docker\Docker Desktop.exe` with no console and waits for the engine, then reminds you to turn on
-  "Start Docker Desktop when you sign in" so the studio comes back after a restart;
-- builds and runs the container as on a Mac (a Linux container in Docker Desktop's VM). Folders and files go in as
-  bind mounts from your drive (`C:\Users\you\...`), so keep the game and the host's files on a local drive that
-  Docker Desktop can share (the default for `C:`);
+- **WSL, if missing, once.** `ggd host up` asks first (a yes at the terminal, or `--allow-wsl` for scripts and the app's
+  Allow button). It then downloads Microsoft's own WSL installer (`wsl.3.0.5.0.x64.msi`, about 350 MB, signed by
+  Microsoft) and checks its SHA-256 against the one pinned in `src/tools.ts` **before** the prompt appears. The one
+  elevated process holds the file open (so it can't change), checks the hash again, runs
+  `msiexec /i wsl.msi /qn /norestart`, and turns on the Windows *Virtual Machine Platform* feature in the same prompt if it
+  is off. Nothing else is ever elevated. If Windows says a restart is needed (a PC with the platform off usually does),
+  `ggd host up` says so plainly, remembers it until Windows has restarted, and does not prompt again; restart and run it
+  again. A PC that already has WSL (even one set up by hand) shows no prompt at all. Say no to the prompt and nothing is
+  installed.
+- **Podman, no installer.** GlassGames fetches Podman's own Windows release zip once (`podman.exe` with `gvproxy.exe` and
+  `win-sshproxy.exe` beside it, pinned by SHA-256) into `%USERPROFILE%\.glassgames\tools\podman\6.2.1`. It adds nothing to
+  the registry or your PATH, and never touches a Podman you installed yourself: every call names GlassGames' own machine
+  (`--connection glassgames`).
+- **The machine.** `podman machine init glassgames --user-mode-networking` the first time (it fetches Fedora's machine
+  image, a few minutes), then `podman machine start`; a machine that is already running is fine. A WSL machine's size is
+  set by WSL itself, not by Podman: by default every core, up to half your RAM, and a disk that grows as needed. To cap
+  it, use `%USERPROFILE%\.wslconfig` (`[wsl2]`, `memory=8GB`), which applies to all your WSL machines.
+- **The bridge address.** `ggd` writes a small `containers.conf` inside the machine (by base64 over `podman machine ssh`,
+  then checks that Podman accepts it before restarting the machine) that makes the container's `host.docker.internal`
+  the address that reaches your PC's loopback (`192.168.127.254`, which only user-mode networking has), so the studio's
+  settings are the same as on a Mac.
+- builds and runs the container as on a Mac (a Linux container). Folders and files go in as bind mounts from your drive
+  (`C:\Users\you\...`), through WSL's `/mnt/c`;
 - installs the bridge as a **scheduled task** named `GlassGames Bridge`, and opens the sign-in link in your browser.
+
+**Docker Desktop is still there.** `ggd host up --engine docker` uses Docker Desktop (and starts it if it isn't
+running), as before. A studio made on Docker Desktop stays on it.
 
 **The task.** It starts when you log on and runs as you (by your account's SID) with limited rights, never elevated. It
 runs the bridge through `conhost.exe --headless`, so there is no console window at all, and every Windows tool ggd
@@ -137,11 +160,15 @@ path), and a trigger every 5 minutes, forever, starts it again if it isn't runni
 on how the exit code reaches Task Scheduler; a repeat while it runs does nothing). `ggd host up` checks what the task
 really runs, not only the file it saved, and puts it right if it differs or its `ggd.exe` has moved. As on a Mac, the bridge is also the
 service that keeps the container running while `ggd host up` has asked for it. Because it starts at *logon*, the
-studio is up while you are signed in to Windows (a locked screen is fine; a restart with nobody signed in is not).
+studio is up while you are signed in to Windows (a locked screen is fine; a restart with nobody signed in is not). At each
+logon, and on the 5-minute repeat, the service starts the Podman machine if it isn't running (a machine that is already
+running is fine) and then starts the container if it is stopped: a Podman machine doesn't bring containers back by itself,
+so GlassGames does. Signing out ends your session and the machine with it; the studio is back about a minute after you
+sign in.
 
 **How the container reaches the bridge.** Through `host.docker.internal`, as on a Mac. The bridge listens on
-`127.0.0.1` only; nothing listens on your network, and Windows Firewall has nothing to ask about. Docker Desktop's
-backend makes the connection from your PC itself, so it arrives on loopback. A token (a file only your account can
+`127.0.0.1` only; nothing listens on your network, and Windows Firewall has nothing to ask about. Podman's user-mode
+networking (gvproxy) makes the connection from your PC itself, so it arrives on loopback. A token (a file only your account can
 read) is needed on every call, and the container mounts it read-only.
 
 **A shared PC.** The bridge listens on `127.0.0.1:8791`, a port every user on the PC can reach. If another user's
@@ -163,7 +190,7 @@ The bridge checks its token file the same way at every start.
   `schtasks /Delete /TN "GlassGames Bridge" /F`.
 
 **Status.** `ggd host status` shows `service  running (scheduled task "GlassGames Bridge"), answering on 127.0.0.1:8791`,
-then Docker, the container and Tailscale as on a Mac. A join request shows a Windows notification ("Join request: ...");
+then the engine, the container and Tailscale as on a Mac. A join request shows a Windows notification ("Join request: ...");
 approve it with `ggd host approve ID`, your agent, or `ggd manage`.
 
 ## How people get in
@@ -213,8 +240,10 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
    It asks only what it can't work out (who may join, if you didn't say), and each answer has a flag, so scripts need
    no prompts. It then:
 
-   - checks that Docker is reachable. On a Mac, if Docker Desktop isn't running it starts it, waits up to two minutes,
-     and reminds you to turn on "Start Docker Desktop when you sign in". On Linux it says how to start the engine;
+   - gets the container engine ready. On Windows that is GlassGames' own Podman (see [On Windows](#on-windows)). On a Mac that is GlassGames' own Colima: the first time it downloads three
+     pinned programs (checked by SHA-256) and a Linux image, which takes a few minutes, and shows progress; later it just
+     starts the VM if it isn't running. A host that already runs on Docker Desktop or OrbStack keeps using it (see
+     below). On Linux it says how to start Docker Engine;
    - installs the background service if it isn't (the bridge, a launchd agent or a systemd user service; the same
      one `ggd bridge install` makes);
    - writes the container's config into `~/.config/glassgames/host/` (mode 700, files 600) from your `hub.json`
@@ -240,14 +269,62 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
 The service (the bridge) is also the GlassGames service: while `ggd host up` has asked for the studio to be up, it
 checks every minute that Docker is reachable and the container runs. A stopped container is started; a missing one is
 made again from the saved settings. Each action is one line in the service's log. `ggd host down` turns this off.
-On a Mac, the studio comes back after a restart if Docker Desktop starts at sign-in.
+After a restart (or if the engine stops), the service starts GlassGames' own engine itself, then the container
+comes back: nothing to turn on at sign-in. A host that runs on Docker Desktop still depends on Docker Desktop's own
+"Start Docker Desktop when you sign in" setting.
+
+### The container engine
+
+`ggd host up --engine colima|podman|docker` chooses it for a new host; `ggd host status` names the one in use.
+
+| Engine | Where | What it is |
+|---|---|---|
+| `colima` (the Mac default) | macOS | A GlassGames-owned [Colima](https://github.com/abiosoft/colima) profile (`glassgames`, vz virtual machine, docker runtime) with its own [Lima](https://github.com/lima-vm/lima) and docker CLI. Free and open source (MIT, Apache 2.0); no separate Docker install, Homebrew or admin rights. |
+| `podman` (the Windows default) | Windows | A GlassGames-owned [Podman](https://github.com/containers/podman) machine (`glassgames`, a WSL 2 distro with user-mode networking), driven by its own `podman.exe`. Free and open source (Apache 2.0); no Docker Desktop. A host needs WSL, installed once with one Windows prompt if missing; everything else runs without administrator rights. |
+| `docker` | Mac, Linux, Windows | The docker the computer already has: Docker Desktop (paid for companies over 250 people or $10M revenue), OrbStack, or Docker Engine on Linux. |
+
+How the managed engine behaves:
+
+- **Its own folders.** The programs are under `~/.glassgames/tools/<name>/<version>/` (license texts in `LICENSES/`),
+  the VM and its disk under `~/.glassgames/engine/vm` (`GLASSGAMES_TOOLS_HOME` and `GLASSGAMES_ENGINE_HOME` move them).
+  `ggd` reaches the engine by its own socket (`DOCKER_HOST`) and its own docker config, so it never reads or changes
+  your current docker context, never starts, stops or edits your own Colima profiles (`~/.colima`), and never touches
+  `~/.ssh/config`.
+- **Pinned downloads.** Colima, Lima and the docker CLI (on Windows, Podman and, only if WSL is missing, Microsoft's WSL
+  installer) are fetched once from their projects' release pages; each file is checked against a SHA-256 pinned in
+  `src/tools.ts` before anything is unpacked or run.
+- **Folders the VM shares.** Only the folders the studio's container binds, read-only: the host state folder
+  (`~/.config/glassgames/host`, with the generated config and any auth key), the bridge's data folder (the token) and the
+  repo mirror, wherever they are. The VM runs your co-devs' build commands, so it does not see the rest of your home
+  folder (`~/.ssh`, `~/.aws` and the like are not in it). If the VM was started sharing different folders (a new
+  place for the mirror, say), `ggd host up` restarts it with the right ones. A folder the VM can't see would show up
+  empty inside the container, so `up` (and the service, when it makes the container again) checks every bound path
+  inside the VM and stops with a message instead. A single file whose folder would share a whole volume or your home
+  folder, and a folder too broad to share (`/`, `/Users`), are refused: keep the studio's files in a folder of their own.
+- **One start at a time.** Starting, stopping and deleting the VM take a lock shared by `ggd host up`, the service and a
+  second `ggd`; `up` also switches the service's supervisor off while it works and back on after. A `colima start` that
+  hangs is ended after 15 minutes. `ggd host down` and `ggd host remove` stop the VM (it holds 4 to 6 GiB while it runs);
+  `up` starts it again.
+- **Same folders everywhere.** The engine's folder, the tools folder and the bridge's port the host was made with are
+  kept in the host state, so setup, the app, the service and its supervisor find the same VM, tools and port without any
+  environment variable (`GLASSGAMES_ENGINE_HOME`, `GLASSGAMES_TOOLS_HOME` and `GLASSGAMES_BRIDGE_PORT`, a whole number
+  from 1024 to 65535, only choose them for a new host).
+- **Resources.** Half your cores (2 to 4), 6 GiB of memory on a 16 GiB Mac or more (4 below), a 100 GiB sparse disk.
+- **Existing hosts.** A studio made before engines were recorded (0.2.x, on Docker Desktop) stays on Docker, with its
+  volumes: `ggd host up` records `docker` and the engine your shell points at (`DOCKER_CONTEXT`, else a local
+  `DOCKER_HOST` socket, else the docker context current then, so a later `docker context use` doesn't move it; a remote
+  `DOCKER_HOST` is refused) and starts no VM. To move a studio to the managed engine, `ggd host remove --purge` and run `ggd host up`
+  again: its data and Tailscale sign-in live in the engine's volumes, so a move starts them afresh, and `--engine` on
+  an existing host is refused rather than done silently.
+- **Removing it.** `ggd host remove --purge` also deletes the VM and its disk. The downloaded programs stay in
+  `~/.glassgames/tools`.
 
 ### Commands
 
 | Command | What it does |
 |---|---|
-| `ggd host up` | Make sure everything is up (see above). Safe to run again. |
-| `ggd host status [--json]` | One line each: the service, Docker, the container (and its uptime and image), Tailscale (online, its name, or sign-in needed), the mirror's last commit, how many people may join. Then ok, or what to do. |
+| `ggd host up [--engine colima\|podman\|docker] [--allow-wsl]` | Make sure everything is up (see above). Safe to run again. `--engine` chooses the container engine of a new host; `--allow-wsl` lets a Windows host's PC have WSL installed (the one Windows prompt) without asking. |
+| `ggd host status [--json]` | One line each: the service, the engine, the container (and its uptime and image), Tailscale (online, its name, or sign-in needed), the mirror's last commit, how many people may join. Then ok, or what to do. |
 | `ggd host people add LOGIN ROLE` | Let a person in (viewer, dev or owner). Restarts the container to apply it, which ends every session. |
 | `ggd host people remove LOGIN` | The same, the other way (their claimed devices too). Also unshare the machine. |
 | `ggd host invite [ROLE] [--hours N] [--github USER]` | An invite code for one person (see Invite a co-dev, below). `invite list` shows what is waiting; `invite revoke ID` takes one back. `--link` makes the older Tailscale link instead. |

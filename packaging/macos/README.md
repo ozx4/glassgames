@@ -30,12 +30,13 @@ packaging/sign-macos.sh --dmg                   # the release: signed, notarized
 
 Pictures of each step, with nothing run (for review):
 `GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_STATE=waiting GG_FAKE=1 dist/GlassGames-arm64.app/Contents/MacOS/GlassGames`
-(App.swift lists the settings). The Manage window, with sample data:
+(App.swift lists the settings; `GG_STATE=busy GG_ENGINE=1` shows the studio's engine downloading on a host's first start). The Manage window, with sample data:
 `GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=games|invites|requests|people|studio|settings GG_FAKE=1 ...` (`GG_MANAGE_FRESH=1`
 shows a just-made invite). The Games page reads ggd's own answers from a folder when `GG_GAMES_DIR` names one (`list.json`
 from `ggd games list --json`, `settings-ID.json` and `assets-ID.json` the same way), so a test hub with a few games shows
-real thumbnails; `GG_GAME_SETTINGS=ID` opens that game's Game Settings panel, `GG_GAME_ADD=1` the Add a game panel and
-`GG_GAMES_SCROLL=1` scrolls the page to its end. Without the folder, one sample game with no picture drawn yet. For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
+real thumbnails; `GG_GAME_SETTINGS=ID` opens that game's Game Settings panel, `GG_GAME_ADD=1` the Add a game panel,
+`GG_LINK=glassgames://manage/games/ID` shows what that link picks, and `GG_GAMES_SCROLL=1` scrolls the page to its end. Without
+the folder, one sample game with no picture drawn yet. For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
 `XDG_CONFIG_HOME` move ggd, the PATH line and setup's progress into a folder of your choosing. The bridge service and
 the studio's container are the Mac's own, so a host setup run for real sets up this Mac.
 

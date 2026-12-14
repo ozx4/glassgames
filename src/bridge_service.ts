@@ -13,9 +13,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BRIDGE_HEADER, post } from "./bridge.ts";
-import { DOCKER_APP_BIN } from "./host_run.ts";
+import { DOCKER_APP_BIN } from "./engine.ts";
 import { HUB_ROOT, packaged, selfArgv } from "./self.ts";
 import { MIRROR_NAME } from "./host_core.ts";
+import { bridgePort, hostDir } from "./host_state.ts";
 import { principal, restrictToUser, type AclOptions } from "./private.ts";
 import { powershellExe, systemRoot, winTool } from "./winsys.ts";
 
@@ -24,6 +25,8 @@ export const LABEL = "dev.glassgames.bridge";
 const HUB = packaged ? os.homedir() : HUB_ROOT;
 /** The repo mirror's parent: beside the source tree (docker-compose.yml mounts ../hub-mirror), or in the user's data folder. */
 export const mirrorRoot = (home = os.homedir()): string => (packaged ? path.join(home, ".local", "share", "glassgames", "hub-mirror") : path.join(path.dirname(HUB_ROOT), "hub-mirror"));
+/** The bridge's port when the caller names none: the one the host was made with (kept in its state), else 8791. */
+const defaultPort = (env: NodeJS.ProcessEnv = process.env): number => bridgePort(env, hostDir(env));
 export const UNIT = "glassgames-bridge.service";
 /** The Windows Scheduled Task's name (in the task folder's root, the user's own). */
 export const TASK = "GlassGames Bridge";
@@ -66,9 +69,10 @@ function servicePath(o: ServiceOptions, system: string[]): string {
 
 export function plist(o: ServiceOptions): string {
   const args = serviceArgs(o);
-  // Docker Desktop's own CLI folder: `ggd host`'s supervisor runs `docker` from the service, and a Mac without the
-  // /usr/local/bin links (Docker Desktop makes them only if you let it) still has it there. It comes before Homebrew's
-  // folder, which any admin account can write to; only its owner writes Docker Desktop's.
+  // Docker Desktop's own CLI folder: for a host that runs on the person's Docker, `ggd host`'s supervisor runs `docker`
+  // from the service, and a Mac without the /usr/local/bin links (Docker Desktop makes them only if you let it) still
+  // has it there. It comes before Homebrew's folder, which any admin account can write to; only its owner writes
+  // Docker Desktop's. GlassGames' own engine needs none of this: the supervisor runs its own docker by absolute path.
   const pathVar = servicePath(o, ["/usr/bin", "/bin", "/usr/sbin", "/sbin", DOCKER_APP_BIN, "/opt/homebrew/bin", "/usr/local/bin"]);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -251,7 +255,7 @@ export function definition(o: ServiceTarget): { file: string; text: string } {
   const home = o.home ?? os.homedir();
   if (o.game !== undefined && !MIRROR_NAME.test(o.game)) throw new Error(`"${o.game.slice(0, 40)}" isn't a folder name for the mirror`);
   const mirror = o.game ? path.join(mirrorRoot(home), o.game) : undefined;
-  const def: ServiceOptions = { node: process.execPath, config: o.config, ...(mirror ? { mirror } : {}), port: o.port ?? 8791, home, ...(platform === "linux" ? { socket: linuxSocket(home) } : {}), ...(platform === "win32" ? { log: winLog(home) } : {}), ...configHomeOf(process.env) };
+  const def: ServiceOptions = { node: process.execPath, config: o.config, ...(mirror ? { mirror } : {}), port: o.port ?? defaultPort(o.env), home, ...(platform === "linux" ? { socket: linuxSocket(home) } : {}), ...(platform === "win32" ? { log: winLog(home) } : {}), ...configHomeOf(process.env) };
   if (platform === "win32") {
     const who = principal(o.exec, o.env);
     return { file: taskFile(home), text: taskXml({ ...def, ...(who.startsWith("*") ? { user: who.slice(1) } : {}) }, o.env ?? process.env) };
@@ -436,7 +440,7 @@ export async function probe(o: { port?: number; socket?: string; exec?: Exec; pl
   // the port (on a shared PC, another user's) may answer 401 too, so a 401 alone isn't taken for ours: only one with the
   // header, or one while the service manager says our own bridge is running (a bridge from before the header existed).
   const socket = linux ? (o.socket ?? linuxSocket()) : undefined;
-  const where = socket ? `unix:${socket}` : `127.0.0.1:${o.port ?? 8791}`;
+  const where = socket ? `unix:${socket}` : `127.0.0.1:${o.port ?? defaultPort(o.env)}`;
   const reply = await post(socket ? where : `http://${where}`, "/", {}, "", 3000).then(
     (r) => ({ status: r.status, ours: r.headers?.[BRIDGE_HEADER] !== undefined }),
     () => undefined,

@@ -23,13 +23,13 @@ import { devices as hostDevices, type HostOptions, people as hostPeople, realDep
 import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, policySources, SIGN_IN, validLogin } from "./host_core.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
-import { firstLine, openCommand } from "./host_run.ts";
+import { firstLine, openCommand, type Run as HostRun } from "./host_run.ts";
 import { restrictToUser } from "./private.ts";
 import { winTool } from "./winsys.ts";
 import { CONTAINER, gameOf, parseInspect } from "./host_core.ts";
 import { makeShared } from "./shared_repo.ts";
 import { needsStandUp, starterFiles } from "./stage.ts";
-import { files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
+import { bridgePort, files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
 import { starterConfig } from "./init.ts";
 import { HUB_ROOT, defaultConfig, packaged, selfArgv } from "./self.ts";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
@@ -64,6 +64,10 @@ export interface SetupOptions {
   hostname?: string;
   tags?: string;
   authKeyFile?: string;
+  /** `--engine colima|docker`: the container engine for a new host (src/engine.ts). */
+  engine?: string;
+  /** `--allow-wsl`: this Windows PC may have WSL installed (one admin prompt) for hosting. */
+  allowWsl?: boolean;
   noOpen?: boolean;
   inviteGithub?: boolean;
   applyTailscalePolicy?: boolean;
@@ -129,10 +133,20 @@ export const stateFilePath = (env: NodeJS.ProcessEnv = process.env, home = os.ho
   return path.join(base, "glassgames", "setup.json");
 };
 
+/** A Run for setup in which `docker` goes to the host's engine-aware Run and every other program to the setup one. */
+export function routeDocker(host: () => HostRun, other: SetupRun): SetupRun {
+  return (cmd, args, o) => (cmd === "docker" ? host()(cmd, args, o) : other(cmd, args, o));
+}
+
 export function realDeps(): SetupDeps {
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  // docker goes through the host's engine-aware Run (the studio's own engine or the recorded Docker context), never the
+  // PATH's docker in whatever context the person has selected: setup asks the same engine the studio runs on.
+  let hostRun: HostRun | undefined;
+  const run = routeDocker(() => (hostRun ??= realHostDeps().run), realSetupRun);
+  const port = (): number => bridgePort(process.env, hostDir());
   return {
-    run: realSetupRun,
+    run,
     out: (l) => console.log(l),
     err: (l) => console.error(l),
     tty,
@@ -152,7 +166,7 @@ export function realDeps(): SetupDeps {
     stateFile: stateFilePath(),
     settingsFile: settingsPath(),
     ggd: packaged ? process.execPath : path.join(HUB_ROOT, "bin", "ggd"),
-    service: { ensure: (t) => ensureService({ ...t, port: 8791 }), probe: () => probe({ port: 8791 }) },
+    service: { ensure: (t) => ensureService({ ...t, port: port() }), probe: () => probe({ port: port() }) },
     contextHash: () => realHostDeps().context.hash(),
     host: {
       up: (o, io) => hostUp(o, { ...realHostDeps(), out: io.out, tty: io.tty }),
@@ -739,9 +753,9 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
     case "host-up": {
       const people = serializePeople(a.people ?? {});
       const devices = Object.entries(a.devices ?? {}).map(([t, l]) => `${t}=${l}`).join(",");
-      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), noOpen: o.noOpen === true || !c.interactive };
+      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), ...(o.engine ? { engine: o.engine } : {}), ...(o.allowWsl ? { allowWsl: true } : {}), noOpen: o.noOpen === true || !c.interactive };
       const rc = await d.host.up(ho, { out: (l) => (say(l), c.noteUrls(l)), tty: c.interactive });
-      if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or Docker): ggd host status says what is left, and running setup again carries on.");
+      if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or the container engine): ggd host status says what is left, and running setup again carries on.");
       return;
     }
     case "github-invites":

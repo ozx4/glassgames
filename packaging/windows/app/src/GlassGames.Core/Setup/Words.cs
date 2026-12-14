@@ -77,6 +77,37 @@ public static class SetupLines
         return u.StartsWith("https://login.tailscale.com/", StringComparison.Ordinal) && !u.Contains(' ') && Uri.TryCreate(u, UriKind.Absolute, out _) ? u : null;
     }
 
+    /// <summary>
+    /// What the studio's engine is doing, from the lines <c>ggd host up</c> prints while it sets the engine up (the same
+    /// words the Mac app shows): its programs fetched once (with their percent), WSL installed for a host that lacks it,
+    /// the machine started (the first start fetches a Linux image), the studio's image built. Null for any other line.
+    /// The engine is GlassGames' own and automatic: the one thing it asks of a person is WSL's one Windows prompt.
+    /// </summary>
+    public static string? EnginePhase(string line)
+    {
+        var t = line.Trim();
+        if (t.StartsWith("Setting up the studio's engine", StringComparison.Ordinal)) return "Setting up the studio's engine (once)";
+        if (t.StartsWith("Fetching ", StringComparison.Ordinal) && t["Fetching ".Length..].Split(' ')[0] is { Length: > 0 } fetching) return $"Downloading {fetching} for the studio's engine";
+        var pct = Regex.Match(t, "^([a-z]+): ([0-9]+%)$");
+        if (pct.Success) return $"Downloading {pct.Groups[1].Value} for the studio's engine ({pct.Groups[2].Value})";
+        if (t.StartsWith("Allow GlassGames to install WSL", StringComparison.Ordinal)) return "Allow GlassGames to install WSL: Windows asks once";
+        if (t.StartsWith("Allow GlassGames to turn on the Virtual Machine Platform", StringComparison.Ordinal)) return "Allow GlassGames to turn on a Windows feature WSL needs: Windows asks once";
+        if (t.StartsWith("Setting up the engine's network", StringComparison.Ordinal)) return "Setting up the studio's engine (once)";
+        if (t.StartsWith("Starting the studio's engine for the first time", StringComparison.Ordinal)) return "Starting the studio's engine for the first time (a few minutes)";
+        if (t.StartsWith("Starting the studio's engine", StringComparison.Ordinal)) return "Starting the studio's engine";
+        if (t.StartsWith("Building the studio's image", StringComparison.Ordinal)) return "Building the studio's image (the first time takes a few minutes)";
+        return null;
+    }
+
+    /// <summary>The line ggd prints just before it shows Windows' one prompt: the run reached the elevation step.</summary>
+    public static bool ReachedElevation(string line) => line.TrimStart().StartsWith("Allow GlassGames to ", StringComparison.Ordinal);
+
+    /// <summary>A host's PC has no WSL and setup stopped to ask: the window shows "Allow GlassGames to install WSL" (src/engine_win.ts).</summary>
+    public static bool NeedsWslConsent(string line) => line.Contains("run ggd host up --allow-wsl", StringComparison.Ordinal);
+
+    /// <summary>WSL was installed and Windows has to restart before it works (src/engine_win.ts, RESTART_MESSAGE).</summary>
+    public static bool NeedsRestart(string line) => line.Contains("Windows has to restart to finish turning on WSL", StringComparison.Ordinal);
+
     /// <summary>The line to send a co-dev, from the one setup prints after "Send each co-dev this line".</summary>
     public static string? JoinLine(string line)
     {

@@ -47,6 +47,15 @@ struct CheckEngine {
         check(SetupLines.signInURL("Sign the studio's machine in to your tailnet: https://login.tailscale.com/a/abc123") == "https://login.tailscale.com/a/abc123", "the studio's sign-in link is read")
         check(SetupLines.signInURL("Sign the studio's machine in to your tailnet: https://evil.example/a/abc") == nil, "a sign-in link that isn't Tailscale's is refused")
         check(SetupLines.joinLine("  curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game") != nil, "the line to send is read from setup's output")
+        // The studio's engine is GlassGames' own and automatic: no Docker row to install, and setup's engine lines become the screen's words.
+        check(!Tool.look(side: .host).contains { $0.id == "docker" }, "setup never asks the person to install Docker")
+        check(SetupLines.enginePhase("Setting up the studio's engine: fetching its programs once (free and open source: Colima, Lima, the Docker CLI).") == "Setting up the studio's engine (once)", "the engine's first setup is named")
+        check(SetupLines.enginePhase("Fetching lima 2.2.1 (Apache-2.0, https://github.com/lima-vm/lima)...") == "Downloading lima for the studio's engine", "a download is named")
+        check(SetupLines.enginePhase("  colima: 50%") == "Downloading colima for the studio's engine (50%)", "a download's percent is shown")
+        check(SetupLines.enginePhase("Starting the studio's engine (the first start fetches a Linux image and takes a few minutes)...")?.contains("first time") == true, "the first start says it takes a while")
+        check(SetupLines.enginePhase("Starting the studio's engine...") == "Starting the studio's engine", "a later start is plain")
+        check(SetupLines.enginePhase("Building the studio's image (the first build takes a few minutes)...")?.hasPrefix("Building") == true, "the image build is named")
+        check(SetupLines.enginePhase("Sign the studio's machine in to your tailnet: https://login.tailscale.com/a/x") == nil && SetupLines.enginePhase("people  1 allowed") == nil, "other lines aren't engine lines")
         check(GitHubCLI.Login.code(in: "! First copy your one-time code: AB12-CD34\nPress Enter to open github.com") == "AB12-CD34", "gh's one-time code is read")
 
         // The game's GitHub repo, from its git config, without git.

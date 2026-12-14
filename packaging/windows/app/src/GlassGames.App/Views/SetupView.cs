@@ -86,7 +86,7 @@ internal sealed class SetupView
         Grid.SetColumn(pips, 1);
         g.Children.Add(pips);
 
-        var busy = _m.Installing || _m.Running == "all" || _m.Approving || _m.WaitingForTools || _m.StartingDocker;
+        var busy = _m.Installing || _m.Running == "all" || _m.Approving || _m.WaitingForTools;
         var label = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center };
         if (busy) label.Children.Add(new ProgressRing { Width = 14, Height = 14, IsActive = true, Foreground = G.Engraved, VerticalAlignment = VerticalAlignment.Center });
         label.Children.Add(new TextBlock { Text = _m.Installing ? "Installing…" : busy ? "Setting Up…" : _m.ContinueTitle, VerticalAlignment = VerticalAlignment.Center });
@@ -151,7 +151,7 @@ internal sealed class SetupView
         var g = new Grid { ColumnSpacing = 16, Margin = new Thickness(44, 0, 44, 0) };
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition());
-        var host = SideCard(Setup.Side.Host, "", "Host a studio", "This computer runs the shared studio and the game's build for your team.", "Needs Docker and Tailscale");
+        var host = SideCard(Setup.Side.Host, "", "Host a studio", "This computer runs the shared studio and the game's build for your team.", "Needs Tailscale; sets up its own engine");
         var join = SideCard(Setup.Side.Join, "", "Join a team", "Someone hosts it already and sent you a line to run.", "Needs Tailscale");
         Grid.SetColumn(join, 1);
         g.Children.Add(host);
@@ -428,7 +428,7 @@ internal sealed class SetupView
     private FrameworkElement Run()
     {
         var complete = _m.Report?.Complete == true;
-        var busy = _m.Installing || _m.Running is not null || _m.Approving || _m.WaitingForTools || _m.StartingDocker;
+        var busy = _m.Installing || _m.Running is not null || _m.Approving || _m.WaitingForTools;
         var s = new StackPanel();
         s.Children.Add(Head("", complete ? "All set" : _m.Failure is not null ? "Setup stopped" : "Setting up",
             complete ? "Your studio is ready." : "GlassGames sets everything up by itself. Anything that needs you shows up here."));
@@ -446,6 +446,7 @@ internal sealed class SetupView
         var cards = new StackPanel { Spacing = 12, Margin = new Thickness(44, 14, 44, 0) };
         if (_m.ApprovalPending) cards.Children.Add(ApproveCard());
         if (_m.WaitingForTools) cards.Children.Add(ToolsCard());
+        if (_m.NeedsWsl) cards.Children.Add(WslCard());
         if (_m.A.Side == Setup.Side.Join && _m.Report?.Steps is { } steps)
             foreach (var st in steps.Where(x => (x.Id is "tailscale" or "host-reachable") && x.Status is "needed" or "blocked")) cards.Children.Add(JoinCard(st));
         if (_m.Failure is { } f) cards.Children.Add(FailureCard(f));
@@ -480,6 +481,17 @@ internal sealed class SetupView
         var row = Parts.Cols("auto * auto", G.MetalTile("", 36), texts, k);
         texts.Margin = new Thickness(14, 0, 14, 0);
         return G.Raised(row, 14, pad: new Thickness(16));
+    }
+
+    /// <summary>A host's PC has no WSL (the Linux part Windows hosts use): the one place GlassGames needs admin rights, asked for once.</summary>
+    private FrameworkElement WslCard()
+    {
+        var texts = Parts.VStack(3, G.Text("Allow GlassGames to install WSL", 13, G.Ink, semibold: true),
+            G.Text("Hosting runs the studio in a small Linux machine, and Windows needs WSL for that. It is Microsoft's own and free. Windows asks once for permission; nothing else here needs it, and people who join your studio never do.", 12, G.Ink2, wrap: true));
+        texts.VerticalAlignment = VerticalAlignment.Center;
+        texts.Margin = new Thickness(14, 0, 14, 0);
+        var k = G.Key("Allow", () => _ = _m.AllowWslAsync(), G.KeyKind.Compact);
+        return G.Raised(Parts.Cols("auto * auto", G.MetalTile("\uEA18", 36), texts, k), 14, pad: new Thickness(16));
     }
 
     private FrameworkElement ToolsCard()

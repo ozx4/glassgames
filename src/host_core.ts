@@ -273,6 +273,12 @@ export interface Inspected {
   contextHash?: string;
 }
 
+/**
+ * An image ID without its `sha256:` prefix: Docker names an image `sha256:abc…` and Podman `abc…`, and the container's
+ * image is compared with the image's own ID (`image inspect --format {{.Id}}`), so both are read the same way.
+ */
+export const bareId = (id: string): string => id.trim().replace(/^sha256:/, "");
+
 /** `docker inspect NAME`'s output: one container, or none (an empty list or a failed call). */
 export function parseInspect(out: string): Inspected {
   let c: Record<string, any> | undefined;
@@ -284,7 +290,9 @@ export function parseInspect(out: string): Inspected {
   }
   if (!c || typeof c !== "object") return { state: "missing" };
   const st = c.State?.Status;
-  // "restarting" is Docker's own restart policy at work: not ours to interfere with.
+  // "restarting" is Docker's own restart policy at work: not ours to interfere with. Podman's states (created, configured,
+  // exited, stopped, paused) all mean "not running": the supervisor starts it itself, since a Podman machine doesn't
+  // bring `--restart unless-stopped` containers back after it restarts.
   const state: ContainerState = st === "running" || st === "restarting" ? "running" : "stopped";
   return {
     state,
@@ -339,12 +347,14 @@ export interface Observed {
   /** The settings to run it with are saved. */
   hasRun: boolean;
   dockerUp: boolean;
+  /** GlassGames' own engine (a VM it starts): when it isn't answering, the supervisor starts it. */
+  engineManaged?: boolean;
   container: ContainerState;
   imageThere: boolean;
 }
 
 export interface Decision {
-  action: "none" | "start" | "create";
+  action: "none" | "start" | "create" | "engine";
   /** One line for the log when there's something to say (never a secret). */
   note?: string;
 }
@@ -355,7 +365,7 @@ export interface Decision {
  */
 export function decide(o: Observed): Decision {
   if (!o.enabled) return { action: "none" };
-  if (!o.dockerUp) return { action: "none", note: "docker isn't reachable: waiting" };
+  if (!o.dockerUp) return o.engineManaged ? { action: "engine", note: "the engine isn't running: starting it" } : { action: "none", note: "docker isn't reachable: waiting" };
   if (o.container === "running") return { action: "none" };
   if (o.container === "stopped") return { action: "start", note: `${CONTAINER} is stopped: starting it` };
   if (!o.hasRun) return { action: "none", note: `${CONTAINER} is missing and no settings are saved: run ggd host up` };
@@ -367,7 +377,7 @@ export function decide(o: Observed): Decision {
 
 export interface StatusInput {
   service: { running: boolean; answers: boolean; where: string; loaded: string; /** Windows: the Task Scheduler task that keeps it up. */ task?: string; /** Another program holds the bridge's port. */ foreign?: boolean };
-  docker: { up: boolean };
+  docker: { up: boolean; /** The engine's name for the person (Colima, Docker). */ engine?: string };
   container: Inspected;
   tailscale?: TailscaleView;
   mirror?: { github: string; sha: string; at: number };
@@ -413,8 +423,8 @@ export function buildStatus(i: StatusInput): StatusReport {
     problems.push("free the bridge's port (another program holds it), then ggd bridge install");
   } else line("service", svcOk ? `running${by}, answering on ${s.where}` : `${s.loaded}${by}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
   if (!svcOk && !s.foreign) problems.push("ggd host up");
-  line("docker", i.docker.up ? "reachable" : "not reachable");
-  if (!i.docker.up) problems.push("start Docker (ggd host up does it on a Mac or Windows PC)");
+  line("docker", `${i.docker.up ? "reachable" : "not reachable"}${i.docker.engine ? ` (${i.docker.engine})` : ""}`);
+  if (!i.docker.up) problems.push("start the container engine (ggd host up does it on a Mac or Windows PC)");
   const c = i.container;
   const version = c.image?.includes(":") ? c.image.split(":").pop() : undefined;
   const unknown = c.state === "running" && i.contextMissing === true;
@@ -462,7 +472,7 @@ export function buildStatus(i: StatusInput): StatusReport {
       ok,
       ...(todo ? { todo } : {}),
       service: { loaded: s.loaded, running: s.running, answering: s.answers, address: s.where },
-      docker: { reachable: i.docker.up },
+      docker: { reachable: i.docker.up, ...(i.docker.engine ? { engine: i.docker.engine } : {}) },
       container: { state: c.state, ...(c.startedAt ? { startedAt: c.startedAt } : {}), ...(c.image ? { image: c.image } : {}), ...(version ? { version } : {}), ...(stale ? { stale: true, note: STALE_NOTE } : {}), ...(unknown ? { note: CONTEXT_MISSING_NOTE } : {}) },
       tailscale: t ? { state: t.backend, online: t.online, loginNeeded: t.loginNeeded, ...(t.dnsName ? { dnsName: t.dnsName } : {}) } : null,
       mirror: i.mirror ?? null,

@@ -127,8 +127,7 @@ enum Snapshot {
         m.a.side = side
         m.tools = [
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: true, get: nil),
-            Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: true, get: nil),
-            Tool(id: "docker", name: "Docker", need: .host, does: "runs the shared studio", found: false, get: URL(string: "https://www.docker.com/")),
+            Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: Env.process["GG_STATE"] != "tools", get: URL(string: "https://tailscale.com/download/mac")),
             Tool(id: "gh", name: "GitHub CLI", need: .optional, does: "picks your game from your GitHub repos", found: true, get: nil),
             Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: true, get: nil),
         ].filter { side == .host || $0.need != .host }
@@ -204,14 +203,20 @@ enum Snapshot {
             m.running = "all"
             m.current = side == .host ? "config" : "clone"
             m.log = ["$ ggd setup", "", "== Write hub.json", "Wrote ~/.config/glassgames/hub.json (project my-game, GitHub example/my-game)."]
+            // GG_ENGINE=1: the studio's engine is downloading (the first host start).
+            if Env.process["GG_ENGINE"] == "1" && side == .host {
+                m.current = "host-up"
+                m.enginePhase = "Downloading lima for the studio's engine (50%)"
+                m.log = ["$ ggd setup", "", "== Start the shared studio (ggd host up)", "Container engine: Colima, GlassGames' own (free and open source).", "Fetching lima 2.2.1 (Apache-2.0, https://github.com/lima-vm/lima)...", "  lima: 50%"]
+            }
         }
         if state == "tools" {
-            // Docker isn't here: the one thing setup waits on besides the approval.
+            // Tailscale isn't here: the one thing setup waits on besides the approval.
             m.report = nil
             m.waitingForTools = true
         }
         if state == "failed" {
-            m.failure = "host-up failed: Docker isn't running: open Docker, then try again"
+            m.failure = "host-up failed: the studio's engine didn't start (colima exit 1): ggd host up says more"
         }
         if state == "waiting" && side == .host {
             m.showLog = true

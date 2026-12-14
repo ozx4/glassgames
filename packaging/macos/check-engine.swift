@@ -415,6 +415,121 @@ struct CheckEngine {
             check(false, "the games decode: \(error)")
         }
 
+
+        // In-place updates (Sources/Updates.swift): versions, what a bundled ggd may replace, the app swap, and what ggd says.
+        check(SemVer("0.10.0")! > SemVer("0.9.9")! && SemVer("ggd 0.2.8")! == SemVer("0.2.8")! && SemVer("v1.0.0")! == SemVer("1.0.0+b5")!, "versions compare as semver, with or without ggd's name")
+        check(SemVer("1.0.0-rc.2")! < SemVer("1.0.0-rc.10")! && SemVer("1.0.0-rc.9")! < SemVer("1.0.0")! && SemVer("banana") == nil && SemVer("1.2") == nil, "a pre-release is below its release; nonsense isn't a version")
+        check(SemVer.bundledIsNewer(bundled: "ggd 0.3.0", installed: "ggd 0.2.8") && !SemVer.bundledIsNewer(bundled: "ggd 0.2.8", installed: "ggd 0.3.1") && !SemVer.bundledIsNewer(bundled: "ggd 0.2.8", installed: "ggd 0.2.8") && SemVer.bundledIsNewer(bundled: "ggd 0.2.8", installed: nil), "the app puts its ggd in place only when it is newer: it never downgrades a ggd the person updated")
+        check(AppUpdate.requirement == "=anchor apple generic and certificate leaf[subject.OU] = \"VL2TD4J8XF\" and notarized", "the app update requires Drycraf's team and notarization, the installer's own requirement")
+        check(AppUpdate.cantSelfUpdate(bundle: URL(fileURLWithPath: "/Applications/GlassGames.app")) == nil && AppUpdate.cantSelfUpdate(bundle: URL(fileURLWithPath: "/Volumes/GlassGames/GlassGames.app")) != nil && AppUpdate.cantSelfUpdate(bundle: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/GlassGames.app")) != nil, "from the disk image or a translocated path, the app asks to be moved first")
+        let info = AppUpdate.decode(AppUpdate.Info.self, RunResult(code: 0, out: "{\"ok\":true,\"current\":\"0.2.8\",\"latest\":\"0.3.0\",\"available\":true,\"notes\":\"Faster.\",\"notesUrl\":\"https://github.com/ozx4/glassgames/releases/tag/v0.3.0\",\"source\":\"cache\",\"installKind\":\"app\"}\n", err: ""))
+        check(info?.available == true && info?.latest == "0.3.0" && info?.notes == "Faster.", "ggd update --check --json is read")
+        let held = AppUpdate.decode(AppUpdate.Staged.self, RunResult(code: 0, out: "{\"ok\":true,\"available\":true,\"latest\":\"0.3.0\",\"staged\":null,\"reason\":\"people are connected\"}", err: ""))
+        check(held?.ok == true && held?.staged == nil && held?.reason == "people are connected", "an automatic update that held back says why")
+        check(AppUpdate.decode(AppUpdate.Staged.self, RunResult(code: 1, out: "{\"ok\":false,\"error\":\"REFUSED: the signature of SHA256SUMS doesn't verify\"}", err: ""))?.error?.hasPrefix("REFUSED") == true, "a refusal's words reach the window")
+        check(AppUpdate.shq("a'b c") == "'a'\\''b c'", "paths are single-quoted for the administrator line")
+        let script = AppUpdate.adminScript(staged: URL(fileURLWithPath: "/s/GlassGames.app"), target: URL(fileURLWithPath: "/Applications/GlassGames.app"), previous: URL(fileURLWithPath: "/u/previous/GlassGames.app"))
+        check(script.hasPrefix("do shell script \"set -e; ") && script.hasSuffix("\" with administrator privileges"), "macOS's own permission sheet is how the script runs, with set -e")
+
+        // The administrator script, run without privileges against stand-in tools: it must verify its OWN copy, abort on any
+        // failed step, keep the old app, and never touch the running app when anything before the swap fails.
+        func tool(_ name: String, _ body: String) throws -> String {
+            let f = tmp.appendingPathComponent("tools").appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "#!/bin/sh\n\(body)\n".write(to: f, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
+            return f.path
+        }
+        func ls(_ d: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? []).sorted() }
+        func privileged(_ name: String, rmFails: Bool = false, codesignFails: Bool = false, spctlFails: Bool = false) throws -> (code: Int32, apps: URL, log: String, prev: URL, target: URL) {
+            let root = tmp.appendingPathComponent("admin-\(name)")
+            let apps = root.appendingPathComponent("Applications"), staged = root.appendingPathComponent("staged/GlassGames.app"), prev = root.appendingPathComponent("support/previous/GlassGames.app")
+            let log = root.appendingPathComponent("log")
+            try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+            let target = apps.appendingPathComponent("GlassGames.app")
+            try fakeApp(target, "old"); try fakeApp(staged, "new")
+            var t = AppUpdate.AdminTools()
+            t.codesign = try tool("codesign-\(name)", "echo \"codesign $@\" >> '\(log.path)'; \(codesignFails ? "exit 3" : "exit 0")")
+            t.spctl = try tool("spctl-\(name)", "echo \"spctl $@\" >> '\(log.path)'; \(spctlFails ? "exit 3" : "exit 0")")
+            t.chown = try tool("chown-\(name)", "echo \"chown $@\" >> '\(log.path)'; exit 0")
+            if rmFails { t.rm = try tool("rm-\(name)", "echo \"rm $@\" >> '\(log.path)'; exit 1") }
+            var code: Int32 = 0
+            do {
+                try AppUpdate.swapAsAdmin(staged: staged, target: target, previous: prev, tools: t, run: { line in
+                    let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", line]
+                    let o = Pipe(); p.standardOutput = o; p.standardError = o
+                    try? p.run(); p.waitUntilExit()
+                    return (p.terminationStatus, String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+                })
+            } catch { code = 1 }
+            return (code, apps, (try? String(contentsOf: log, encoding: .utf8)) ?? "", prev, target)
+        }
+        do {
+            let ok = try privileged("ok")
+            check(ok.code == 0 && mark(ok.target) == "new" && mark(ok.prev) == "old" && ls(ok.apps) == ["GlassGames.app"], "the administrator script installs the new app, keeps the old one in previous, and leaves nothing beside it")
+            let lines = ok.log.split(separator: "\n").map(String.init)
+            let cs = lines.firstIndex { $0.hasPrefix("codesign") && $0.contains("--test-requirement=") && $0.contains("VL2TD4J8XF") && $0.contains("notarized") && $0.contains(".new") }
+            let sp = lines.firstIndex { $0.hasPrefix("spctl") && $0.contains(".new") }
+            let ch = lines.firstIndex { $0.hasPrefix("chown -R root:wheel") && $0.contains(".new") }
+            check(cs != nil && sp != nil && ch != nil && cs! < ch! && sp! < ch!, "root verifies its own copy (Developer ID team, Gatekeeper) on target.new, then makes it root's")
+            check(lines.first { $0.hasPrefix("codesign") }?.contains("GlassGames.app.new") == true && !lines.contains { $0.contains("staged/") }, "the checks are on the copy root made, never the staged app the user could change")
+            let bad = try privileged("verify", codesignFails: true)
+            check(bad.code != 0 && mark(bad.target) == "old" && ls(bad.apps) == ["GlassGames.app"] && mark(bad.prev) == nil && !bad.log.contains("chown"), "a failed verify aborts before any change: the old app stays, nothing is left, and nothing was made root's")
+            let gate = try privileged("gate", spctlFails: true)
+            check(gate.code != 0 && mark(gate.target) == "old" && ls(gate.apps) == ["GlassGames.app"], "a Gatekeeper rejection aborts the same way")
+            let rm = try privileged("rm", rmFails: true)
+            check(rm.code != 0 && mark(rm.target) == "old" && !rm.log.contains("codesign"), "a failing rm stops the script at once: the old app is never moved into the new one")
+        } catch { check(false, "the administrator script: \(error)") }
+
+        let rb = tmp.appendingPathComponent("rollback-state")
+        try? FileManager.default.createDirectory(at: rb, withIntermediateDirectories: true)
+        check(AppUpdate.rollbackMarker(in: rb) == nil, "no marker: the app may refresh ggd")
+        try? "{\"from\":\"0.3.0\",\"to\":\"0.2.8\",\"at\":1}".write(to: rb.appendingPathComponent("rollback.json"), atomically: true, encoding: .utf8)
+        check(AppUpdate.rollbackMarker(in: rb)?.to == "0.2.8" && AppUpdate.rollbackMarker(in: rb)?.from == "0.3.0", "a rollback marker is read, and the app then leaves ggd alone and says so")
+
+        // The swap, in a throwaway folder: a stand-in app, with the verifier the test names.
+        func fakeApp(_ at: URL, _ mark: String) throws {
+            try FileManager.default.createDirectory(at: at.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            try mark.write(to: at.appendingPathComponent("Contents/mark"), atomically: true, encoding: .utf8)
+        }
+        func mark(_ at: URL) -> String? { try? String(contentsOf: at.appendingPathComponent("Contents/mark"), encoding: .utf8) }
+        let sw = tmp.appendingPathComponent("swap")
+        let apps = sw.appendingPathComponent("Applications"), staged = sw.appendingPathComponent("staged/GlassGames.app"), prev = sw.appendingPathComponent("support/previous/GlassGames.app")
+        do {
+            try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+            let target = apps.appendingPathComponent("GlassGames.app")
+            try fakeApp(target, "old"); try fakeApp(staged, "new")
+            try AppUpdate.swap(staged: staged, target: target, previous: prev, verify: { _ in "the new GlassGames isn't signed by Drycraf's Developer ID (VL2TD4J8XF) and notarized" })
+            check(false, "a failed check must stop the swap")
+        } catch AppUpdate.SwapError.failed(let why) {
+            let target = apps.appendingPathComponent("GlassGames.app")
+            check(why.contains("Developer ID") && mark(target) == "old" && ((try? FileManager.default.contentsOfDirectory(atPath: apps.path)) ?? []).sorted() == ["GlassGames.app"], "a refused check leaves the running app as it was, with nothing left beside it")
+        } catch { check(false, "the swap's refusal: \(error)") }
+        do {
+            let target = apps.appendingPathComponent("GlassGames.app")
+            try AppUpdate.swap(staged: staged, target: target, previous: prev, verify: { _ in nil })
+            check(mark(target) == "new" && mark(prev) == "old", "the new app is in place and the old one is kept")
+            check(((try? FileManager.default.contentsOfDirectory(atPath: apps.path)) ?? []).sorted() == ["GlassGames.app"], "no temporary folder is left in Applications")
+            try fakeApp(staged, "newer")
+            try AppUpdate.swap(staged: staged, target: target, previous: prev, verify: { _ in nil })
+            check(mark(target) == "newer" && mark(prev) == "new", "the next update keeps the one before it")
+        } catch { check(false, "the swap: \(error)") }
+        do {
+            // A folder that isn't the person's own: the standard administrator request, never a silent failure.
+            let locked = sw.appendingPathComponent("locked")
+            try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+            let target = locked.appendingPathComponent("GlassGames.app")
+            try fakeApp(target, "old")
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+            try AppUpdate.swap(staged: staged, target: target, previous: prev, verify: { _ in nil })
+            check(false, "a folder that isn't writable must ask for permission")
+        } catch AppUpdate.SwapError.needsAdmin {
+            check(mark(sw.appendingPathComponent("locked/GlassGames.app")) == "old", "a folder the person can't change asks for permission and leaves the app alone")
+        } catch { check(false, "the locked folder: \(error)") }
+        // A real signature check: this test binary's own app isn't Drycraf's.
+        check(AppUpdate.verify(app: URL(fileURLWithPath: "/System/Applications/Calculator.app")) != nil, "an app signed by Apple, not Drycraf, is refused by the same check")
+
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

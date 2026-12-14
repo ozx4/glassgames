@@ -37,6 +37,7 @@ internal static class Program
         await Store.RunAsync();
         await GitHub.RunAsync();
         Review.Run();
+        await UpdateChecks.RunAsync();
         await Review.RunAsync();
         Console.WriteLine(T.Failures == 0 ? $"all {T.Count} passed" : $"{T.Failures} of {T.Count} failed");
         return T.Failures == 0 ? 0 : 1;

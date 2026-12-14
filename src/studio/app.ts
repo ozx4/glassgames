@@ -48,7 +48,7 @@ import { requestSwitch, SWITCH_EXIT, takeSupervision } from "./switch.ts";
 /** Whether a ggd studio supervisor started this studio (read once, and out of the environment, so nothing it starts inherits it). */
 const supervision = takeSupervision();
 import { noteSplit, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
-import { defaultConfig, selfArgv } from "../self.ts";
+import { defaultConfig, selfArgv, version } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
 import type { ProjectConfig } from "../config.ts";
 import { highlight, listCode, outline, readCode, readCodeSafely, type Symbol } from "./code.ts";
@@ -2436,6 +2436,8 @@ function tick() {
 async function main(): Promise<void> {
   if (!out.isTTY || !inp.isTTY) {
     console.error('The studio needs a terminal. In Rex: rex split -b "$REX_BLOCK" --split=right --ratio 60 -- ggd studio');
+    // Which GlassGames the studio runs, for the joiner's ggd to compare with its own (src/setup.ts: studioVersionOf).
+    console.error(`GlassGames studio ${version()}`);
     process.exit(2);
   }
   const cfgAll = loadConfig(flag("--config") ?? defaultConfig());

@@ -367,3 +367,13 @@ test("neither app installs anything by itself: ggd deps install is called only f
   // Neither app passes --install-missing to setup: setup installs nothing on their behalf.
   for (const f of ["macos/Sources/Engine.swift", "macos/Sources/Model.swift", "windows/app/src/GlassGames.Core/Engine/Ggd.cs", "windows/app/src/GlassGames.Core/ViewModels/SetupModel.cs"]) assert.ok(!read(f).includes("install-missing"), f);
 });
+
+test("release.json is summed with the binaries, and what the updaters read from it validates", async () => {
+  const { SUMMED, releaseJson } = await import("../packaging/build.ts");
+  assert.ok(SUMMED.test("release.json"));
+  assert.ok(!SUMMED.test("release.json.sig") && !SUMMED.test("my-release.json"));
+  const { validRelease, compareVersions } = await import("../src/update.ts");
+  const r = validRelease(JSON.parse(releaseJson("0.3.0", "  Faster.  \n")));
+  assert.deepEqual(r, { version: "0.3.0", tag: "v0.3.0", notes: "Faster.", notesUrl: "https://github.com/ozx4/glassgames/releases/tag/v0.3.0" });
+  assert.equal(compareVersions(r.version, "0.2.8"), 1);
+});

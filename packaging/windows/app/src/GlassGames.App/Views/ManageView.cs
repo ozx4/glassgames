@@ -13,7 +13,7 @@ namespace GlassGames.App;
 /// The app's home: the Manage studio window (the Mac's Manage.swift). A host has every section; someone who joined a studio has
 /// the two that apply to them, Studio and Settings, under "Your studio".
 /// </summary>
-internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel um, EngineFoot foot)
+internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel um, EngineFoot foot, GlassGames.Updates.UpdateModel updates)
 {
     private CancellationTokenSource? _poll;
 
@@ -65,13 +65,16 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         var col = new Grid { Margin = new Thickness(0, 32, 0, 0) };
         col.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         col.RowDefinitions.Add(new RowDefinition());
+        var top = new StackPanel();
+        if (UpdateBanner(root) is { } banner) top.Children.Add(banner);
         if (um.Note is { } n)
         {
             var card = LicenseCard(n);
             card.Margin = new Thickness(28, 22, 28, 0);
-            col.Children.Add(card);
+            top.Children.Add(card);
             G.FadeIn(card, 400);
         }
+        col.Children.Add(top);
         var section = Current switch
         {
             Section.Invites => Invites(),
@@ -85,6 +88,47 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         Grid.SetColumn(col, 2);
         g.Children.Add(col);
         return g;
+    }
+
+    // MARK: The update banner
+
+    /// <summary>A quiet bar above the section: "GlassGames X is available", What's new, Not now, Update; or what it is doing; or why it didn't.</summary>
+    private FrameworkElement? UpdateBanner(XamlRoot root)
+    {
+        if (updates.State == GlassGames.Updates.UpdateState.Idle) return null;
+        FrameworkElement body;
+        if (updates.State == GlassGames.Updates.UpdateState.Available)
+        {
+            var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+            keys.Children.Add(G.Key("What's new", () => _ = ShowNotes(root), G.KeyKind.Compact));
+            keys.Children.Add(G.Key("Not now", updates.NotNow, G.KeyKind.Quiet));
+            keys.Children.Add(G.Key("Update", () => _ = updates.UpdateAsync(GlassGames.Updates.UpdateInstaller.CantSelfUpdate(Environment.ProcessPath ?? "", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))), G.KeyKind.Silver));
+            body = Parts.Cols("auto * auto", G.Icon("\uE896", 14, G.Ink2), G.Text($"GlassGames {updates.Version} is available", 13, G.Ink, semibold: true), keys);
+            ((FrameworkElement)body.Children[0]).Margin = new Thickness(0, 0, 10, 0);
+            ((FrameworkElement)body.Children[0]).VerticalAlignment = VerticalAlignment.Center;
+            ((FrameworkElement)body.Children[1]).VerticalAlignment = VerticalAlignment.Center;
+        }
+        else
+        {
+            var failed = updates.State == GlassGames.Updates.UpdateState.Failed;
+            var text = G.Text(updates.Message, 13, failed ? G.Amber : G.Ink2, wrap: true);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            body = failed ? Parts.Cols("* auto", text, G.Key("Dismiss", updates.Dismiss, G.KeyKind.Quiet)) : Parts.Cols("*", text);
+        }
+        var bar = G.Raised(body, 12, pad: new Thickness(14, 8, 14, 8));
+        bar.Margin = new Thickness(28, 14, 28, 0);
+        return bar;
+    }
+
+    private async Task ShowNotes(XamlRoot root)
+    {
+        var d = new ContentDialog
+        {
+            XamlRoot = root, Title = $"What's new in {updates.Version}", Content = G.Text(updates.Notes.Length == 0 ? "This release has no notes yet." : updates.Notes, 13, G.Ink2, wrap: true),
+            PrimaryButtonText = "Open the release page", CloseButtonText = "Close", DefaultButton = ContentDialogButton.Close, RequestedTheme = ElementTheme.Dark,
+        };
+        if (await d.ShowAsync() == ContentDialogResult.Primary && Uri.TryCreate(updates.NotesUrl, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com")
+            _ = Windows.System.Launcher.LaunchUriAsync(u);
     }
 
     // MARK: Sidebar
@@ -392,6 +436,19 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
             rows.Children.Add(Row("Bypass permissions", Sw("bypass", s.Bypass ?? false), "Starts the agent without its permission prompts."));
             rows.Children.Add(G.Divider());
             rows.Children.Add(Row("Keep other tools' panes out of the workspace window", Sw("ownWindows", s.OwnWindows ?? true)));
+            if (updates.Settings is { } us)
+            {
+                ToggleSwitch UpSw(bool on, Action<bool> set, bool enabled = true)
+                {
+                    var sw = new ToggleSwitch { IsOn = on, OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right, IsEnabled = enabled };
+                    sw.Toggled += (_, _) => { if (sw.IsOn != on) set(sw.IsOn); };
+                    return sw;
+                }
+                rows.Children.Add(G.Divider());
+                rows.Children.Add(Row("Check for updates automatically", UpSw(us.AutoCheck, v => _ = updates.SetAutoCheckAsync(v)), us.EnvOptOut ? "GGD_NO_UPDATE_CHECK is set, so ggd doesn't look." : "Looks once a day."));
+                rows.Children.Add(G.Divider());
+                rows.Children.Add(Row("Install updates automatically when nobody is connected", UpSw(us.AutoInstall, v => _ = updates.SetAutoInstallAsync(v), us.AutoCheck), "Needs the check above. A studio you host is never restarted while someone is in it."));
+            }
             var card = G.Raised(rows, 14);
             card.VerticalAlignment = VerticalAlignment.Top;
             content = Scroll(card);

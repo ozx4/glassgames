@@ -206,26 +206,99 @@ struct CheckEngine {
         check(!Membership.refreshDue(exp: exp, lastAsked: at(6.5), now: at(6)), "asked 12 hours ago: not again yet")
         check(Membership.refreshDue(exp: exp, lastAsked: at(6.5), now: at(5.4)), "asked over a day ago: due again")
 
-        // The page a purchase ends on: the configured site's origin, the right path, a Stripe session id.
+        // The checkout page's message: the site's origin, the exact shape, a Stripe session id, a known plan.
         let site = URL(string: "https://glassgames.dev")!
-        func sess(_ s: String, _ k: StoreLink.Kind = .engine) -> String? { URL(string: s).flatMap { StoreLink.session(from: $0, kind: k, origin: site) } }
-        check(sess("https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6") == "cs_test_a1B2c3D4e5F6", "the success URL gives a cs_test_ session")
-        check(sess("https://glassgames.dev/engine/thanks/?session_id=cs_live_a1B2c3D4e5F6g7H8") == "cs_live_a1B2c3D4e5F6g7H8", "the success URL gives a cs_live_ session")
-        check(sess("https://GlassGames.dev:443/engine/thanks/?x=1&session_id=cs_test_a1B2c3D4e5F6#top") == "cs_test_a1B2c3D4e5F6", "host case, the default port, other parameters and a fragment are fine")
-        check(sess("https://glassgames.dev/membership/thanks/?session_id=cs_test_a1B2c3D4e5F6", .membership) == "cs_test_a1B2c3D4e5F6", "the membership thanks page works the same way")
-        check(sess("https://glassgames.dev/membership/thanks/?session_id=cs_test_a1B2c3D4e5F6", .engine) == nil && sess("https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", .membership) == nil, "each purchase accepts only its own thanks path")
-        for bad in ["https://evil.example/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev.evil.example/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6",
-                    "https://user@glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev:8443/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6",
-                    "http://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev/other/?session_id=cs_test_a1B2c3D4e5F6",
-                    "https://glassgames.dev/engine/thanks/extra?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev/engine/?session_id=cs_test_a1B2c3D4e5F6",
-                    "https://glassgames.dev/engine/thanks/", "https://glassgames.dev/engine/thanks/?session_id=", "https://glassgames.dev/engine/thanks/?session_id=cs_test_",
-                    "https://glassgames.dev/engine/thanks/?session_id=abc123456789", "https://glassgames.dev/engine/thanks/?session_id=cs_dev_a1B2c3D4e5F6",
-                    "https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2/../c3D4", "https://glassgames.dev/engine/thanks/?session_id=cs_test_short",
-                    "https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6&session_id=cs_test_z9Y8x7W6v5U4", "https://glassgames.dev/engine/thanks/?id=cs_test_a1B2c3D4e5F6",
-                    "glassgames://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6"] {
-            check(sess(bad) == nil, "refused: \(bad)")
+        let sid = "cs_test_a1B2c3D4e5F6g7H8"
+        func msg(_ body: Any, _ scheme: String? = "https", _ host: String? = "glassgames.dev", _ port: Int? = 0, expecting: String? = nil) -> StoreLink.Complete? {
+            StoreLink.completion(body: body, frameScheme: scheme, frameHost: host, framePort: port, site: site, expecting: expecting)
         }
-        check(StoreLink.session(from: URL(string: "http://127.0.0.1:8795/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6")!, kind: .engine, origin: URL(string: "http://127.0.0.1:8795")!) == "cs_test_a1B2c3D4e5F6", "a local store's own origin is accepted when it is the configured one")
+        let okBody: [String: Any] = ["event": "complete", "sessionId": sid, "plan": "engine"]
+        check(msg(okBody) == StoreLink.Complete(sessionId: sid, plan: "engine"), "the page's message is accepted from the site's origin")
+        check(msg(okBody, "https", "GlassGames.dev", 443) != nil, "the default port and the host's case don't matter")
+        check(msg(["event": "complete", "sessionId": "cs_live_a1B2c3D4e5F6g7H8", "plan": "annual"], expecting: "annual")?.plan == "annual" && msg(["event": "complete", "sessionId": sid, "plan": "monthly"])?.plan == "monthly", "a cs_live_ id and the membership plans are accepted")
+        check(msg(okBody, "https", "evil.example") == nil && msg(okBody, "https", "glassgames.dev.evil.example") == nil && msg(okBody, "https", "js.stripe.com") == nil, "a message from another origin is ignored (even Stripe's)")
+        check(msg(okBody, "http", "glassgames.dev") == nil && msg(okBody, "https", "glassgames.dev", 8443) == nil && msg(okBody, nil, nil, nil) == nil && msg(okBody, "file", "glassgames.dev") == nil, "another scheme or port, or no origin, is ignored")
+        check(msg(["event": "complete", "plan": "engine"]) == nil && msg(["event": "complete", "sessionId": "", "plan": "engine"]) == nil && msg(["event": "complete", "sessionId": 42, "plan": "engine"]) == nil, "a missing, empty or non-text sessionId is refused")
+        for bad in ["abc", "cs_test_", "cs_test_short", "cs_dev_a1B2c3D4e5F6", "cs_test_a1B2/../c3D4", "cs_test_a1B2c3D4 e5F6", "xcs_test_a1B2c3D4e5F6"] {
+            check(msg(["event": "complete", "sessionId": bad, "plan": "engine"]) == nil, "a malformed sessionId is refused: \(bad)")
+        }
+        check(msg(["event": "done", "sessionId": sid, "plan": "engine"]) == nil && msg(["event": "Complete", "sessionId": sid, "plan": "engine"]) == nil && msg(["sessionId": sid, "plan": "engine"]) == nil, "an unknown or missing event is refused")
+        check(msg(["event": "complete", "sessionId": sid, "plan": "lifetime"]) == nil && msg(["event": "complete", "sessionId": sid]) == nil, "an unknown or missing plan is refused")
+        check(msg(okBody, expecting: "annual") == nil, "a plan other than the one the app asked the page for is refused")
+        check(msg(["event": "complete", "sessionId": sid, "plan": "engine", "extra": "x"]) == nil, "a message with an extra key is refused")
+        check(StoreLink.completion(body: okBody, frameScheme: "https", frameHost: "glassgames.dev", framePort: 0, isMainFrame: false, site: site) == nil, "a message from a frame inside the page (not the main frame) is refused, even on the site's origin")
+        check(msg("complete") == nil && msg([okBody]) == nil && msg(NSNull()) == nil, "a body that isn't the exact object is refused")
+        check(StoreLink.checkoutPage(plan: "annual", site: site)?.absoluteString == "https://glassgames.dev/engine/checkout/?plan=annual&embed=app" && StoreLink.checkoutPage(plan: "weekly", site: site) == nil, "the checkout page's address, for a known plan")
+
+        // Where the checkout view may go: the site and Stripe's domains; anything else is the browser's.
+        func nav(_ s: String, main: Bool = true) -> Bool { StoreLink.allowsNavigation(URL(string: s)!, site: site, mainFrame: main) }
+        check(nav("https://glassgames.dev/engine/checkout/?plan=engine&embed=app") && nav("https://js.stripe.com/v3/") && nav("https://checkout.stripe.com/c/pay/x") && nav("https://hooks.stripe.com/3d_secure/x") && nav("https://m.stripe.network/inner.html", main: false) && nav("https://stripe.com/privacy"), "the site and Stripe's domains are allowed")
+        check(!nav("https://evil.example/") && !nav("https://stripe.com.evil.example/") && !nav("https://notstripe.com/") && !nav("https://evilstripe.network/") && !nav("http://js.stripe.com/") && !nav("https://user@js.stripe.com/") && !nav("https://glassgames.dev.evil.example/") && !nav("https://glassgames.dev:8443/"), "other hosts, look-alikes, plain http for Stripe, userinfo and another port are refused")
+        // The review's cases (host tricks, userinfo, ports, case, dots): none gets past the main frame.
+        for bad in ["http://glassgames.dev/x", "https://glassgames.dev:8443/x", "https://glassgames.dev.evil.com/", "https://glassgames.dev@evil.com/", "https://evil.com@glassgames.dev/",
+                    "https://stripe.com.evil.com/", "https://evilstripe.com/", "https://x.stripe.com@evil.com/", "https://stripe.com@evil.com/", "https://user@checkout.stripe.com/", "https://user:pw@checkout.stripe.com/",
+                    "https://checkout.stripe.com./", "https://js.stripe.com:444/", "http://js.stripe.com/", "https://evil.com\\@checkout.stripe.com/", "https://evil.com%2f@checkout.stripe.com/",
+                    "https://evil.com#@checkout.stripe.com/", "https://checkout.stripe.com%2eevil.com/", "https://stripe.com\u{3002}evil.com/", "about:srcdoc", "ftp://stripe.com/"] {
+            check(URL(string: bad).map { !StoreLink.allowsNavigation($0, site: site, mainFrame: true) } ?? true, "the page can't go to \(bad)")
+        }
+        check(nav("https://GLASSGAMES.DEV/x") && nav("https://CHECKOUT.STRIPE.COM/") && nav("https://buy.stripe.com/abc") && nav("https://js.stripe.com:443/v3/"), "case and Stripe's own hosts are fine")
+        // A frame inside the page may load any https address (3-D Secure and bank redirects), nothing with userinfo or plain http.
+        check(nav("https://acs.bank.example/3ds?x=1", main: false) && nav("https://hooks.stripe.com/3d_secure/x", main: false) && nav("https://glassgames.dev:8443/x", main: false), "a frame inside the page may load any https address")
+        check(!nav("https://acs.bank.example/3ds", main: true), "but the page itself may not")
+        check(!nav("http://acs.bank.example/", main: false) && !nav("https://user@acs.bank.example/", main: false) && !nav("https://user:pw@glassgames.dev/", main: false) && !nav("https://glassgames.dev@evil.com/", main: false) && !nav("javascript:alert(1)", main: false) && !nav("file:///etc/passwd", main: false) && !nav("glassgames://engine/unlock?license=x", main: false), "a frame still never gets plain http, userinfo, scripts, files or app links")
+        check(nav("about:blank") && nav("blob:https://js.stripe.com/abc", main: false) && !nav("blob:https://js.stripe.com/abc") && !nav("data:text/html,hi") && nav("data:text/html,hi", main: false) && !nav("javascript:alert(1)") && !nav("file:///etc/passwd") && !nav("glassgames://engine/unlock?license=x"), "about:blank, and blob: or data: only inside the page; scripts, files and app links never")
+        check(StoreLink.allowsNavigation(URL(string: "http://127.0.0.1:4334/engine/checkout/")!, site: URL(string: "http://127.0.0.1:4334")!, mainFrame: true), "a local site is its own origin when it is the configured one")
+
+        // A purchase that finished without its key is remembered, and asked about again.
+        let tp = Date(timeIntervalSince1970: 1_790_000_000)
+        var pend = PendingPurchases.remember([], id: sid, plan: "engine", now: tp)
+        check(pend == [PendingPurchase(id: sid, plan: "engine", since: 1_790_000_000)], "a purchase is remembered by its session id")
+        pend = PendingPurchases.remember(pend, id: sid, plan: "engine", now: tp.addingTimeInterval(60))
+        check(pend.count == 1, "the same session is remembered once")
+        check(PendingPurchases.remember(pend, id: "bad", plan: "engine", now: tp) == pend && PendingPurchases.remember(pend, id: "cs_test_zzzzzzzz9", plan: "lifetime", now: tp) == pend, "a malformed session id or an unknown plan is not remembered")
+        pend = PendingPurchases.remember(pend, id: "cs_live_Zz9Yy8Xx7Ww6", plan: "annual", now: tp.addingTimeInterval(120))
+        check(PendingPurchases.live(pend, now: tp.addingTimeInterval(3600)).count == 2, "both are still worth asking about an hour later")
+        check(PendingPurchases.live(pend, now: tp.addingTimeInterval(31 * 86_400)).isEmpty, "after 30 days they are dropped")
+        check(PendingPurchases.forget(pend, id: sid).map(\.id) == ["cs_live_Zz9Yy8Xx7Ww6"], "a purchase that got its key is forgotten")
+        var many: [PendingPurchase] = []
+        for i in 0..<9 { many = PendingPurchases.remember(many, id: "cs_test_aaaaaaa\(i)", plan: "engine", now: tp.addingTimeInterval(Double(i))) }
+        check(many.count == PendingPurchases.cap && many.last?.id == "cs_test_aaaaaaa8", "only the newest few are kept")
+        check(PendingPurchases.decode(PendingPurchases.encode(pend)) == pend && PendingPurchases.decode(nil).isEmpty && PendingPurchases.decode(Data("junk".utf8)).isEmpty, "the list saves and reads back; junk reads as empty")
+        check(PendingPurchases.keepAsking(afterStatus: 402) && PendingPurchases.keepAsking(afterStatus: 0) && PendingPurchases.keepAsking(afterStatus: 503) && !PendingPurchases.keepAsking(afterStatus: 404) && !PendingPurchases.keepAsking(afterStatus: 400), "asking again suits not-yet, an error or no answer; not an unknown session")
+
+        // Which URLs the app talks to: baked in at build time; the environment counts only when nothing was baked.
+        let prodStore = "https://glassgames.dev", devStoreURL = "http://127.0.0.1:8795"
+        check(EngineLicense.resolve(baked: prodStore, env: "http://127.0.0.1:8795", fallback: devStoreURL).absoluteString == prodStore, "a baked URL ignores the environment (a release build can't be pointed elsewhere)")
+        check(EngineLicense.resolve(baked: prodStore, env: nil, fallback: devStoreURL).absoluteString == prodStore, "a baked URL is used as it is")
+        check(EngineLicense.resolve(baked: "", env: "http://127.0.0.1:9999", fallback: devStoreURL).absoluteString == "http://127.0.0.1:9999", "with nothing baked (a plain dev build) the environment applies")
+        check(EngineLicense.resolve(baked: "", env: nil, fallback: devStoreURL).absoluteString == devStoreURL && EngineLicense.resolve(baked: "", env: "", fallback: devStoreURL).absoluteString == devStoreURL, "with nothing baked and no environment, the development default")
+        check(EngineLicense.resolve(baked: "", env: "http://evil.example", fallback: devStoreURL).absoluteString == devStoreURL && EngineLicense.resolve(baked: "", env: "https://u@evil.example", fallback: devStoreURL).absoluteString == devStoreURL && EngineLicense.resolve(baked: "", env: "https://evil.example/path", fallback: devStoreURL).absoluteString == devStoreURL, "an environment URL that isn't an https origin (or http on this Mac) is ignored")
+        check(EngineLicense.resolve(baked: "http://evil.example", env: nil, fallback: devStoreURL).absoluteString == devStoreURL, "a malformed baked URL never becomes the store")
+        check(EngineLicense.productionStore == "https://glassgames.dev" && EngineLicense.productionSite == "https://glassgames.dev" && EngineLicense.devStore == "http://127.0.0.1:8795" && EngineLicense.devSite == "http://127.0.0.1:4334", "the production and development URL constants")
+        check(EngineLicense.origin("https://glassgames.dev")?.host == "glassgames.dev" && EngineLicense.origin("http://localhost:8795") != nil && EngineLicense.origin("http://10.0.0.5") == nil && EngineLicense.origin("ftp://glassgames.dev") == nil, "an origin is https, or http on this Mac")
+
+        func ulink(_ s: String) -> String? { URL(string: s).flatMap(EngineLicense.license(fromUnlock:)) }
+        // The membership unlock link: the email's and the site's thanks pages use host membership; either license under either host.
+        check(ulink("glassgames://membership/unlock?license=ggm1.a.b") == "ggm1.a.b" && ulink("glassgames://engine/unlock?license=ggm1.a.b") == "ggm1.a.b" && ulink("glassgames://membership/unlock?license=gge1.a.b") == "gge1.a.b", "the unlock link takes either host and either kind of license")
+        for bad in ["glassgames://membership/unlock/x?license=x", "glassgames://membership/other?license=x", "glassgames://membership/unlock", "glassgames://membership.evil/unlock?license=x", "glassgames://user@membership/unlock?license=x",
+                    "glassgames://membership:80/unlock?license=x", "glassgames://members/unlock?license=x", "glassgames://membershipx/unlock?license=x", "http://membership/unlock?license=x"] {
+            check(ulink(bad) == nil, "refused: \(bad)")
+        }
+
+        // What the store says to a membership refresh, and what the app does with it.
+        func out(_ code: Int, _ body: String? = nil) -> Membership.Outcome { Membership.outcome(status: code, body: body.map { Data($0.utf8) }) }
+        check(out(200) == .renewed && out(402, #"{"error":"membership ended"}"#) == .ended, "200 is a fresh license; 402 is ended")
+        check(out(409, #"{"status":"past_due"}"#) == .pastDue && out(409) == .trouble && out(409, #"{"status":"other"}"#) == .trouble && out(409, "junk") == .trouble, "409 with past_due is Stripe retrying the card; other 409s are trouble")
+        check(out(404) == .trouble && out(500) == .trouble && out(503) == .trouble && out(0) == .trouble && out(429) == .trouble, "a 404, a 5xx, no answer or anything unexpected is trouble, asked again tomorrow")
+        let oldM = Membership.verify(mLic, key: pk, now: inTerm)!
+        let sameM = Membership.verify(makeM(mGood.replacingOccurrences(of: "1797076000", with: "1828612000")), key: pk, now: inTerm)!
+        let otherM = Membership.verify(makeM(mGood.replacingOccurrences(of: "0123456789abcdef", with: "fedcba9876543210")), key: pk, now: inTerm)!
+        check(Membership.accepts(fresh: sameM, replacing: oldM) && !Membership.accepts(fresh: otherM, replacing: oldM), "a refreshed license must have the same member id as the old one")
+        let nowM = Date(timeIntervalSince1970: Double(exp) - 2 * 86_400)
+        check(Membership.renewalNote(.trouble, exp: exp, now: nowM) == "We couldn't renew your membership license yet. We'll try again.", "trouble within 3 days of the end gets one calm line")
+        check(Membership.renewalNote(.trouble, exp: exp, now: Date(timeIntervalSince1970: Double(exp) - 4 * 86_400)) == nil && Membership.renewalNote(nil, exp: exp, now: nowM) == nil, "no line earlier than that, or when all is well")
+        check(Membership.renewalNote(.pastDue, exp: exp, now: nowM)?.hasPrefix("Stripe is retrying your card. Your membership stays on until ") == true && Membership.renewalNote(.pastDue, exp: exp, now: Date(timeIntervalSince1970: Double(exp) + 60)) == nil, "a card Stripe is retrying says the membership stays on until its end date, and only while it does")
+        check(Membership.refreshDue(exp: exp, lastAsked: Date(timeIntervalSince1970: Double(exp) - 5 * 86_400), now: Date(timeIntervalSince1970: Double(exp) - 4.5 * 86_400)) == false && Membership.refreshDue(exp: exp, lastAsked: Date(timeIntervalSince1970: Double(exp) - 5 * 86_400), now: Date(timeIntervalSince1970: Double(exp) - 3.9 * 86_400)), "after a failed ask (the marker is set) the next ask is a day later")
 
         // The pill's reminder: away for 7 days, never, and a snapshot that stores nothing.
         let t0 = Date(timeIntervalSince1970: 1_790_000_000)

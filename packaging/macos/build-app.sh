@@ -37,19 +37,40 @@ cp "$work/art/mark.png" "$app/Contents/Resources/mark.png"
 cp "$here/Resources/fonts/"* "$app/Contents/Resources/fonts/"
 
 echo "== the app ($target)"
-# The key the app checks Game Engine licenses with (base64url of the raw 32 bytes): GG_LICENSE_KEY at build time, baked in.
-# A release gets the store's real key; a test build may get the local store's development key. Without one, no license
-# unlocks (and a development run may name a key with GG_LICENSE_PUBKEY instead).
+# What the app is built against, baked in at build time (the environment can't change them in the built app):
+#   GG_LICENSE_KEY  the key Game Engine licenses are checked with (base64url of the raw 32 bytes)
+#   GG_STORE_URL    the store (default: the production store, https://glassgames.dev)
+#   GG_SITE_URL     the site that hosts the checkout page (default: the production site, https://glassgames.dev)
+# A release gets the store's real key and the production URLs. A test build names the local ones explicitly:
+#   GG_LICENSE_KEY=... GG_STORE_URL=http://127.0.0.1:8795 GG_SITE_URL=http://127.0.0.1:4334 packaging/macos/build-app.sh
+# Without a key, no license unlocks (a development run may name one with GG_LICENSE_PUBKEY instead).
 src="$here/Sources"
+store=${GG_STORE_URL:-https://glassgames.dev}
+site=${GG_SITE_URL:-https://glassgames.dev}
+for u in "$store" "$site"; do
+  # an origin only: https, or http on this Mac; nothing the sed below could misread
+  case "$u" in
+    https://*|http://127.0.0.1|http://127.0.0.1:*|http://localhost|http://localhost:*) ;;
+    *) echo "error: $u is not an https URL (or http://127.0.0.1:PORT)" >&2; exit 2 ;;
+  esac
+  case "$u" in *[!A-Za-z0-9:/._-]*) echo "error: $u has characters a store or site URL doesn't" >&2; exit 2 ;; esac
+  case "${u#*://}" in */*|*@*) echo "error: $u must be an origin, with no path or user" >&2; exit 2 ;; esac
+done
+mkdir -p "$work/src" && cp "$here"/Sources/*.swift "$work/src/"
 if [ -n "${GG_LICENSE_KEY:-}" ]; then
   case "$GG_LICENSE_KEY" in *[!A-Za-z0-9_-]*) echo "error: GG_LICENSE_KEY is base64url of a 32-byte key" >&2; exit 2 ;; esac
-  [ "${#GG_LICENSE_KEY}" = 43 ] || { echo "error: GG_LICENSE_KEY is base64url of a 32-byte key (43 characters)" >&2; exit 2; }
-  mkdir -p "$work/src" && cp "$here"/Sources/*.swift "$work/src/"
+  [ "${#GG_LICENSE_KEY}" = 43 ] || { echo "error: GG_LICENSE_KEY is base64url of a 32-byte key (43 characters)" >&2; exit 2 ; }
   grep -q 'static let productionKey = ""' "$work/src/Engine.swift" || { echo "error: no productionKey line to set in Engine.swift" >&2; exit 2; }
   sed -i '' "s|static let productionKey = \"\"|static let productionKey = \"$GG_LICENSE_KEY\"|" "$work/src/Engine.swift"
-  src="$work/src"
   echo "== license key baked in"
 fi
+for line in bakedStore bakedSite; do
+  grep -q "static let $line = \"\"" "$work/src/Engine.swift" || { echo "error: no $line line to set in Engine.swift" >&2; exit 2; }
+done
+sed -i '' "s|static let bakedStore = \"\"|static let bakedStore = \"$store\"|; s|static let bakedSite = \"\"|static let bakedSite = \"$site\"|" "$work/src/Engine.swift"
+echo "== store baked in: $store"
+echo "== site baked in:  $site"
+src="$work/src"
 swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit -framework WebKit \
   "$src"/*.swift -o "$app/Contents/MacOS/GlassGames"
 

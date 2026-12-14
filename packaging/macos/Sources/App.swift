@@ -28,25 +28,29 @@ struct GlassGamesApp: App {
                     await model.arrive()
                 }
                 .task { await upgrade.maintain() }
+                // Coming forward checks the saved licenses again, renews a membership near its end, and asks about a
+                // purchase still waiting on its key.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await upgrade.sync() }
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
             HomeCommands(model: model)
-            UpgradeCommands(um: upgrade)
+            UpgradeCommands(um: upgrade, model: model)
         }
     }
 }
 
 /// What the one window shows: nothing until the first look at setup is done, then Manage studio at home or the setup
-/// flow. The engine's sheet and the unlock animation sit over either.
+/// flow. The purchase panel and the key card live inside Manage, so the window never changes for a purchase.
 struct AppRoot: View {
     @Environment(SetupModel.self) private var m
     @Environment(UpgradeModel.self) private var um
 
     var body: some View {
-        @Bindable var um = um
         Group {
             if m.launching {
                 SceneGround().frame(width: 620, height: 700)
@@ -55,23 +59,6 @@ struct AppRoot: View {
             } else {
                 SetupView()
             }
-        }
-        // Over the window, never part of its size.
-        .overlay {
-            ZStack {
-                if Snapshot.active, um.showSheet {
-                    // A picture can't show a sheet (its own window): the same sheet is drawn over the window instead.
-                    Color.black.opacity(0.45)
-                    EngineSheet()
-                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(hex: 0x17171a)))
-                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.09)))
-                        .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
-                }
-                if let p = um.unlocking { UnlockOverlay(plan: p) }
-            }
-        }
-        .sheet(isPresented: Binding(get: { um.showSheet && !Snapshot.active }, set: { if !$0 { um.closeSheet() } })) {
-            EngineSheet().background(Color(hex: 0x17171a))
         }
         .navigationTitle(m.home ? (m.a.side == .join ? "Your studio" : "Manage studio") : "GlassGames")
     }
@@ -127,9 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_HOME=1 GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 ///
 /// GG_SIDE=join is the joiner's reduced Manage (Studio and Settings); GG_STANDUP=1 adds the "Build it with your agent" card.
-/// The engine and membership, over Manage, with no store and no license file (a snapshot draws the sheet and the popovers
-/// in place, loads nothing, and stores no choice): GG_ENGINE=pill|pitch|sheet|plans|checkout|unlocking|unlocked|member|ended,
-/// and GG_POPOVER=1 draws the badge's status popover (unlocked, member, ended).
+/// The engine and membership, in Manage, with no store and no license file (a snapshot draws the popovers in place, loads
+/// no page, and stores no choice): GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended,
+/// GG_PLAN=annual with done shows the member's card, and GG_POPOVER=1 draws the badge's status popover.
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
     static var manage: Bool { active && (Env.process["GG_STEP"] == "manage" || Env.process["GG_HOME"] == "1") }

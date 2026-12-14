@@ -115,9 +115,32 @@ internal sealed class MainWindow : Window
     /// <summary>A glassgames:// link, or a request to come forward, from another launch.</summary>
     public void Receive(string message)
     {
-        if (message != "activate") _upgrade.Handle(message);
+        LinkLog.Write(message == "activate" ? "received: activate" : "received: a link");
+        if (message != "activate")
+        {
+            _upgrade.Handle(message);
+            LinkLog.Write($"link handled: engine={_upgrade.Engine is not null} member={_upgrade.Member is not null}");
+        }
         Activate();
         Bring();
+    }
+
+    /// <summary>The link channel couldn't be made (something else has its name): said plainly, once, and never retried in a loop.</summary>
+    public void LinkChannelFailed(string why)
+    {
+        LinkLog.Write($"link channel failed: {why}");
+        if (GgEnv.NonEmpty("GG_LINK_LOG") is not null) return;
+        async void Say()
+        {
+            var d = new ContentDialog
+            {
+                XamlRoot = _root.XamlRoot, Title = "Links from your browser can't reach this window",
+                Content = "Another program has the channel GlassGames uses to receive them, so GlassGames did not use it. Buying and unlocking still work here: paste your license under \"I have a license\" if a link doesn't open it.",
+                CloseButtonText = "OK", RequestedTheme = ElementTheme.Dark,
+            };
+            await d.ShowAsync();
+        }
+        if (_root.XamlRoot is not null) Say(); else _root.Loaded += (_, _) => Say();
     }
 
     private void Bring()

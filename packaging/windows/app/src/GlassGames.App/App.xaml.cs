@@ -39,7 +39,7 @@ public partial class App : Application
         if (!Mode.Snapshot)
         {
             if (Environment.ProcessPath is { } exe) Protocol.Register(exe);
-            SingleInstance.Listen(m => queue.TryEnqueue(() => _window?.Receive(m)));
+            SingleInstance.Listen(m => queue.TryEnqueue(() => _window?.Receive(m)), why => queue.TryEnqueue(() => _window?.LinkChannelFailed(why)));
             if (_link is not null) _window.Receive(_link);
         }
     }

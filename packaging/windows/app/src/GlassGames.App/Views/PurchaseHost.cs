@@ -26,6 +26,8 @@ internal sealed class PurchaseHost
     private Stage _stage = Stage.Offer;
     private WebView2? _web;
     private string? _profile;
+    private int _webGen;
+    private static string? s_live;
     private TextBox? _pasteBox;
 
     public PurchaseHost(UpgradeModel um)
@@ -35,11 +37,12 @@ internal sealed class PurchaseHost
         _root.Children.Add(_dim);
         _root.Children.Add(_panel);
         _root.SizeChanged += (_, _) => { if (_shown) Fit(false); };
-        // A web view's folder a quit left behind (the browser still held it) goes at the next start.
+        // A web view's folder a quit left behind (the browser still held it) goes at the next start: only one older than a
+        // day, and never this process's own (another GlassGames in another session may be using a newer one).
         _ = Task.Run(() =>
         {
             foreach (var d in Directory.EnumerateDirectories(Path.GetTempPath(), "GlassGames-web-*"))
-                try { if (DateTime.UtcNow - Directory.GetCreationTimeUtc(d) > TimeSpan.FromMinutes(2)) Directory.Delete(d, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                try { if (d != s_live && DateTime.UtcNow - Directory.GetCreationTimeUtc(d) > TimeSpan.FromDays(1)) Directory.Delete(d, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         });
     }
 
@@ -310,22 +313,28 @@ internal sealed class PurchaseHost
         host.Children.Add(wv);
         DisposeWeb();
         _web = wv;
-        _ = StartWebAsync(wv, page, plan, token);
+        _ = StartWebAsync(wv, page, plan, token, _webGen);
         return host;
     }
 
-    private async Task StartWebAsync(WebView2 wv, Uri page, Plan plan, int token)
+    private async Task StartWebAsync(WebView2 wv, Uri page, Plan plan, int token, int gen)
     {
         try
         {
             // A runtime that isn't installed says so here, before anything is shown.
             _ = CoreWebView2Environment.GetAvailableBrowserVersionString();
             // Nothing is kept: a user data folder of its own, deleted on close, and an InPrivate controller.
-            _profile = Path.Combine(Path.GetTempPath(), "GlassGames-web-" + Guid.NewGuid().ToString("N"));
-            var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, _profile, new CoreWebView2EnvironmentOptions());
+            // The panel may be closed while this is still being made: then what was made is thrown away here.
+            var folder = Path.Combine(Path.GetTempPath(), "GlassGames-web-" + Guid.NewGuid().ToString("N"));
+            if (gen != _webGen) return;
+            _profile = folder;
+            s_live = folder;
+            var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, folder, new CoreWebView2EnvironmentOptions());
             var options = env.CreateCoreWebView2ControllerOptions();
             options.IsInPrivateModeEnabled = true;
+            if (gen != _webGen) { Discard(folder); return; }
             await wv.EnsureCoreWebView2Async(env, options);
+            if (gen != _webGen) { try { wv.Close(); } catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { } Discard(folder); return; }
             var core = wv.CoreWebView2;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
@@ -396,16 +405,20 @@ internal sealed class PurchaseHost
         var dir = _profile;
         _web = null;
         _profile = null;
+        _webGen++;
         try { wv?.Close(); } catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
-        if (dir is not null) _ = Task.Run(async () =>
-        {
-            for (var i = 0; i < 6; i++)
-            {
-                await Task.Delay(1500);
-                try { Directory.Delete(dir, true); return; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            }
-        });
+        if (dir is not null) Discard(dir);
     }
+
+    /// <summary>Deletes a web view's folder once the browser has let go of it (a few tries).</summary>
+    private static void Discard(string dir) => _ = Task.Run(async () =>
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            await Task.Delay(1500);
+            try { Directory.Delete(dir, true); if (s_live == dir) s_live = null; return; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    });
 
     /// <summary>Called when the window closes: the web view and its folder go.</summary>
     public void Shutdown() => DisposeWeb();

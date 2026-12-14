@@ -343,3 +343,27 @@ test("the Windows app has the GlassGames icon: an .ico of nine sizes, as the exe
   assert.equal(ico.subarray(ico.readUInt32LE(last + 12), ico.readUInt32LE(last + 12) + 4).toString("latin1"), "\x89PNG");
   assert.match(fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8"), /<Icon Id="GlassGames\.ico" SourceFile="glassgames\.ico" \/>/);
 });
+
+test("neither app installs anything by itself: ggd deps install is called only from a button's handler (git and Tailscale) or from choosing a GitHub game (the pinned gh)", () => {
+  const read = (f: string) => fs.readFileSync(path.join(PACKAGING, f), "utf8");
+  // A call is allowed only inside these functions, each one run by a click.
+  const calls = (src: string, re: RegExp, fn: RegExp): string[] => {
+    const out: string[] = [];
+    for (const m of src.matchAll(re)) {
+      const before = src.slice(0, m.index);
+      const owner = [...before.matchAll(/func (\w+)\(/g)].at(-1)?.[1] ?? "";
+      out.push(owner);
+    }
+    return out.filter((o) => !fn.test(o));
+  };
+  const model = read("macos/Sources/Model.swift");
+  assert.deepEqual(calls(model, /Deps\.install\(/g, /^(installTool|checkGitHub)$/), [], "Mac: no install outside a click's handler (setUp's wait loop installs nothing)");
+  assert.match(model, /func installTool\(/);
+  assert.doesNotMatch(read("macos/Sources/Steps.swift"), /xcode-select/, "Mac: the button goes through ggd, not straight to Apple's installer");
+  assert.match(read("macos/Sources/Steps.swift"), /Button\(m\.installingTool == tool\.id \? "Installing…" : "Install"\)/);
+  const win = read("windows/app/src/GlassGames.Core/ViewModels/SetupModel.cs");
+  assert.equal([...win.matchAll(/InstallDepAsync\(/g)].length, 1, "Windows: one call");
+  assert.match(win, /public async Task InstallToolAsync\(string id\)[\s\S]*InstallDepAsync\(id\)/);
+  // Neither app passes --install-missing to setup: setup installs nothing on their behalf.
+  for (const f of ["macos/Sources/Engine.swift", "macos/Sources/Model.swift", "windows/app/src/GlassGames.Core/Engine/Ggd.cs", "windows/app/src/GlassGames.Core/ViewModels/SetupModel.cs"]) assert.ok(!read(f).includes("install-missing"), f);
+});

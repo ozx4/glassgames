@@ -145,6 +145,7 @@ private struct WelcomeStep: View {
 // MARK: - Install
 
 private struct ToolRow: View {
+    @Environment(SetupModel.self) private var m
     var tool: Tool
 
     var body: some View {
@@ -163,8 +164,10 @@ private struct ToolRow: View {
             }
             Spacer()
             if !tool.found {
-                if tool.id == "git" {
-                    Button("Install") { _ = Runner.sync("/usr/bin/xcode-select", ["--install"]) }.buttonStyle(GraphiteKey(compact: true))
+                if tool.id == "git" || tool.id == "tailscale" {
+                    // The press is the person's yes: ggd starts Apple's dialog (git) or opens Tailscale's signed installer.
+                    Button(m.installingTool == tool.id ? "Installing…" : "Install") { Task { await m.installTool(tool.id) } }
+                        .buttonStyle(GraphiteKey(compact: true)).disabled(m.installingTool != nil)
                 } else if let u = tool.get {
                     Button("Get") { NSWorkspace.shared.open(u) }.buttonStyle(GraphiteKey(compact: true))
                 }

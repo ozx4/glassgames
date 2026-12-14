@@ -120,6 +120,18 @@ final class SetupModel {
 
     /// What ggd said when it started installing a missing program (where to look next).
     var toolNote: String?
+    /// The program ggd is installing for the person's click now (git: Apple's dialog; Tailscale: its signed installer).
+    var installingTool: String?
+
+    /// The person pressed Install on a missing program: `ggd deps install ID --yes`, whose --yes is that press.
+    func installTool(_ id: String) async {
+        guard !fake, installingTool == nil, ["git", "tailscale"].contains(id) else { return }
+        installingTool = id
+        toolNote = nil
+        defer { installingTool = nil }
+        let r = await Deps.install(id)
+        toolNote = r.message.isEmpty ? nil : r.message
+    }
     /// Setting up waits for a missing program to be installed (it looks again every few seconds).
     var waitingForTools = false
     /// What the studio's engine is doing now (its programs downloading, its VM starting), from setup's own lines.
@@ -417,15 +429,9 @@ final class SetupModel {
         if !missingTools.isEmpty {
             waitingForTools = true
             defer { waitingForTools = false }
-            // Each missing program is started once, by ggd: Apple's developer tools dialog, Tailscale's signed installer. What the
-            // person then sees is the system's own prompt (a password, an approval): the app waits and carries on after it.
-            var started: Set<String> = []
+            // Nothing is installed here by itself: each missing program has its own Install button (the person's click is the yes),
+            // and this waits, looking again every few seconds, for it to be there.
             while !missingTools.isEmpty {
-                for t in missingTools where ["git", "tailscale"].contains(t.id) && !started.contains(t.id) {
-                    started.insert(t.id)
-                    let r = await Deps.install(t.id)
-                    toolNote = r.message.isEmpty ? nil : r.message
-                }
                 try? await Task.sleep(for: .seconds(3))
                 guard step == .run else { return }
                 tools = Tool.look(side: a.side)

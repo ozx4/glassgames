@@ -31,7 +31,8 @@ import { makeShared } from "./shared_repo.ts";
 import { needsStandUp, starterFiles } from "./stage.ts";
 import { bridgePort, files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
 import { starterConfig } from "./init.ts";
-import { HUB_ROOT, defaultConfig, packaged, selfArgv } from "./self.ts";
+import { HUB_ROOT, defaultConfig, packaged, selfArgv, version } from "./self.ts";
+import { compareVersions } from "./update.ts";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
 import { complete, invitees, plan, quote as shellArg, STEPS, type Answers, type Facts, type Mode, type Step } from "./setup_steps.ts";
 import { HujsonError, mergePolicyText, parseHujsonPolicy } from "./setup_hujson.ts";
@@ -463,6 +464,15 @@ const studioRemote = (c: Ctx): string => `studio@${c.hostDns ?? c.a.host}`;
 
 /** What the studio's door says (with exit code 2) to a session with no terminal, once it has let the person in. */
 const STUDIO_ANSWERED = /^The studio needs a terminal\./m;
+/** The line after it, which names the GlassGames the studio runs (src/studio/app.ts); an older studio says none. */
+const STUDIO_VERSION = /^GlassGames studio (\S+)$/m;
+
+/** One line for a joiner whose ggd is older than the studio's (nothing when it isn't, or the studio didn't say). */
+export function studioNewerNote(doorText: string, mine: string): string | undefined {
+  const theirs = STUDIO_VERSION.exec(doorText)?.[1];
+  if (!theirs || compareVersions(theirs, mine) !== 1) return undefined;
+  return `The studio runs GlassGames ${theirs} and this ggd is ${mine}: run ggd update (or open the GlassGames app and use its Update button) so they match.`;
+}
 /** What it says (exit code 1) to someone whose Tailscale login isn't on its list; it comes first, so a banner
  * carrying both lines doesn't count as reached. */
 const NOT_LISTED = /^You're not on this hub's list\./m;
@@ -1411,7 +1421,10 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       if (NOT_LISTED.test(text)) return say(`${remote} let you in over Tailscale, but you're not on the studio's list: send the host your Tailscale login, for them to add (ggd host people add LOGIN dev).`);
       if (r.ok || (r.code === 2 && STUDIO_ANSWERED.test(text))) {
         st.marks["ssh-check"] = "ok";
-        return say(`${remote} answers.`);
+        say(`${remote} answers.`);
+        const newer = studioNewerNote(text, version());
+        if (newer) say(newer);
+        return;
       }
       const links = urlsIn(text);
       if (links.length || /check|authenticat|browser/i.test(r.err)) {

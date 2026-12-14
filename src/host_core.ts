@@ -388,6 +388,8 @@ export interface StatusInput {
   contextHash?: string;
   /** This ggd couldn't read its own build context (a packaged build without the asset). */
   contextMissing?: boolean;
+  /** This ggd's version, and the newer release the daily check (its cache, never the network) knows of. */
+  ggd?: { version: string; latest?: string };
 }
 
 export interface StatusReport {
@@ -415,6 +417,7 @@ export function buildStatus(i: StatusInput): StatusReport {
   const lines: string[] = [];
   const problems: string[] = [];
   const line = (k: string, v: string) => lines.push(`${k.padEnd(10)} ${v}`);
+  if (i.ggd) line("ggd", `${i.ggd.version}${i.ggd.latest ? `; GlassGames ${i.ggd.latest} is available: ggd update` : ""}`);
   const s = i.service;
   const svcOk = s.running && s.answers;
   const by = s.task ? ` (scheduled task "${s.task}")` : "";
@@ -471,6 +474,7 @@ export function buildStatus(i: StatusInput): StatusReport {
     json: {
       ok,
       ...(todo ? { todo } : {}),
+      ...(i.ggd ? { ggd: { version: i.ggd.version, updateAvailable: i.ggd.latest !== undefined, ...(i.ggd.latest ? { latest: i.ggd.latest } : {}) } } : {}),
       service: { loaded: s.loaded, running: s.running, answering: s.answers, address: s.where },
       docker: { reachable: i.docker.up, ...(i.docker.engine ? { engine: i.docker.engine } : {}) },
       container: { state: c.state, ...(c.startedAt ? { startedAt: c.startedAt } : {}), ...(c.image ? { image: c.image } : {}), ...(version ? { version } : {}), ...(stale ? { stale: true, note: STALE_NOTE } : {}), ...(unknown ? { note: CONTEXT_MISSING_NOTE } : {}) },

@@ -31,6 +31,8 @@ export interface DoctorDeps {
   service?: () => Promise<string>;
   /** The host-mode line (ggd host), or undefined where there is none (Windows). */
   host?: () => Promise<string>;
+  /** A line when a newer GlassGames is known (from the daily check); nothing otherwise. */
+  update?: () => Promise<string | undefined>;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -47,6 +49,8 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
   let ok = true;
   const line = (mark: "ok" | "!!" | "--", text: string) => lines.push(`${mark.padEnd(3)}${text}`);
   line("ok", `ggd ${version()}`);
+  const newer = await d.update?.().catch(() => undefined);
+  if (newer) line("--", newer);
 
   const major = Number(process.versions.node.split(".")[0]);
   if (major >= 24) line("ok", `node ${process.versions.node}`);

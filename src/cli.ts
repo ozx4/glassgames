@@ -23,7 +23,9 @@
 //   ggd export [--at REF] [-o DIR]                       sprite sheet: atlas.png + atlas.json
 //   ggd live [HOST:PORT]                                 watch a running game's stream in this terminal
 //   ggd view [--open ASSET]                              the asset viewer, in this terminal
-//   ggd bridge install|status|uninstall                  on the owner's Mac: the shared studio's bridge, as a service
+//   ggd bridge install|status|restart|uninstall          on the owner's Mac: the shared studio's bridge, as a service
+//   ggd update [--check] [--yes] [--json] [--rollback]   update ggd in place (checks the release signature, the hash and Drycraf's platform signature; keeps the old one)
+//   ggd update settings [--auto-check on|off] [--auto-install on|off]   look for updates once a day; install them when nobody is connected
 //   ggd host up [--people LOGIN=ROLE,…] [--devices TAG=LOGIN,…] [--auth-key-file F] [--hostname N] [--tags tag:x] [--engine colima|podman|docker] [--allow-wsl] [--no-open]
 //                      host the shared studio in the background: the service, the container, the Tailscale sign-in
 //   ggd host status [--json]                             the service, the engine, the container, Tailscale, the mirror, who may join
@@ -308,11 +310,21 @@ export async function main(argv: string[]): Promise<number> {
     else console.log(r.message);
     return r.ok || r.pending ? 0 : 1;
   }
+  if (cmd === "update") {
+    // Its own option reading: --check and --yes are flags here, and parseArgs would have them take a value.
+    const { realUpdateDeps, updateCommand } = await import("./update_cmd.ts");
+    const deps = await realUpdateDeps();
+    try {
+      return await updateCommand(argv.slice(argv.indexOf("update") + 1), deps);
+    } finally {
+      fs.rmSync(deps.tmpRoot, { recursive: true, force: true });
+    }
+  }
   if (cmd === "doctor") {
     const { doctor } = await import("./doctor.ts");
     const svc = await import("./bridge_service.ts");
     const host = await import("./host.ts");
-    const report = await doctor({ config: path.resolve(str(opt.config) ?? defaultConfig()), service: () => svc.status(), host: () => host.summary(host.realDeps()) });
+    const report = await doctor({ config: path.resolve(str(opt.config) ?? defaultConfig()), service: () => svc.status(), host: () => host.summary(host.realDeps()), update: () => import("./update_cmd.ts").then((m) => m.dailyUpdateLine()) });
     console.log(report.lines.join("\n"));
     return report.ok ? 0 : 1;
   }
@@ -430,7 +442,24 @@ export async function main(argv: string[]): Promise<number> {
       svc.uninstall();
       console.log("Removed the bridge service.");
       return 0;
-    } else if (sub !== "status") throw new Error("ggd bridge install|status|uninstall");
+    } else if (sub === "restart") {
+      // --if-idle (what the apps' updates use): only when nobody is in a studio hosted here, and when that can be told.
+      if ("if-idle" in opt) {
+        const { realUpdateDeps } = await import("./update_cmd.ts");
+        const deps = await realUpdateDeps();
+        try {
+          const who = deps.studio.hosting() ? await deps.studio.connected() : [];
+          if (who === undefined || who.length > 0) {
+            console.log("Left the bridge service as it is: someone may be in the studio (or that can't be told). ggd bridge restart does it anyway.");
+            return 0;
+          }
+        } finally {
+          fs.rmSync(deps.tmpRoot, { recursive: true, force: true });
+        }
+      }
+      console.log(svc.restart() === "restarted" ? "Restarted the bridge service." : "The bridge service isn't installed (ggd bridge install).");
+      await new Promise((r) => setTimeout(r, 1500));
+    } else if (sub !== "status") throw new Error("ggd bridge install|status|restart|uninstall");
     console.log(await svc.status());
     return 0;
   }

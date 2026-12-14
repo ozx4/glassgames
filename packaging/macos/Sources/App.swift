@@ -10,6 +10,7 @@ struct GlassGamesApp: App {
     @State private var model = SetupModel()
     @State private var manage = ManageModel()
     @State private var upgrade = UpgradeModel.shared
+    @State private var updates = UpdateModel.shared
 
     init() { GG.registerFonts() }
 
@@ -19,6 +20,7 @@ struct GlassGamesApp: App {
                 .environment(model)
                 .environment(manage)
                 .environment(upgrade)
+                .environment(updates)
                 // The unlock link (glassgames://engine/unlock?...) brings the app forward.
                 .onChange(of: upgrade.surface) { _, n in
                     if n > 0 { NSApp.activate(ignoringOtherApps: true) }
@@ -28,6 +30,7 @@ struct GlassGamesApp: App {
                     await model.arrive()
                 }
                 .task { await upgrade.maintain() }
+                .task { await updates.maintain() }
                 // Coming forward checks the saved licenses again, renews a membership near its end, and asks about a
                 // purchase still waiting on its key.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -40,6 +43,7 @@ struct GlassGamesApp: App {
             CommandGroup(replacing: .newItem) {}
             HomeCommands(model: model)
             UpgradeCommands(um: upgrade, model: model)
+            UpdateCommands()
         }
     }
 }
@@ -114,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_HOME=1 GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 ///
 /// GG_SIDE=join is the joiner's reduced Manage (Studio and Settings); GG_STANDUP=1 adds the "Build it with your agent" card.
+/// The update banner and settings: GG_UPDATE=available|notes|working|failed (with GG_UPDATE_CHECK=off, GG_UPDATE_AUTO=on for the settings rows).
 /// The engine and membership, in Manage, with no store and no license file (a snapshot draws the popovers in place, loads
 /// no page, and stores no choice): GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended,
 /// GG_PLAN=annual with done shows the member's card, and GG_POPOVER=1 draws the badge's status popover.
@@ -162,6 +167,7 @@ enum Snapshot {
         if step == .run || step == .done || manage { m.installedVersion = "ggd 0.2.8"; seedRun(m, side, defaultState: manage ? "complete" : "waiting") }
         m.step = manage ? .done : step
         m.home = manage
+        UpdateModel.shared.seed()
     }
 
     @MainActor private static func seedRun(_ m: SetupModel, _ side: Side, defaultState: String) {

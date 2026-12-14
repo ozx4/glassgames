@@ -14,6 +14,8 @@ public partial class App : Application
     public static SetupModel Setup { get; } = new(Settings);
     public static ManageModel Manage { get; } = new();
     public static UpgradeModel Upgrade { get; } = new(Settings);
+    /// <summary>ggd verifies the MSI and starts the installer; this app only quits so it can replace its files.</summary>
+    public static GlassGames.Updates.UpdateModel Updates { get; } = new(new GlassGames.Updates.UpdateEngine(), () => Environment.Exit(0));
 
     private readonly string? _link;
     private MainWindow? _window;

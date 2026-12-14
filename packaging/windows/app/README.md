@@ -9,6 +9,7 @@ app uses, and checks licenses with the same rules (`Engine.swift`: `EngineLicens
 | `GlassGames.Windows.sln` | The solution |
 | `src/GlassGames.Core` | The data layer, `net10.0`, no UI: models, the ggd client, the license and purchase checks (Ed25519 by BouncyCastle, MIT), plain words, the view models and the demo data |
 | `src/GlassGames.App` | The WinUI 3 app (Windows App SDK, unpackaged, self-contained): `Design/G.cs` (the materials), `Views/`, `Shell/` (single instance, the `glassgames://` registration, minimum size, snapshot mode) |
+| `src/GlassGames.Core/Updates` | In-place updates: `SemVer`, what `ggd update --json` says, the model behind the banner and the two settings, and the quiet MSI upgrade line (`UpdateInstaller.UpgradeLine`). The banner and the settings rows are in `Views/ManageView.cs`; `GG_UPDATE=available\|notes\|working\|failed` seeds them in a snapshot. |
 | `tests/GlassGames.Core.Tests` | A console runner (no test framework); `make-vectors.mjs` signs its license vectors with Node's Ed25519 |
 | `tools/snapshots.ps1` | Draws every state to a PNG on a Windows desktop |
 | `../build-windows.sh` | One command on a Mac: ggd.exe, the app, the MSI and GlassGames Setup (see Installing) |

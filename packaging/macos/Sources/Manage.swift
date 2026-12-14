@@ -277,6 +277,7 @@ struct ManageView: View {
             GeometryReader { g in
                 ZStack {
                     VStack(spacing: 0) {
+                        UpdateBanner()
                         // The key, after a purchase: at the top of the section, until it is dismissed.
                         if let n = um.note {
                             LicenseCard(note: n)
@@ -781,6 +782,8 @@ private struct SettingsSection: View {
                     row("Keep other tools' panes out of the workspace window") {
                         Toggle("Keep other tools' panes out of the workspace window", isOn: flag("ownWindows", s.ownWindows ?? true)).labelsHidden().toggleStyle(.switch)
                     }
+                    divider
+                    UpdateSettingsRows()
                 }
                 .padding(.horizontal, 16).raised()
             } else if mm.errors[.settings] == nil {

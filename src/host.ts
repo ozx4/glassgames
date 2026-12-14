@@ -32,6 +32,7 @@ import { approve as approveRequest, codeId, deny as denyRequest, formatCode, has
 import { realFetch, type Fetch } from "./setup_tailscale.ts";
 import { contextFiles, contextHash, CONTEXT_ASSET, decodeContext, extractContext, type ContextFile } from "./host_context.ts";
 import { HUB_ROOT, packaged, readAsset, version } from "./self.ts";
+import { cachedAvailability, dirsFor } from "./update.ts";
 
 /** The bridge's port in every process: the variable (validated), else the one the host was made with, else 8791 (host_state.ts, bridgePort). */
 const portOf = (env: NodeJS.ProcessEnv, home: string): number => bridgePort(env, hostDir(env, home));
@@ -455,7 +456,14 @@ async function gather(d: HostDeps, dir: string): Promise<StatusReport> {
   } catch {
     contextMissing = true;
   }
-  return buildStatus({ ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker, ...(d.engine ? { engine: d.engine.engine().label } : {}) }, container, ...(tailscale ? { tailscale } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
+  let latest: string | undefined;
+  try {
+    const f = cachedAvailability({ dirs: dirsFor(d.platform, d.home, d.env), current: d.version });
+    if (f.available) latest = f.latest?.version;
+  } catch {
+    // The cache is a nicety.
+  }
+  return buildStatus({ ggd: { version: d.version, ...(latest ? { latest } : {}) }, ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker, ...(d.engine ? { engine: d.engine.engine().label } : {}) }, container, ...(tailscale ? { tailscale } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
 }
 
 async function printStatus(d: HostDeps, o: HostOptions, dir: string, extra: string[] = []): Promise<number> {

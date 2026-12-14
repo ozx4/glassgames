@@ -3,6 +3,7 @@
 //
 //   ggd bridge install     write the service and start it (again, if it was running)
 //   ggd bridge status      whether it's running and answering
+//   ggd bridge restart     start the installed service again (ggd update does this, so it runs the new ggd)
 //   ggd bridge uninstall   stop it and remove the service
 //
 // It runs the bridge (`bridge-serve`) as the owner, on 127.0.0.1 only, with the PATH that finds glasswitness, gh and
@@ -364,6 +365,39 @@ function unitState(exec: Exec): string {
   }
 }
 const isActive = (exec: Exec): boolean => unitState(exec) === "active";
+
+/**
+ * Start the installed service again, so it runs the ggd file as it is now (launchd kickstart, `schtasks /End` then
+ * `/Run`, `systemctl --user restart`). "not installed" when there is no service to restart.
+ */
+export function restart(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; sleep?: (ms: number) => void } = {}): "restarted" | "not installed" {
+  const exec = o.exec ?? run;
+  const platform = o.platform ?? process.platform;
+  if (platform === "win32") {
+    const env = o.env ?? process.env;
+    const sleep = o.sleep ?? pause;
+    const state = taskState(exec, env);
+    if (state === "not installed") return "not installed";
+    if (state === "Running") {
+      try {
+        exec(winTool("schtasks.exe", env), ["/End", "/TN", TASK]);
+      } catch {
+        // It stopped meanwhile.
+      }
+      if (!(await_(() => taskState(exec, env) !== "Running", sleep))) throw new Error("the bridge task is still stopping after 10 seconds: ggd bridge install starts it again");
+    }
+    exec(winTool("schtasks.exe", env), ["/Run", "/TN", TASK]);
+    return "restarted";
+  }
+  if (platform === "linux") {
+    if (unitState(exec) === "not installed") return "not installed";
+    exec("systemctl", ["--user", "restart", UNIT]);
+    return "restarted";
+  }
+  if (!fs.existsSync(plistPath(o.home))) return "not installed";
+  exec("launchctl", ["kickstart", "-k", `gui/${process.getuid!()}/${LABEL}`]);
+  return "restarted";
+}
 
 export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): void {
   const exec = o.exec ?? run;

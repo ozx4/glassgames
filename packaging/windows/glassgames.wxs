@@ -27,10 +27,9 @@
   one (one from before the app included: its components are removed, the new ones installed), and how Windows tracks
   what each component installed. The harvested app files get GUIDs from their paths, the same each build.
 
-  build-msi.sh builds it with `-sice:ICE38 -sice:ICE64 -sice:ICE91`: a per-user package keeps its files in the profile, and
-  the harvested files have no registry key path (ICE38), their folders no RemoveFolder (ICE64) and no ALLUSERS rule (ICE91).
-  Windows Installer removes the folders it made, once empty, which the uninstall test in test/installer.test.ts's
-  proof (README) checks on a real PC.
+  `wix build` runs no ICE validation, so the harvested app files (no registry key path, which ICE38 asks of a per-user file;
+  no RemoveFolder for each folder, ICE64) need no suppression. Windows Installer removes the files and the folders it
+  made, which is proved on a real PC (packaging/windows/app/README.md).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="GlassGames" Manufacturer="Drycraf, Inc." Version="$(Version)" UpgradeCode="c4c49932-ac22-4911-95bd-44ec36eba06e"

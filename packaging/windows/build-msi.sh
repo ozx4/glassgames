@@ -114,7 +114,7 @@ $files = Get-ChildItem app -Recurse -File
 "published $($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB)) MB; GlassGames.exe $((Get-Item app\GlassGames.exe).VersionInfo.FileVersion)"
 
 "== wix build"
-& $wix build -arch x64 -d "Version=$Version" -ext WixToolset.UI.wixext -sice:ICE38 -sice:ICE64 -sice:ICE91 -o ggd-win-x64.msi glassgames.wxs
+& $wix build -arch x64 -d "Version=$Version" -ext WixToolset.UI.wixext -o ggd-win-x64.msi glassgames.wxs
 if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
 "built ggd-win-x64.msi, $((Get-Item ggd-win-x64.msi).Length) bytes"
 EOF

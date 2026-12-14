@@ -12,6 +12,7 @@ joiner's workspace on the shared studio, or the host's own studio. Opened again,
 |---|---|
 | `Sources/` | The SwiftUI app (macOS 14 or newer). `Design.swift` holds glassgames.dev's materials: graphite, silver keys, sage commands. |
 | `Sources/Manage.swift` | The "Manage studio" window (⌘⇧M, or the Done step's key): invites, join requests, people, studio status and workspace settings, each a `ggd ... --json` call (`Manage` in `Engine.swift` decodes them). |
+| `Sources/Upgrade.swift` | The "GlassGames Game Engine" window (app menu, or the key at the foot of Manage studio's sidebar): buy the $5 upgrade through the store, then unlock it with a signed license. `EngineLicense` in `Engine.swift` checks it with CryptoKit. |
 | `render-art.swift` | Draws the app's pictures from `assets/emblem/mark-sage.svg`: the mark, the icon, the disk image's window. |
 | `Resources/fonts/` | Quantico Bold for the wordmark, with its license (SIL OFL 1.1). |
 | `build-app.sh` | `GlassGames-ARCH.app` around one ggd, ad hoc signed for local use. |
@@ -33,3 +34,14 @@ Pictures of each step, with nothing run (for review):
 shows a just-made invite). For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
 `XDG_CONFIG_HOME` move ggd, the PATH line and setup's progress into a folder of your choosing. The bridge service and
 the studio's container are the Mac's own, so a host setup run for real sets up this Mac.
+
+The Game Engine upgrade is bought in the app or on the website, never in a terminal. `Buy` asks the store
+(`POST /api/engine/checkout`) for a Stripe page and opens it; the website's thanks page shows the license and a link,
+`glassgames://engine/unlock?license=...`, which the app registers (`CFBundleURLTypes`, written by `build-app.sh`). A
+license is `gge1.` + base64url(payload) + `.` + base64url(Ed25519 signature); the app checks it against a public key it
+carries and saves it to `~/Library/Application Support/GlassGames/engine-license` (mode 0600), checking it again on each
+launch. Any other `glassgames://` link is ignored. Settings for development: `GG_STORE_URL` (default
+`http://127.0.0.1:8795`), `GG_LICENSE_PUBKEY` (base64url of the raw 32-byte key; the built-in key is empty until the
+store's key exists, and with no key the app refuses to unlock), `GG_LICENSE_FILE` (another place to save it). Pictures,
+with no store: `GG_SNAPSHOT=/tmp/e.png GG_STEP=engine GG_ENGINE=buy|waiting|unlocked|error GG_FAKE=1 ...`
+(`GG_PASTE=1` opens the license field).

@@ -277,7 +277,7 @@ private struct BuyPane: View {
                     TextField("gge1.…", text: $um.paste, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(GG.mono).foregroundStyle(GG.sage)
-                        .lineLimit(3...4)
+                        .lineLimit(2...4)
                         .padding(10).well(radius: 10)
                     HStack {
                         Button("Unlock") { um.unlock(um.paste) }

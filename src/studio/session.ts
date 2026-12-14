@@ -15,6 +15,23 @@ import { loadConfig } from "../config.ts";
 import { selfArgv } from "../self.ts";
 import { makeIdentify, plainAddress, tailnetSelf, tailscaleWhois, type Person, type Whois } from "../identity.ts";
 
+/**
+ * A knock with an invite code's token (`ssh studio@HOST join TOKEN`), from someone the door doesn't know: who they are
+ * comes from Tailscale, never from them, and goes to the host's bridge, which records a request for the host to answer.
+ * What it prints is the joiner's ggd's to read: one line, `waiting CHECK`, `approved ROLE`, `denied` or `invalid`.
+ */
+export async function knockOnDoor(token: string, sshClient: string | undefined, whois: Whois, self: ReadonlySet<string>, send: (k: Record<string, unknown>) => Promise<{ status?: string; role?: string; check?: string }>): Promise<{ line: string; code: number }> {
+  const addr = plainAddress((sshClient ?? "").split(" ")[0]);
+  if (!addr || self.has(addr) || self.size === 0) return { line: "invalid", code: 1 };
+  const w = await whois(addr);
+  if (!w?.machine) return { line: "invalid", code: 1 };
+  const r = await send({ token, machine: w.machine, ...(w.login && !(w.tags ?? []).length ? { login: w.login, name: w.name ?? "" } : {}), ...(w.tags?.length ? { tags: w.tags, ...(w.nodeId ? { nodeId: w.nodeId } : {}) } : {}), ...(w.os ? { os: w.os } : {}) });
+  if (r.status === "waiting" && r.check) return { line: `waiting ${r.check}`, code: 3 };
+  if (r.status === "approved" && r.role) return { line: `approved ${r.role}`, code: 0 };
+  if (r.status === "denied") return { line: "denied", code: 4 };
+  return { line: "invalid", code: 1 };
+}
+
 /** Who is at the keys of this SSH session, or why they can't come in. */
 export async function whoIsHere(sshClient: string | undefined, cfg: Parameters<typeof makeIdentify>[0], whois: Whois, self: ReadonlySet<string>): Promise<Person | string> {
   const addr = plainAddress((sshClient ?? "").split(" ")[0]);
@@ -135,6 +152,24 @@ if (import.meta.main) {
   const config = process.env.GLASSGAMES_CONFIG ?? "/run/hub/hub.json";
   const cfg = loadConfig(config);
   const who = await whoIsHere(process.env.SSH_CLIENT, cfg, tailscaleWhois(), tailnetSelf());
+  const joinToken = process.env.STUDIO_JOIN;
+  if (joinToken) {
+    // Someone with an invite code: let in already, or a knock for the host to answer.
+    if (typeof who !== "string") {
+      process.stdout.write(`approved ${who.role}\n`);
+      process.exit(0);
+    }
+    if (!cfg.shared) {
+      process.stdout.write("invalid\n");
+      process.exit(1);
+    }
+    // Loaded only for a knock: every other session starts without the bridge's code.
+    const { BridgeClient } = await import("../bridge.ts");
+    const bridge = new BridgeClient(cfg.shared.bridge, fs.readFileSync(cfg.shared.tokenFile, "utf8").trim(), "door");
+    const r = await knockOnDoor(joinToken, process.env.SSH_CLIENT, tailscaleWhois(), tailnetSelf(), (k) => bridge.call("/join/knock", k)).catch(() => ({ line: "invalid", code: 1 }));
+    process.stdout.write(`${r.line}\n`);
+    process.exit(r.code);
+  }
   if (typeof who === "string") {
     process.stderr.write(`${who}\n`);
     process.exit(1);

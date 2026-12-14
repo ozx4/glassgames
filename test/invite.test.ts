@@ -9,6 +9,8 @@ import { checkInvites, INVITE_CHECK_MS, inviteTick } from "../src/host_invite.ts
 import { hostDir, readState, writeState, type HostState } from "../src/host_state.ts";
 import { startSupervisor } from "../src/host_supervisor.ts";
 import type { Fetch } from "../src/setup_tailscale.ts";
+import { knockHere } from "../src/bridge.ts";
+import { hashToken, openInvite, parseCode } from "../src/host_join.ts";
 
 const KEY = "tskey-api-VERYSECRETKEY999";
 const CODE = "abcDEF123_-xyz";
@@ -475,4 +477,95 @@ test("the running service checks invites on its own timer, once in two minutes h
   assert.equal(t.restarts(), 1);
   // The container's own checks went on beside it.
   assert.ok(t.calls.some((c) => c[0] === "docker" && c[1] === "info"));
+});
+
+// ---------- invite codes and join requests ----------
+
+function fakeBox() {
+  const puts: { id: string; box: string; revokeHash: string; ttl: number }[] = [];
+  const revoked: string[] = [];
+  return {
+    puts,
+    revoked,
+    api: {
+      put: async (id: string, box: string, revokeHash: string, ttl: number) => (puts.push({ id, box, revokeHash, ttl }), { expires: Math.floor(Date.parse("2026-12-10T12:00:00Z") / 1000) + ttl }),
+      get: async () => undefined,
+      revoke: async (id: string) => void revoked.push(id),
+    },
+  };
+}
+
+test("ggd host invite makes a code that lets someone ask, keeping only its id and a hash here; requests, approve and deny answer them", async () => {
+  const t = studio();
+  const box = fakeBox();
+  const deps = { ...t.deps, invites: box.api };
+  t.out.length = 0;
+  assert.equal(await hostCommand(["invite"], { ...t.o2, json: true }, deps), 0, t.say());
+  const made = JSON.parse(t.out.at(-1)!).invite;
+  assert.match(made.code, /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
+  assert.equal(made.role, "dev", "dev unless the host says otherwise");
+  assert.equal(made.line, `ggd join ${made.code}`);
+  assert.match(made.prompt, /glassgames\.dev\/ggd-agents-join with invite code /);
+  assert.equal(made.share, false, "no API key kept: no share link");
+  assert.equal(box.puts[0].ttl, 86_400, "good for a day by default");
+  const kept = readState(t.dir).codes![0];
+  assert.equal(kept.id, made.id);
+  assert.ok(!JSON.stringify(readState(t.dir)).includes(made.code.replace(/-/g, "").slice(6)), "the code's secret part isn't kept");
+  // the box opens with the code and says where the studio is, never who may come in
+  const code = parseCode(made.code)!;
+  const p = openInvite(code, box.puts[0].box);
+  assert.deepEqual([p.studio, p.tailnet, p.repo, p.role], ["glassgames", "tail1.ts.net", "example-org/example-game", "dev"]);
+  assert.equal(kept.tokenHash, hashToken(p.token));
+  // a knock comes in through the bridge, and is listed
+  knockHere({ token: p.token, login: "sam@example.com", name: "Sam", machine: "sams-laptop", os: "macOS" }, t.dir, Math.floor(t.now.t / 1000), () => undefined);
+  t.out.length = 0;
+  await hostCommand(["requests"], { ...t.o2, json: true }, deps);
+  const [req] = JSON.parse(t.out.at(-1)!).requests;
+  assert.deepEqual([req.kind, req.login, req.machine, req.os, req.role], ["person", "sam@example.com", "sams-laptop", "macOS", "dev"]);
+  assert.match(req.check, /^[0-9A-Z]{4}$/);
+  assert.deepEqual(readState(t.dir).people, { "owner@github": "owner" }, "nobody in yet");
+  // approved: let in, applied to the running studio, the box gone from glassgames.dev
+  const before = t.restarts();
+  t.out.length = 0;
+  await hostCommand(["approve", req.id], { ...t.o2, json: true }, deps);
+  assert.deepEqual(JSON.parse(t.out.at(-1)!), { approved: { id: req.id, key: "sam@example.com", role: "dev" } });
+  assert.equal(readState(t.dir).people["sam@example.com"], "dev");
+  assert.equal(t.restarts(), before + 1, "applied");
+  assert.ok(!t.calls.some((c) => c[0] === "docker" && c[1] === "restart"), "without a restart");
+  assert.deepEqual(box.revoked, [made.id]);
+  await assert.rejects(hostCommand(["approve", req.id], t.o2, deps), /already approved/);
+  await assert.rejects(hostCommand(["approve", "nope"], t.o2, deps), /ggd host approve ID/);
+});
+
+test("a code can be denied, revoked or listed, and a code for a longer time or another role says so", async () => {
+  const t = studio();
+  const box = fakeBox();
+  const deps = { ...t.deps, invites: box.api };
+  await hostCommand(["invite", "viewer"], { ...t.o2, hours: 72 }, deps);
+  assert.match(t.say(), /Invite code: [0-9A-Z-]{19}/);
+  assert.match(t.say(), /for one viewer, good for 72 hours/);
+  assert.match(t.say(), /For someone on another one, make it with --tailscale-api-key-file/);
+  assert.equal(box.puts[0].ttl, 72 * 3600);
+  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, hours: 0 }, deps), /--hours/);
+  await hostCommand(["invite", "dev"], { ...t.o2, hours: 1000 }, deps);
+  assert.equal(box.puts[1].ttl, 7 * 86_400, "a week at most");
+  const [c1, c2] = readState(t.dir).codes!;
+  const p = openInvite(parseCode(t.say().match(/Invite code: ([0-9A-Z-]{19})/)![1])!, box.puts[0].box);
+  knockHere({ token: p.token, machine: "ws01", tags: ["tag:windows-dev"], nodeId: "nWS01CNTRL" }, t.dir, Math.floor(t.now.t / 1000), () => undefined);
+  const req = readState(t.dir).requests![0];
+  t.out.length = 0;
+  await hostCommand(["requests"], t.o2, deps);
+  assert.match(t.say(), /the machine ws01 \(tag:windows-dev\)\s+wants viewer\s+check [0-9A-Z]{4}/);
+  await hostCommand(["deny", req.id], t.o2, deps);
+  assert.equal(readState(t.dir).requests![0].status, "denied");
+  assert.equal(readState(t.dir).machines, undefined, "nobody let in");
+  t.out.length = 0;
+  await hostCommand(["invite", "list"], { ...t.o2, json: true }, deps);
+  assert.deepEqual(JSON.parse(t.out.at(-1)!).invites.map((i: { id: string }) => i.id), [c1.id, c2.id]);
+  await hostCommand(["invite", "revoke", c2.id.toLowerCase()], t.o2, deps);
+  assert.deepEqual(box.revoked, [c2.id]);
+  assert.deepEqual(readState(t.dir).codes!.map((c) => c.id), [c1.id]);
+  t.out.length = 0;
+  await hostCommand(["requests"], t.o2, deps);
+  assert.match(t.say(), /Nobody is waiting/);
 });

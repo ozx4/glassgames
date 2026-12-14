@@ -16,6 +16,7 @@ import { skillText } from "../src/skill.ts";
 import { checkSetupOptions, parseArgs, SETUP_OPTIONS } from "../src/cli.ts";
 import { STAND_UP_MARK } from "../src/stage.ts";
 import { INVITE_URL } from "../src/host_invite.ts";
+import { sealInvite } from "../src/host_join.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-setup-"));
 const ok = (out = ""): RunResult => ({ ok: true, out, err: "" });
@@ -1298,4 +1299,42 @@ test("the host's setup says policyDone to host up only once the policy is record
   assert.equal(yes.hostUps[0].policyDone, true);
   assert.match(yes.say(), /Pending invite: dev for a@example\.com \(GitHub a-user\), sent 2026-12-10/);
   assert.match(yes.say(), /ggd host invite ROLE --github GHUSER/);
+});
+
+test("ggd join CODE: the code says which studio and repo; setup knocks, shows the check, and waits for the host's yes", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const token = "j".repeat(32);
+  const box = sealInvite(code, { v: 1, studio: "glassgames", tailnet: "tail1234.ts.net", repo: "example-org/example-game", token, role: "dev", game: "Example Game" });
+  const asked: string[] = [];
+  const fetch: Fetch = async (url) => {
+    asked.push(url);
+    return url.endsWith(`/api/invites/${code.slice(0, 6)}`) ? { status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } } : { status: 404, text: async () => "{}", headers: { get: () => null } };
+  };
+  const notListed = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "studio", "session.ts"), "utf8").match(/You're not on this hub's list[^"]*/)![0];
+  const answers = ["waiting 7F3A", "waiting 7F3A", "approved dev"];
+  const knocks: string[][] = [];
+  let h: Harness;
+  h = harness({
+    fetch,
+    run: (cmd, a) => {
+      if (cmd === "tailscale" && a[0] === "status") return ok(TS_UP);
+      if (cmd === "gh" && a[0] === "repo") return fs.mkdirSync(path.join(h.dir, "clone"), { recursive: true }), ok();
+      if (cmd === "ssh" && a.at(-2) === "join") return knocks.push(a), ok(`${answers.shift()}\n`);
+      if (cmd === "ssh") return bad(`${notListed}\n`, { code: 1 });
+      return undefined;
+    },
+  });
+  h.deps.sleep = async () => undefined;
+  assert.equal(await setupCommand(undefined, { code: "k7qm-2dxr-9pfa-3hwe", yes: true, dir: path.join(h.dir, "clone") }, h.deps), 0, h.say());
+  assert.deepEqual(asked, ["https://glassgames.dev/api/invites/K7QM2D"], "only the id goes to glassgames.dev");
+  assert.match(h.say(), /Invite code accepted: joining Example Game at glassgames, as dev once your host approves you/);
+  assert.match(h.say(), /Asked your host to let you in\. If they ask, your check is 7F3A\./);
+  assert.match(h.say(), /Your host let you in, as dev/);
+  assert.equal(knocks.length, 3);
+  assert.equal(knocks[0].at(-1), token);
+  assert.ok(h.runs.some((r) => r.cmd === "gh" && r.args.includes("example-org/example-game")), "the code's repo is cloned");
+  // a code nobody has, or that isn't one
+  await assert.rejects(setupCommand(undefined, { code: "K7QM-2DXR-9PFA-3HWF".replace("K7QM", "ZZZZ"), yes: true }, h.deps), /isn't known/);
+  await assert.rejects(setupCommand(undefined, { code: "not a code", yes: true }, h.deps), /isn't an invite code/);
+  await assert.rejects(setupCommand(undefined, { code: code, host: true }, h.deps), /for joining a studio/);
 });

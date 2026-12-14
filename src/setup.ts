@@ -35,6 +35,7 @@ import { complete, invitees, plan, quote as shellArg, STEPS, type Answers, type 
 import { HujsonError, mergePolicyText, parseHujsonPolicy } from "./setup_hujson.ts";
 import { diffLines, getPolicy, keyFileWarning, mergePolicy, parseStrictPolicy, POLICY_PAGE, readKeyFile, setPolicy, validatePolicy, type Added, type Api, type Fetch } from "./setup_tailscale.ts";
 import { isRemote, loadSettings, parseRemote, saveSettings, settingsPath } from "./workspace/saved.ts";
+import { codeId, inviteApi, openInvite, parseCode, TOKEN } from "./host_join.ts";
 
 export { INSTALL_URL };
 export const PLUGIN_MARKETPLACE = "ozx4/glassgames";
@@ -42,6 +43,10 @@ export const PLUGIN_MARKETPLACE = "ozx4/glassgames";
 export interface SetupOptions {
   host?: boolean;
   join?: string;
+  /** An invite code (XXXX-XXXX-XXXX-XXXX): the studio, the repo and a share link come from it (ggd join CODE). */
+  code?: string;
+  /** With a code: knock and stop, instead of waiting for the host to answer. */
+  noWait?: boolean;
   yes?: boolean;
   json?: boolean;
   only?: string;
@@ -95,6 +100,8 @@ export interface SetupDeps {
   cwd: string;
   platform: NodeJS.Platform;
   fetch: Fetch;
+  /** Waits between knocks while the host decides (a test passes one that returns at once). */
+  sleep?: (ms: number) => Promise<void>;
   /** setup.json. */
   stateFile: string;
   /** The workspace's settings file. */
@@ -228,6 +235,18 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   const st = loadState(d.stateFile);
   const urls: string[] = [];
   const noteUrls = (text: string): void => void urls.push(...urlsIn(text).filter((u) => !urls.includes(u)));
+  // An invite code: where the studio is, the repo and (for another tailnet) a share link, opened here with the code.
+  if (o.code !== undefined) {
+    if (o.host) throw new Error("an invite code is for joining a studio, not hosting one");
+    const code = parseCode(o.code);
+    if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
+    const box = await inviteApi(d.fetch).get(codeId(code));
+    if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
+    const p = openInvite(code, box.box);
+    o = { ...o, join: p.studio, ...(o.repo === undefined && p.repo ? { repo: p.repo } : {}), ...(o.invite === undefined && p.share ? { invite: p.share } : {}) };
+    st.answers.joinToken = p.token;
+    say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);
+  }
 
   // The mode: a flag, else the last run's, else ask. Hosting needs a Mac or Linux computer (the bridge runs as a launchd
   // or systemd service there), so Windows always joins: a PC saved as a host (found when the Windows installer's
@@ -1267,6 +1286,33 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       // This check asks for no terminal, so the studio's door, having let the person in by their Tailscale login, says
       // the studio needs one and stops: that is the answer wanted (seen from a Windows PC against a real door,
       // 2026-12-11; a fake ssh had hidden it). Anyone not on its list hears so instead, before any studio starts.
+      if (NOT_LISTED.test(text) && a.joinToken && TOKEN.test(a.joinToken)) {
+        // An invite code: knock, and wait for the host to answer (only they let anyone in).
+        const knockOnce = async () => {
+          const k = await d.run("ssh", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", remote, "join", a.joinToken!], { timeoutMs: 30_000 });
+          return /^(waiting [0-9A-Z]{4}|approved (viewer|dev|owner)|denied|invalid)$/m.exec(k.out)?.[0] ?? "invalid";
+        };
+        let answer = await knockOnce();
+        if (answer.startsWith("waiting")) {
+          const check = answer.split(" ")[1];
+          say(`Asked your host to let you in. If they ask, your check is ${check}.`);
+          if (o.noWait) return say("Run this again once they have approved you (or ggd join CODE again).");
+          say("Waiting for them to approve you (up to 10 minutes)...");
+          const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+          for (let tries = 0; answer.startsWith("waiting") && tries < 120; tries++) {
+            await sleep(5_000);
+            answer = await knockOnce();
+          }
+        }
+        if (answer.startsWith("approved")) {
+          st.marks["ssh-check"] = "ok";
+          delete a.joinToken;
+          return say(`Your host let you in, as ${answer.split(" ")[1]}. ${remote} answers.`);
+        }
+        if (answer === "denied") return say("Your host turned this request down. Ask them for a new code if that was a mistake.");
+        if (answer.startsWith("waiting")) return say("Your host hasn't answered yet: run this again once they have approved you.");
+        return say("The studio doesn't take that code any more (used, expired or revoked): ask your host for a new one.");
+      }
       if (NOT_LISTED.test(text)) return say(`${remote} let you in over Tailscale, but you're not on the studio's list: send the host your Tailscale login, for them to add (ggd host people add LOGIN dev).`);
       if (r.ok || (r.code === 2 && STUDIO_ANSWERED.test(text))) {
         st.marks["ssh-check"] = "ok";

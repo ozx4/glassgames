@@ -26,13 +26,14 @@ import { loadConfig, type HubConfig } from "./config.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
 import { gameOf } from "./host_core.ts";
-import { hostDir, readState, recordMirror } from "./host_state.ts";
+import { hostDir, readState, recordMirror, writeState } from "./host_state.ts";
 import { applyPush, oneAtATime, parseUpdates, sweepIncoming, syncServed, watchShared, type Update } from "./shared_repo.ts";
 import { BuildTime, type Estimate, type EstimateInput, type Estimator } from "./project/buildtime.ts";
 import { GitHubCli, type GitHubProvider, type Thread, type ThreadDetail } from "./project/github.ts";
 import { isWorkId } from "./project/ids.ts";
 import { cleanIon, loginName, REF, STATES, tree, Unavailable, type Ion, type State, type WorkProvider } from "./project/provider.ts";
 import { Unusable, workProvider } from "./project/work.ts";
+import { knock, NODE_ID, TOKEN, type Knock, type KnockAnswer } from "./host_join.ts";
 
 /** A person's login as the studio sends it: what Tailscale logins look like, nothing else. */
 const LOGIN = /^[\w.@+-]{1,100}$/;
@@ -54,6 +55,11 @@ export interface BridgeDeps {
    * share changes (a dev or the owner, by the host's people now); `after` refreshes the copies the studio reads.
    */
   shared?: { bare: string; mayPush: (person: string) => boolean; after?: () => Promise<void> };
+  /**
+   * A knock on the studio's door with an invite code's token (src/host_join.ts): who knocked, as the door learned it
+   * from Tailscale. Records a waiting request for the host; it never lets anyone in by itself.
+   */
+  join?: (k: Knock) => KnockAnswer;
 }
 
 /** A request body: JSON, at most 64 KB. */
@@ -168,6 +174,27 @@ export function createBridge(deps: BridgeDeps): http.Server {
       const b = await body(req);
       const work = () => deps.work(person);
       const url = new URL(req.url ?? "/", "http://bridge.invalid");
+      if (url.pathname === "/join/knock") {
+        if (!deps.join) throw new Refused("this studio takes no invite codes", 404);
+        limited("knock", "door", 30);
+        const opt = (v: unknown, re: RegExp, name: string): string | undefined => {
+          if (v === undefined || v === "") return undefined;
+          if (typeof v !== "string" || !re.test(v)) throw new Refused(`${name}?`);
+          return v;
+        };
+        const tags = b.tags === undefined ? [] : Array.isArray(b.tags) && b.tags.length <= 20 && b.tags.every((t) => typeof t === "string" && /^tag:[a-z0-9-]{1,63}$/i.test(t)) ? (b.tags as string[]) : (() => { throw new Refused("tags?"); })();
+        const k: Knock = {
+          token: opt(b.token, TOKEN, "token") ?? (() => { throw new Refused("token?"); })(),
+          machine: opt(b.machine, /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/, "machine") ?? (() => { throw new Refused("machine?"); })(),
+          tags,
+          ...(opt(b.login, LOGIN, "login") ? { login: b.login as string } : {}),
+          ...(typeof b.name === "string" ? { name: b.name.slice(0, 80) } : {}),
+          ...(opt(b.nodeId, NODE_ID, "nodeId") ? { nodeId: b.nodeId as string } : {}),
+          ...(opt(b.os, /^[\w .-]{1,20}$/, "os") ? { os: b.os as string } : {}),
+        };
+        const a = deps.join(k);
+        return send(200, a.status === "invalid" ? { status: "invalid" } : { status: a.status, role: a.role, check: a.request.check });
+      }
       switch (url.pathname) {
         case "/work/list": {
           limited("read", person, 120);
@@ -302,6 +329,29 @@ export class BridgeClient {
     if (r.status < 200 || r.status > 299) throw Object.assign(new Error(typeof v.error === "string" ? v.error : `the bridge answered ${r.status}`), { status: r.status });
     return v as T;
   }
+}
+
+/**
+ * A knock, recorded in the host's state: a new waiting request is told to the host (a notification on a Mac), who
+ * answers it with ggd host approve or deny, their coding agent, ggd manage or the Mac app.
+ */
+export function knockHere(k: Knock, dir = hostDir(), now = Math.floor(Date.now() / 1000), notify: (text: string) => void = notifyHost): KnockAnswer {
+  const s = readState(dir);
+  const { state, answer } = knock(s, k, now);
+  if (state !== s) {
+    writeState(dir, state);
+    if (answer.status === "waiting") {
+      const r = answer.request;
+      notify(`${r.kind === "person" ? r.login : `The machine ${r.machine}`} wants to join as ${r.role} (check ${r.check}). Approve: ggd host approve ${r.id}`);
+    }
+  }
+  return answer;
+}
+
+/** A notification on the host's Mac (nowhere else yet): the text goes in as an argument, never as script. */
+function notifyHost(text: string): void {
+  if (process.platform !== "darwin") return;
+  execFile("osascript", ["-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "GlassGames"', "-e", "end run", text], { timeout: 10_000 }, () => undefined);
 }
 
 /** The socket file of a `unix:/path` bridge address, or undefined for an http one. */
@@ -584,6 +634,7 @@ if (import.meta.main) {
     estimator: new BuildTime({ ...cfg.project.buildtime, cacheFile: path.join(cfg.dataDir, "buildtime.json") }),
     log: (l) => console.error(l),
     ...(game?.shared ? { shared: { bare: game.local!, mayPush: (p: string) => mayShare(p, cfg), after: sync } } : {}),
+    join: (k) => knockHere(k),
   });
   const socket = flag("--socket");
   if (socket) {

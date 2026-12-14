@@ -71,7 +71,7 @@ import { png, type Ground } from "./view/draw.ts";
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -95,7 +95,7 @@ export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, 
  * passes a flag it doesn't know is told so, instead of setup going on without it (found live, 2026-12-13: an older ggd
  * ran past --new-github and made no game).
  */
-export const SETUP_OPTIONS = ["host", "join", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
+export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
 
 export function checkSetupOptions(opt: Record<string, string | true>, ggdVersion: string): void {
   const unknown = Object.keys(opt).find((k) => !SETUP_OPTIONS.includes(k));
@@ -181,7 +181,7 @@ async function taskCommand(cfg: ReturnType<typeof loadConfig>, sub: string, pos:
 
 export async function main(argv: string[]): Promise<number> {
   const { pos, opt } = parseArgs(argv);
-  const cmd = pos.shift() ?? "help";
+  let cmd = pos.shift() ?? "help";
   if (cmd === "--version" || cmd === "version" || opt.version) {
     console.log(version());
     return 0;
@@ -263,12 +263,19 @@ export async function main(argv: string[]): Promise<number> {
     return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
   }
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
+  // `ggd join CODE`: setup for joining, with the studio, the repo and the share link taken from an invite code.
+  if (cmd === "join") {
+    if (pos.length !== 1) throw new Error("ggd join CODE: the invite code your host sent (XXXX-XXXX-XXXX-XXXX)");
+    opt.code = pos[0];
+    pos.length = 0;
+    cmd = "setup";
+  }
   if (cmd === "setup" || cmd === "open") {
     if (cmd === "open" && pos.length) throw new Error("ggd open takes no words: it opens the studio, setting up first if needed");
     checkSetupOptions(opt, version());
     const { realDeps, setupCommand } = await import("./setup.ts");
     const setupOpt = {
-      host: opt.host === true, join: str(opt.join), yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),
+      host: opt.host === true, join: str(opt.join), ...(str(opt.code) ? { code: str(opt.code) } : {}), noWait: opt["no-wait"] === true, yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),
       assetCommand: str(opt["asset-command"]), tasks: str(opt.tasks), people: str(opt.people), githubUsers: str(opt["github-users"]), hostname: str(opt.hostname), tags: str(opt.tags), authKeyFile: str(opt["auth-key-file"]),
       noOpen: opt["no-open"] === true, inviteGithub: opt["invite-github"] === true, applyTailscalePolicy: opt["apply-tailscale-policy"] === true, tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), tailnet: str(opt.tailnet),
       invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, newWorkspace: opt["new-workspace"] === true, name: str(opt.name), newGithub: str(opt["new-github"]), public: opt.public === true,

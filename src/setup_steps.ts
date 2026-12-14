@@ -63,6 +63,8 @@ export const FLAGS: { flag: string; text: string }[] = [
 ];
 
 export interface Answers {
+  /** Join: an invite code's join token (src/host_join.ts), for knocking on the studio's door until the host answers. */
+  joinToken?: string;
   repo?: string;
   github?: string;
   tasks?: "list" | "glasswitness";

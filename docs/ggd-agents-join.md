@@ -84,4 +84,4 @@ If you work for the host instead:
   value.
 - **Approve only when the person you work for says so:** `ggd host approve ID`. With the glassgames MCP server, use
   the `approve_join` tool. Turn a request down with `ggd host deny ID`.
-- **Manage everything in one place:** `ggd manage`. In Rex, `ggd manage --popout` opens it as a floating window.
+- **Manage everything in one place:** `ggd manage` (games, the engine, invites, requests, people, the studio and settings). In Rex, `ggd manage --popout` opens it as a floating window.

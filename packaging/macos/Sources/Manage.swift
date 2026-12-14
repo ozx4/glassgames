@@ -28,11 +28,15 @@ final class ManageNav {
 @MainActor @Observable
 final class ManageModel {
     enum Section: String, CaseIterable, Identifiable {
-        case games, invites, requests, people, studio, settings
+        case games, engine, invites, requests, people, studio, settings
         var id: String { rawValue }
+        /// The tabs, in the order docs/studio-manager.md lists them (test/studio_manager_parity.test.ts reads these two lines).
+        static let host: [Section] = [.games, .engine, .invites, .requests, .people, .studio, .settings]
+        static let joined: [Section] = [.engine, .studio, .settings]
         var title: String {
             switch self {
             case .games: "Games"
+            case .engine: "Engine"
             case .invites: "Invites"
             case .requests: "Join requests"
             case .people: "People"
@@ -43,6 +47,7 @@ final class ManageModel {
         var symbol: String {
             switch self {
             case .games: "square.grid.2x2"
+            case .engine: "cube"
             case .invites: "ticket"
             case .requests: "person.crop.circle.badge.questionmark"
             case .people: "person.2"
@@ -155,6 +160,8 @@ final class ManageModel {
                 let o = try await Manage.call(["host", "status"])
                 statusOK = o["ok"] as? Bool
                 status = Manage.statusLines(o).map { StatusLine(text: $0.text, warn: $0.warn) }
+            case .engine:
+                break
             case .settings:
                 settings = try Manage.decode(Manage.Settings.self, try await Manage.call(["settings"]))
             }
@@ -328,8 +335,8 @@ final class ManageModel {
 
 // MARK: - Views
 
-/// The app's home: the Manage studio window. A host has every section; someone who joined a studio has the two that
-/// apply to them, Studio and Settings.
+/// The app's home: the Manage studio window. A host has every section; someone who joined a studio has the three that
+/// apply to them: Engine, Studio and Settings.
 struct ManageView: View {
     @Environment(ManageModel.self) private var mm
     @Environment(SetupModel.self) private var setup
@@ -337,7 +344,7 @@ struct ManageView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var joined: Bool { setup.a.side == .join }
-    private var sections: [ManageModel.Section] { joined ? [.studio, .settings] : ManageModel.Section.allCases }
+    private var sections: [ManageModel.Section] { joined ? ManageModel.Section.joined : ManageModel.Section.host }
     private var current: ManageModel.Section { sections.contains(mm.section) ? mm.section : .studio }
 
     var body: some View {
@@ -350,15 +357,10 @@ struct ManageView: View {
                 ZStack {
                     VStack(spacing: 0) {
                         UpdateBanner()
-                        // The key, after a purchase: at the top of the section, until it is dismissed.
-                        if let n = um.note {
-                            LicenseCard(note: n)
-                                .padding(.horizontal, 28).padding(.top, 22)
-                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                        }
                         Group {
                             switch current {
                             case .games: GamesSection()
+                            case .engine: EngineSection()
                             case .invites: InvitesSection()
                             case .requests: RequestsSection()
                             case .people: PeopleSection()
@@ -406,6 +408,8 @@ struct ManageView: View {
                 .padding(18).frame(width: 420).raised()
             }
         }
+        // A license saved here, or the badge pressed: the Engine tab.
+        .onChange(of: um.engineTab) { _, _ in mm.section = .engine; mm.editing = nil; mm.adding = false }
         .onAppear { if let l = ManageNav.shared.take() { mm.show(l) } }
         .onChange(of: ManageNav.shared.surface) { _, _ in if let l = ManageNav.shared.take() { mm.show(l) } }
         .frame(width: 936, height: 640)

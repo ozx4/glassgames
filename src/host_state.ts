@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Role } from "./config.ts";
+import { cleanEngine, type EngineRecord } from "./engine.ts";
 import type { RunSettings } from "./host_core.ts";
 import { restrictToUser, type AclOptions } from "./private.ts";
 import { cleanCodes, cleanRequests, type CodeInvite, type JoinRequest } from "./host_join.ts";
@@ -32,6 +33,11 @@ export interface HostState {
   policyDue?: boolean;
   /** What `docker run` needs, so the service can make the container again without ggd's help. */
   run?: RunSettings;
+  /**
+   * The container engine this host runs on (src/engine.ts). Absent on a host made before engines were recorded
+   * (0.2.x), which is on Docker: it stays there, with its volumes.
+   */
+  engine?: EngineRecord;
 }
 
 export interface PendingInvite {
@@ -159,10 +165,11 @@ export function readState(dir: string): HostState {
     const invites = cleanInvites(j.invites);
     const codes = cleanCodes(j.codes);
     const requests = cleanRequests(j.requests);
+    const engine = cleanEngine(j.engine);
     return {
       ...(codes ? { codes } : {}),
       ...(j.machines && typeof j.machines === "object" && !Array.isArray(j.machines) ? { machines: Object.fromEntries(Object.entries(j.machines as Record<string, unknown>).filter(([id, k]) => /^[A-Za-z0-9_-]{1,64}$/.test(id) && typeof k === "string").map(([id, k]) => [id, (k as string).toLowerCase()])) } : {}),
-      ...(requests ? { requests } : {}), enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}) };
+      ...(requests ? { requests } : {}), enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}), ...(engine ? { engine } : {}) };
   } catch {
     return { enabled: false, people: {} };
   }
@@ -270,4 +277,10 @@ export function readMirror(dir: string): MirrorNote | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What the engine layer needs from the state: the recorded engine, and whether a host was made here before (a 0.2.x host has settings but no engine). */
+export function recordedEngine(dir: string): { record?: EngineRecord; hasHost: boolean } {
+  const s = readState(dir);
+  return { ...(s.engine ? { record: s.engine } : {}), hasHost: !!s.run };
 }

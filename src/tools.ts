@@ -1,0 +1,253 @@
+// The one way GlassGames gets a program it depends on (colima, Lima, the Docker CLI, and next the GitHub CLI, Podman...):
+// a table of pinned releases, and one function that fetches, verifies, unpacks and returns the program's path, into a
+// folder GlassGames owns. No Homebrew, no installer, no admin rights. The Mac app and the command line both run this
+// same code (the app runs ggd), so they never disagree about what is installed.
+//
+//   const tool = await ensureTool("gh", { out });      // { path, dir, version }: path is the program to run
+//   toolPath("gh")                                       // the same path if it is already installed, else undefined
+//
+// To add a program, add one entry to TOOLS: name, version, license, and for each platform its URL, the SHA-256 of that
+// file, its format and where the program is inside it. Nothing else changes. A download whose hash differs from the
+// pin is refused before anything is unpacked, and nothing is left half-installed.
+//
+// Where things land: <toolsRoot>/<name>/<version>/ holds the unpacked release as upstream made it (so a program that
+// finds its own share/ folder beside bin/ still does), LICENSES/ with its license text, and `.verified`, which is
+// written last and names the SHA-256 that was checked. toolsRoot is ~/.glassgames/tools (GLASSGAMES_TOOLS_HOME moves it).
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { readAsset } from "./self.ts";
+
+export type OsName = "darwin" | "win32" | "linux";
+export type ArchName = "arm64" | "x64";
+export type PlatformKey = `${OsName}-${ArchName}`;
+
+export interface ToolAsset {
+  url: string;
+  /** SHA-256 of the file at `url`, lowercase hex. */
+  sha256: string;
+  /** `binary`: the file is the program. `tar.gz` and `zip`: unpacked whole into the tool's folder. */
+  format: "binary" | "tar.gz" | "zip";
+  /** The program, relative to the tool's folder: for `binary` the file's name, else its path inside the archive (bin/limactl, docker/docker, bin/gh). */
+  exe: string;
+}
+
+export interface ToolSpec {
+  name: string;
+  version: string;
+  /** SPDX id, for the person and the license file. */
+  license: string;
+  /** Files in assets/licenses/ (embedded in a packaged ggd) that are copied beside the program as LICENSES/. */
+  licenseFiles: string[];
+  /** Where the project is, for the license note. */
+  homepage: string;
+  assets: Partial<Record<PlatformKey, ToolAsset>>;
+}
+
+const GH = "https://github.com";
+
+/**
+ * The pinned programs. Hashes: colima and Lima match the SHA256SUMS their projects publish on the release; the docker
+ * CLI's download site publishes none, so its hash is that of the file fetched over HTTPS when the pin was made.
+ * To update a program change its version, URLs and hashes together (test/engine.test.ts checks the table's shape).
+ */
+export const TOOLS: Record<string, ToolSpec> = {
+  colima: {
+    name: "colima", version: "0.10.3", license: "MIT", licenseFiles: ["colima-LICENSE.txt"], homepage: `${GH}/abiosoft/colima`,
+    assets: {
+      "darwin-arm64": { url: `${GH}/abiosoft/colima/releases/download/v0.10.3/colima-Darwin-arm64`, sha256: "980ad8bf61a4ca370243f4cb41401a61276dcd2c2502bee7b9b86f9250169f34", format: "binary", exe: "colima" },
+      "darwin-x64": { url: `${GH}/abiosoft/colima/releases/download/v0.10.3/colima-Darwin-x86_64`, sha256: "3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b", format: "binary", exe: "colima" },
+    },
+  },
+  lima: {
+    name: "lima", version: "2.2.1", license: "Apache-2.0", licenseFiles: ["lima-LICENSE.txt"], homepage: `${GH}/lima-vm/lima`,
+    assets: {
+      "darwin-arm64": { url: `${GH}/lima-vm/lima/releases/download/v2.2.1/lima-2.2.1-Darwin-arm64.tar.gz`, sha256: "9e9eacce88f37e185c346bad73aa6136f738d8cdf8c3bb23cd42b071824bc66e", format: "tar.gz", exe: "bin/limactl" },
+      "darwin-x64": { url: `${GH}/lima-vm/lima/releases/download/v2.2.1/lima-2.2.1-Darwin-x86_64.tar.gz`, sha256: "6b776e4bc41f358e6ee01fefcc78e2eb26f11635a0fcff632234af77a566c6c4", format: "tar.gz", exe: "bin/limactl" },
+    },
+  },
+  docker: {
+    name: "docker", version: "29.10.2", license: "Apache-2.0", licenseFiles: ["docker-cli-LICENSE.txt", "docker-cli-NOTICE.txt"], homepage: `${GH}/docker/cli`,
+    assets: {
+      "darwin-arm64": { url: "https://download.docker.com/mac/static/stable/aarch64/docker-29.10.2.tgz", sha256: "d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6", format: "tar.gz", exe: "docker/docker" },
+      "darwin-x64": { url: "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz", sha256: "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d", format: "tar.gz", exe: "docker/docker" },
+    },
+  },
+};
+
+/** Every license file the table names (the build embeds them: src/self.ts, ASSET_FILES). */
+export const LICENSE_ASSETS: string[] = [...new Set(Object.values(TOOLS).flatMap((t) => t.licenseFiles))];
+
+export const archOf = (a: string): ArchName | undefined => (a === "arm64" ? "arm64" : a === "x64" ? "x64" : undefined);
+
+/** GlassGames' own tools folder. `GLASSGAMES_TOOLS_HOME` moves it (an absolute folder: tests, side-by-side runs). */
+export function toolsRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
+  const v = env.GLASSGAMES_TOOLS_HOME;
+  return v && path.isAbsolute(v) && !/[\r\n\0]/.test(v) ? v : path.join(home, ".glassgames", "tools");
+}
+
+export interface Target {
+  platform: NodeJS.Platform;
+  arch: string;
+}
+
+const here = (): Target => ({ platform: process.platform, arch: process.arch });
+
+/** The pinned asset for this computer, or an error naming what the table doesn't have. */
+export function assetFor(spec: ToolSpec, t: Target = here()): ToolAsset {
+  const arch = archOf(t.arch);
+  const os_ = t.platform === "darwin" || t.platform === "win32" || t.platform === "linux" ? t.platform : undefined;
+  const a = os_ && arch ? spec.assets[`${os_}-${arch}`] : undefined;
+  if (!a) throw new Error(`${spec.name} has no pinned build for ${t.platform} ${t.arch}`);
+  return a;
+}
+
+export interface InstalledTool {
+  /** The program to run. */
+  path: string;
+  /** Its folder: <toolsRoot>/<name>/<version>. */
+  dir: string;
+  version: string;
+}
+
+const dirOf = (spec: ToolSpec, root: string): string => path.join(root, spec.name, spec.version);
+const marker = (dir: string): string => path.join(dir, ".verified");
+
+/** Where the program is and whether it is installed (the marker is there and names the pinned hash, and the program exists). */
+export function installed(name: string, o: { root?: string; target?: Target; table?: Record<string, ToolSpec>; exists?: (f: string) => boolean; read?: (f: string) => string } = {}): InstalledTool | undefined {
+  const spec = specOf(name, o.table);
+  const root = o.root ?? toolsRoot();
+  const a = assetFor(spec, o.target);
+  const dir = dirOf(spec, root);
+  const exe = path.join(dir, a.exe);
+  try {
+    const have = (o.read ?? ((f: string) => fs.readFileSync(f, "utf8")))(marker(dir)).trim();
+    return have === a.sha256 && (o.exists ?? fs.existsSync)(exe) ? { path: exe, dir, version: spec.version } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The installed program's path, or undefined: no download. */
+export const toolPath = (name: string, o: Parameters<typeof installed>[1] = {}): string | undefined => installed(name, o)?.path;
+
+/** The path a tool has (or will have) once installed: pure, for places that must name it before it exists (the engine's PATH). */
+export function plannedPath(name: string, o: { root?: string; target?: Target } = {}): string {
+  const spec = specOf(name);
+  return path.join(dirOf(spec, o.root ?? toolsRoot()), assetFor(spec, o.target).exe);
+}
+
+function specOf(name: string, table: Record<string, ToolSpec> = TOOLS): ToolSpec {
+  const s = table[name];
+  if (!s) throw new Error(`no pinned tool named ${name}`);
+  return s;
+}
+
+export interface FetchDeps {
+  /** The file's bytes; progress as bytes done of the total (0 when unknown). */
+  download: (url: string, onProgress: (done: number, total: number) => void) => Promise<Buffer>;
+  /** Unpack an archive into an existing folder. */
+  unpack: (file: string, format: "tar.gz" | "zip", into: string) => Promise<void>;
+}
+
+export interface EnsureOptions extends Partial<FetchDeps> {
+  root?: string;
+  target?: Target;
+  /** Progress lines for the person (the setup window and the terminal both show them). */
+  out?: (line: string) => void;
+  /** A table other than TOOLS (tests). */
+  table?: Record<string, ToolSpec>;
+}
+
+export const sha256 = (b: Buffer): string => crypto.createHash("sha256").update(b).digest("hex");
+
+/** The real downloader: Node's fetch (TLS, redirects), the whole file in memory (the largest pinned file is 40 MB). */
+export const realDownload: FetchDeps["download"] = async (url, onProgress) => {
+  const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(15 * 60_000) });
+  if (!r.ok || !r.body) throw new Error(`${url}: HTTP ${r.status}`);
+  const total = Number(r.headers.get("content-length")) || 0;
+  const parts: Buffer[] = [];
+  let done = 0;
+  for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+    parts.push(Buffer.from(chunk));
+    done += chunk.byteLength;
+    onProgress(done, total);
+  }
+  return Buffer.concat(parts);
+};
+
+/** The system's own bsdtar (macOS, and Windows 10+ as System32\tar.exe) reads both formats; the archive's hash was checked first, and bsdtar refuses `..` and absolute names. */
+export const realUnpack: FetchDeps["unpack"] = (file, format, into) =>
+  new Promise((resolve, reject) => {
+    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
+    execFile(tar, [format === "zip" ? "-xf" : "-xzf", file, "-C", into], { timeout: 5 * 60_000, windowsHide: true }, (e, _o, err) => (e ? reject(new Error(`unpacking ${path.basename(file)}: ${String(err).trim().split("\n")[0] || e.message}`)) : resolve()));
+  });
+
+/**
+ * Make sure a pinned program is installed, and say where. Already installed and verified: nothing is fetched. Else the
+ * release is downloaded, its SHA-256 compared with the pin (a mismatch stops here, nothing unpacked or kept), unpacked
+ * into a staging folder, and moved into <toolsRoot>/<name>/<version>/ in one step with the `.verified` marker written
+ * last, so an interrupted install is never taken for a good one. Two ggd processes installing at once is safe: the
+ * second finds the folder taken, and uses it when it carries the marker.
+ */
+export async function ensureTool(name: string, o: EnsureOptions = {}): Promise<InstalledTool> {
+  const spec = specOf(name, o.table);
+  const root = o.root ?? toolsRoot();
+  const same = { root, ...(o.target ? { target: o.target } : {}), ...(o.table ? { table: o.table } : {}) };
+  const have = installed(name, same);
+  if (have) return have;
+  const asset = assetFor(spec, o.target);
+  const dir = dirOf(spec, root);
+  const out = o.out ?? (() => undefined);
+  out(`Fetching ${spec.name} ${spec.version} (${spec.license}, ${spec.homepage})...`);
+  let shown = -1;
+  const bytes = await (o.download ?? realDownload)(asset.url, (done, total) => {
+    const pct = total ? Math.floor((done / total) * 100) : -1;
+    if (pct >= 0 && pct >= shown + 25) {
+      shown = pct - (pct % 25);
+      out(`  ${spec.name}: ${shown}%`);
+    }
+  });
+  const got = sha256(bytes);
+  if (got !== asset.sha256) throw new Error(`${spec.name} ${spec.version} from ${asset.url} has the SHA-256 ${got}, not the pinned ${asset.sha256}: nothing was installed`);
+
+  fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
+  const stage = `${dir}.staging-${process.pid}`;
+  fs.rmSync(stage, { recursive: true, force: true });
+  fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
+  try {
+    if (asset.format === "binary") {
+      const f = path.join(stage, asset.exe);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, bytes, { mode: 0o755 });
+    } else {
+      const archive = path.join(stage, `.download.${asset.format === "zip" ? "zip" : "tgz"}`);
+      fs.writeFileSync(archive, bytes);
+      await (o.unpack ?? realUnpack)(archive, asset.format, stage);
+      fs.rmSync(archive, { force: true });
+    }
+    const exe = path.join(stage, asset.exe);
+    if (!fs.existsSync(exe)) throw new Error(`${spec.name} ${spec.version}: ${asset.exe} isn't in the download (the pin is wrong)`);
+    fs.chmodSync(exe, 0o755);
+    const lic = path.join(stage, "LICENSES");
+    fs.mkdirSync(lic, { recursive: true });
+    for (const f of spec.licenseFiles) {
+      const text = readAsset(`assets/licenses/${f}`);
+      if (text) fs.writeFileSync(path.join(lic, f), text);
+    }
+    fs.writeFileSync(marker(stage), `${asset.sha256}\n`);
+    // A different version of this tool stays beside it; an older copy of this very one (a failed earlier install) is replaced.
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.renameSync(stage, dir);
+  } catch (e) {
+    fs.rmSync(stage, { recursive: true, force: true });
+    // Lost a race to another install that finished: use theirs.
+    const done = installed(name, same);
+    if (done && (e as NodeJS.ErrnoException).code && ["ENOTEMPTY", "EEXIST"].includes((e as NodeJS.ErrnoException).code!)) return done;
+    throw e;
+  }
+  out(`${spec.name} ${spec.version} is in place.`);
+  return { path: path.join(dir, asset.exe), dir, version: spec.version };
+}

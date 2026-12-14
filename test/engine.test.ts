@@ -1,0 +1,568 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { longestSocket, socketPathProblem, chooseEngine, cleanEngine, colimaPaths, colimaStartArgs, bindSources, engineHome, parseKind, planMounts, resolveEngine, resourcesFor, type EngineRecord } from "../src/engine.ts";
+import { makeEngineManager, type EngineManager } from "../src/engine_manage.ts";
+import { assetFor, ensureTool, installed, plannedPath, sha256, toolPath, TOOLS, toolsRoot, LICENSE_ASSETS, type ToolSpec } from "../src/tools.ts";
+import { LICENSE_FILES } from "../src/self.ts";
+import { hostCommand, type HostDeps } from "../src/host.ts";
+import { runArgs, type RunSettings } from "../src/host_core.ts";
+import { engineProcessEnv, makeRun, type Run, type RunResult } from "../src/host_run.ts";
+import { hostDir, readState, recordedEngine, writeState, type HostState } from "../src/host_state.ts";
+import { tick } from "../src/host_supervisor.ts";
+
+const tmp = (): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ggd-engine-")));
+const ok = (out = ""): RunResult => ({ ok: true, out, err: "" });
+const bad = (err = "no"): RunResult => ({ ok: false, out: "", err });
+
+// ---------- which engine ----------
+
+test("a new Mac host gets GlassGames' own Colima, a new Linux or Windows host the docker it has; --engine docker keeps Docker Desktop or OrbStack available", () => {
+  assert.deepEqual(chooseEngine({ platform: "darwin", hasHost: false }), { record: { kind: "colima", profile: "glassgames" }, why: "new host" });
+  assert.equal(chooseEngine({ platform: "linux", hasHost: false }).record.kind, "docker");
+  assert.equal(chooseEngine({ platform: "win32", hasHost: false }).record.kind, "docker");
+  assert.deepEqual(chooseEngine({ platform: "darwin", hasHost: false, flag: "docker" }), { record: { kind: "docker" }, why: "chosen" });
+  for (const v of ["docker", "desktop", "orbstack", "Docker"]) assert.equal(parseKind(v), "docker");
+  assert.equal(parseKind("colima"), "colima");
+  assert.equal(parseKind(undefined), undefined);
+  assert.throws(() => parseKind("podman"), /colima .* or docker/);
+  assert.throws(() => chooseEngine({ platform: "linux", hasHost: false, flag: "colima" }), /for a Mac/);
+});
+
+test("a host made before engines were recorded (0.2.x) stays on Docker; a recorded engine wins; moving a host to another engine is refused, never done", () => {
+  const legacy = chooseEngine({ platform: "darwin", hasHost: true });
+  assert.deepEqual(legacy, { record: { kind: "docker" }, why: "existing host" });
+  assert.equal(chooseEngine({ platform: "darwin", hasHost: true, recorded: { kind: "colima", profile: "glassgames" } }).record.kind, "colima");
+  assert.equal(chooseEngine({ platform: "darwin", hasHost: true, flag: "docker" }).record.kind, "docker", "the same engine again is fine");
+  assert.throws(() => chooseEngine({ platform: "darwin", hasHost: true, flag: "colima" }), /its data and its Tailscale sign-in are.*ggd host remove/);
+  assert.throws(() => chooseEngine({ platform: "darwin", hasHost: true, recorded: { kind: "colima" }, flag: "docker" }), /ggd host remove/);
+  // A throwaway profile for side-by-side runs, validated.
+  assert.equal(chooseEngine({ platform: "darwin", hasHost: false, env: { GLASSGAMES_COLIMA_PROFILE: "ggtest" } }).record.profile, "ggtest");
+  assert.throws(() => chooseEngine({ platform: "darwin", hasHost: false, env: { GLASSGAMES_COLIMA_PROFILE: "../x" } }), /profile name/);
+});
+
+test("the host state keeps the engine: written, read back, and a host file without one reads as a host to keep on Docker", () => {
+  const dir = tmp();
+  const run: RunSettings = { image: "glassgames:0.1.0", platform: "darwin", hostname: "glassgames", tags: [], port: 8791, mirrorRoot: "/m", mirrorNames: ["g"], hubJson: "/h/hub.json", tokenFile: "/d/t" };
+  writeState(dir, { enabled: true, people: {}, run });
+  assert.deepEqual(recordedEngine(dir), { hasHost: true }, "0.2.x state: settings, no engine");
+  assert.equal(chooseEngine({ platform: "darwin", ...recordedEngine(dir) }).record.kind, "docker");
+  const rec: EngineRecord = { kind: "colima", profile: "glassgames", mounts: ["/Volumes/Games/mirror"] };
+  writeState(dir, { enabled: true, people: {}, run, engine: rec });
+  assert.deepEqual(readState(dir).engine, rec);
+  assert.deepEqual(recordedEngine(dir), { record: rec, hasHost: true });
+  assert.deepEqual(recordedEngine(tmp()), { hasHost: false }, "no state at all: a new host");
+  // Junk is dropped, never trusted.
+  assert.equal(cleanEngine({ kind: "podman" }), undefined);
+  assert.deepEqual(cleanEngine({ kind: "colima", profile: "Bad Name", mounts: ["rel", "/ok", "/a:b", 3] }), { kind: "colima", mounts: ["/ok"] });
+  assert.deepEqual(cleanEngine({ kind: "docker", context: "desktop-linux", profile: "x" }), { kind: "docker", context: "desktop-linux" });
+});
+
+// ---------- how it is reached ----------
+
+test("the managed engine is reached by its own socket and its own folders, whatever the person's shell says, and never by their context", () => {
+  const home = "/Users/x";
+  const shell = { HOME: home, PATH: "/usr/bin:/opt/homebrew/bin", DOCKER_HOST: "unix:///Users/x/.colima/default/docker.sock", DOCKER_CONTEXT: "colima", DOCKER_CONFIG: "/Users/x/.docker", COLIMA_HOME: "/Users/x/.colima" };
+  const e = resolveEngine({ kind: "colima", profile: "glassgames" }, { platform: "darwin", home, env: shell });
+  const c = colimaPaths(engineHome(shell, home), "glassgames", { root: toolsRoot(shell, home) });
+  assert.equal(e.cli, c.docker);
+  assert.ok(e.cli.startsWith("/Users/x/.glassgames/tools/"));
+  assert.equal(e.env.DOCKER_HOST, `unix://${c.socket}`);
+  assert.equal(e.env.COLIMA_HOME, c.home, "not the person's ~/.colima");
+  assert.notEqual(e.env.COLIMA_HOME, shell.COLIMA_HOME);
+  assert.equal(e.env.DOCKER_CONTEXT, undefined);
+  assert.ok("DOCKER_CONTEXT" in e.env, "named, so it is removed from the child's environment");
+  assert.equal(e.env.DOCKER_CONFIG, c.dockerConfig, "not ~/.docker: its credential helper may be Docker Desktop's");
+  assert.ok(e.env.PATH!.startsWith(`${path.dirname(c.limactl)}:`), "ggd's own copy of limactl first (colima finds it on the PATH)");
+  const child = engineProcessEnv(e, {}, shell, "darwin");
+  assert.equal(child.DOCKER_CONTEXT, undefined);
+  assert.ok(!("DOCKER_CONTEXT" in child));
+  assert.equal(child.DOCKER_HOST, `unix://${c.socket}`);
+  assert.equal(child.COLIMA_HOME, c.home);
+  // The state file's profile is what is used.
+  assert.ok(resolveEngine({ kind: "colima", profile: "ggtest" }, { platform: "darwin", home, env: {} }).env.DOCKER_HOST!.endsWith("/vm/ggtest/docker.sock"));
+  assert.equal(engineHome({ GLASSGAMES_ENGINE_HOME: "/tmp/e" }, home), "/tmp/e");
+  assert.equal(engineHome({ GLASSGAMES_ENGINE_HOME: "relative" }, home), "/Users/x/.glassgames/engine");
+  // Lima's sockets sit inside it: the default is short enough for a long login name, and a folder that is too deep is refused with the fix.
+  assert.ok(longestSocket(colimaPaths(engineHome({}, "/Users/" + "x".repeat(20)), "glassgames").home, "glassgames").length < 104);
+  assert.match(socketPathProblem(colimaPaths("/a/very/long/folder/".repeat(4) + "engine", "glassgames"), "glassgames")!, /GLASSGAMES_ENGINE_HOME/);
+});
+
+test("the person's own Docker keeps their environment; the context recorded when the host was made is pinned, so `docker context use` later doesn't move the studio", () => {
+  const a = resolveEngine({ kind: "docker" }, { platform: "darwin", home: "/Users/x", env: {} });
+  assert.deepEqual({ cli: a.cli, managed: a.managed, env: a.env }, { cli: "docker", managed: false, env: {} });
+  const b = resolveEngine({ kind: "docker", context: "desktop-linux" }, { platform: "darwin", home: "/Users/x", env: {} });
+  assert.deepEqual(b.env, { DOCKER_CONTEXT: "desktop-linux" });
+  const child = engineProcessEnv(b, {}, { PATH: "/usr/bin", DOCKER_CONTEXT: "colima" }, "darwin");
+  assert.equal(child.DOCKER_CONTEXT, "desktop-linux");
+  assert.ok(child.PATH!.includes("/Applications/Docker.app/Contents/Resources/bin"), "Docker Desktop's CLI folder, as before");
+});
+
+test("makeRun runs the engine's docker by its absolute path with the engine's environment; docker that isn't installed yet says so", async () => {
+  const dir = tmp();
+  const e = resolveEngine({ kind: "colima", profile: "glassgames" }, { platform: "darwin", home: dir, env: { GLASSGAMES_ENGINE_HOME: dir } });
+  const run = makeRun(() => e);
+  const r = await run("docker", ["info"]);
+  assert.equal(r.ok, false);
+  assert.equal(r.missing, true);
+  assert.match(r.err, /isn't installed yet/);
+  // A fake docker that prints what it was given: the environment reaches it.
+  fs.mkdirSync(path.dirname(e.cli), { recursive: true });
+  fs.writeFileSync(e.cli, '#!/bin/sh\necho "host=$DOCKER_HOST ctx=${DOCKER_CONTEXT-unset} args=$*"\n', { mode: 0o755 });
+  process.env.DOCKER_CONTEXT = "someone-elses";
+  try {
+    const out = await run("docker", ["ps", "-a"]);
+    assert.ok(out.ok, out.err);
+    assert.equal(out.out.trim(), `host=unix://${e.colima!.socket} ctx=unset args=ps -a`);
+  } finally {
+    delete process.env.DOCKER_CONTEXT;
+  }
+});
+
+// ---------- what the VM must share ----------
+
+test("a folder outside the home folder is added to the VM's mounts, never left to show up empty; one inside needs nothing", () => {
+  const home = tmp();
+  const outside = tmp();
+  const inside = path.join(home, ".config", "glassgames", "host");
+  fs.mkdirSync(inside, { recursive: true });
+  const p = planMounts(
+    [{ path: path.join(inside, "hub.json") }, { path: path.join(home, "mirror"), dir: true }, { path: path.join(outside, "data", "bridge.token") }, { path: outside, dir: true }],
+    home,
+  );
+  assert.deepEqual(p.refused, []);
+  assert.deepEqual(p.mounts, [outside], "the outside folder once; its data subfolder is inside it");
+  // A file's folder, not the file, is shared.
+  assert.deepEqual(planMounts([{ path: path.join(outside, "x", "hub.json") }], home).mounts, [path.join(outside, "x")]);
+  // The VM sees the real disk: a symlink in the home folder to a folder outside it is a folder outside it.
+  const target = tmp();
+  fs.symlinkSync(target, path.join(home, "link"));
+  assert.deepEqual(planMounts([{ path: path.join(home, "link", "m"), dir: true }], home).mounts, [path.join(target, "m")]);
+  // And a home folder that is itself behind a symlink (/tmp, /var on a Mac) still counts as home.
+  const alias = path.join(tmp(), "alias");
+  fs.symlinkSync(home, alias);
+  assert.deepEqual(planMounts([{ path: path.join(alias, "mirror"), dir: true }], alias).mounts, []);
+});
+
+test("a source too broad to share, or not a plain absolute path, is refused with a reason", () => {
+  const home = tmp();
+  for (const bad of ["/hub.json", "/Users/hub.json", "relative/hub.json", "/a:b/hub.json", "/a,b/hub.json"]) {
+    const p = planMounts([{ path: bad }], home, (x) => x);
+    assert.equal(p.refused.length, 1, bad);
+    assert.equal(p.mounts.length, 0, bad);
+  }
+  const m = makeManager({ platform: "darwin", home, recorded: { hasHost: false } });
+  assert.throws(() => m.mountsFor([{ path: "/hub.json" }]), /can't share/);
+});
+
+test("colima starts as a GlassGames profile with vz and the docker runtime, never activated, sharing the home folder and the extra folders read-only", () => {
+  const args = colimaStartArgs("glassgames", "/Users/x", ["/Volumes/G/m"], { cpus: 2, memoryGiB: 4, diskGiB: 100 });
+  assert.deepEqual(args.slice(0, 3), ["start", "--profile", "glassgames"]);
+  for (const want of ["--vm-type vz", "--runtime docker", "--activate=false", "--ssh-config=false", "--mount /Users/x", "--mount /Volumes/G/m", "--cpus 2", "--memory 4", "--disk 100"]) assert.ok(args.join(" ").includes(want), want);
+  assert.ok(!args.some((a) => a.includes(":w")), "every bind the studio makes is read-only, so the VM's shares are too");
+  assert.ok(!args.includes("--activate"), "only the explicit =false");
+  assert.deepEqual(resourcesFor(16, 64 * 2 ** 30), { cpus: 4, memoryGiB: 6, diskGiB: 100 });
+  assert.deepEqual(resourcesFor(4, 8 * 2 ** 30), { cpus: 2, memoryGiB: 4, diskGiB: 100 });
+});
+
+test("the container's run arguments are the same on every engine and every bind is read-only: the engine is chosen by the environment, not by the arguments", () => {
+  const s: RunSettings = { image: "glassgames:0.1.0", platform: "darwin", hostname: "glassgames", tags: [], port: 8791, mirrorRoot: "/m/hub-mirror", mirrorNames: ["g"], hubJson: "/h/hub.json", tokenFile: "/d/bridge.token", authKeyFile: "/h/ts-authkey" };
+  const args = runArgs(s);
+  assert.ok(args.join(" ").includes("--add-host host.docker.internal:host-gateway"), "Colima resolves it to the Mac, as Docker Desktop does");
+  assert.ok(args.join(" ").includes("--cap-add NET_ADMIN") && args.join(" ").includes("--device /dev/net/tun"));
+  const binds = args.filter((a, i) => args[i - 1] === "-v" && a.startsWith("/"));
+  assert.equal(binds.length, 4);
+  assert.ok(binds.every((b) => b.endsWith(":ro")));
+  // The folders the VM must share are exactly the binds' sources.
+  assert.deepEqual(bindSources(s).map((b) => b.path), ["/m/hub-mirror", "/h/hub.json", "/d/bridge.token", "/h/ts-authkey"]);
+});
+
+// ---------- starting the engine ----------
+
+/** Stand-ins for src/tools.ts: nothing is installed until ensure runs once per tool. */
+function fakeTools(counter?: { n: number }) {
+  const have = new Set<string>();
+  return { installed: (n: string) => have.has(n), ensure: async (n: string) => (counter && counter.n++, have.add(n), { path: n }) };
+}
+const VZ_OUT = ok("[Key] com.apple.security.virtualization");
+
+/** A manager over a fake colima: records every command, with the VM's state in `vm`. */
+function makeManager(o: { platform?: NodeJS.Platform; home?: string; recorded: { record?: EngineRecord; hasHost: boolean }; vm?: { running: boolean; mounts: string[]; docker: boolean }; calls?: string[][]; installed?: { n: number }; visibleOnlyMounted?: boolean }): EngineManager {
+  const home = o.home ?? tmp();
+  const vm = o.vm ?? { running: false, mounts: [], docker: false };
+  const calls = o.calls ?? [];
+  const env = { GLASSGAMES_ENGINE_HOME: path.join(home, "eng") };
+  let mgr!: EngineManager;
+  const run: Run = async (cmd, args) => {
+    calls.push([path.basename(cmd), ...args]);
+    const tool = path.basename(cmd);
+    if (tool === "codesign") return VZ_OUT;
+    if (tool === "colima") {
+      if (args[0] === "status") return vm.running ? ok() : bad("not running");
+      if (args[0] === "stop") return ((vm.running = false), (vm.docker = false), ok());
+      if (args[0] === "delete") return ((vm.running = false), ok());
+      if (args[0] === "start") {
+        vm.running = vm.docker = true;
+        vm.mounts = args.flatMap((a, i) => (args[i - 1] === "--mount" ? [a] : []));
+        return ok();
+      }
+      if (args[0] === "ssh") {
+        const p = args.at(-1)!;
+        return vm.mounts.some((m) => p === m || p.startsWith(`${m}/`)) ? ok() : bad("");
+      }
+    }
+    if (tool === "docker" || cmd === "docker") return args[0] === "info" ? (vm.docker ? ok("28") : bad("Cannot connect")) : ok();
+    return ok();
+  };
+  mgr = makeEngineManager({
+    platform: o.platform ?? "darwin", home, env, run, recorded: () => o.recorded, arch: "arm64", noSocketCheck: true, sleep: async () => undefined, waitMs: 10, pollMs: 1,
+    resources: { cpus: 2, memoryGiB: 4, diskGiB: 100 },
+    ...fakeTools(o.installed),
+  });
+  return mgr;
+}
+
+test("starting the managed engine fetches its programs once, starts the profile with --activate=false and the outside folder, and leaves the docker context alone", async () => {
+  const home = tmp();
+  const outside = tmp();
+  const calls: string[][] = [];
+  const installed = { n: 0 };
+  const m = makeManager({ home, calls, installed, recorded: { hasHost: false } });
+  m.choose(undefined);
+  const out: string[] = [];
+  const sources = [{ path: path.join(home, ".config", "glassgames", "host", "hub.json") }, { path: path.join(outside, "bridge.token") }, { path: path.join(outside, "mirror"), dir: true }];
+  await m.start(sources, (l) => out.push(l));
+  assert.equal(installed.n, 3, "colima, Lima and docker, once each");
+  const start = calls.find((c) => c[0] === "colima" && c[1] === "start")!;
+  assert.ok(start.includes("--activate=false") && start.includes("--profile") && start.includes("glassgames"));
+  assert.deepEqual(start.flatMap((a, i) => (start[i - 1] === "--mount" ? [a] : [])), [home, outside]);
+  assert.match(out.join("\n"), /first start fetches a Linux image/);
+  // No call anywhere reads or changes the docker context, or touches another profile.
+  assert.ok(!calls.some((c) => c.includes("context") || c.includes("use") || c.includes("default")), JSON.stringify(calls));
+  assert.ok(calls.filter((c) => c[0] === "colima").every((c) => c[0] !== "colima" || !c.includes("--profile") || c[c.indexOf("--profile") + 1] === "glassgames"));
+  // Running and sharing everything: a second start does nothing but ask.
+  const n = calls.filter((c) => c[1] === "start").length;
+  await m.start(sources, () => undefined);
+  assert.equal(calls.filter((c) => c[1] === "start").length, n);
+  assert.equal(installed.n, 3, "the programs are fetched once");
+});
+
+test("a folder the running VM doesn't share restarts it with the folder, and one it still can't see stops the studio from starting, never an empty folder", async () => {
+  const home = tmp();
+  const outside = tmp();
+  const calls: string[][] = [];
+  const vm = { running: true, mounts: [home], docker: true };
+  const m = makeManager({ home, calls, vm, recorded: { record: { kind: "colima", profile: "glassgames" }, hasHost: true } });
+  m.choose(undefined);
+  // Tools exist already (a previous install).
+  await m.start([], () => undefined);
+  const out: string[] = [];
+  await m.start([{ path: path.join(outside, "hub.json") }], (l) => out.push(l));
+  assert.match(out.join("\n"), /restarting it/);
+  assert.ok(calls.some((c) => c[0] === "colima" && c[1] === "stop"));
+  assert.deepEqual(vm.mounts, [home, outside]);
+  assert.deepEqual(await m.missingInside([path.join(outside, "hub.json")]), []);
+  assert.deepEqual(await m.missingInside(["/nowhere/hub.json"]), ["/nowhere/hub.json"]);
+
+  // A VM that comes up without the folder it was asked for: refused.
+  const stripped = makeManagerWithStartDroppingMounts(home);
+  await assert.rejects(stripped.start([{ path: path.join(outside, "hub.json") }], () => undefined), /started without .*empty/);
+});
+
+function makeManagerWithStartDroppingMounts(home: string): EngineManager {
+  const env = { GLASSGAMES_ENGINE_HOME: path.join(home, "eng2") };
+  const run: Run = async (cmd, args) => {
+    const tool = path.basename(cmd);
+    if (tool === "codesign") return VZ_OUT;
+    if (tool === "colima" && args[0] === "status") return bad();
+    if (tool === "colima" && args[0] === "ssh") return bad();
+    return ok("28");
+  };
+  return makeEngineManager({
+    platform: "darwin", home, env, run, recorded: () => ({ hasHost: false }), arch: "arm64", noSocketCheck: true, sleep: async () => undefined, waitMs: 10, pollMs: 1, resources: { cpus: 2, memoryGiB: 4, diskGiB: 100 },
+    ...fakeTools(),
+  });
+}
+
+test("a docker engine is only checked, never started or installed, by the manager", async () => {
+  const calls: string[][] = [];
+  const m = makeManager({ platform: "linux", calls, recorded: { hasHost: true } });
+  assert.equal(m.engine().kind, "docker");
+  await m.start([{ path: "/x/hub.json" }], () => undefined);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await m.missingInside(["/x"]), [], "it shares the whole disk as far as ggd can tell");
+});
+
+// ---------- the supervisor and `ggd host up` on the engine ----------
+
+const SETTINGS: RunSettings = { image: "glassgames:0.1.0", platform: "darwin", hostname: "glassgames", tags: [], port: 8791, mirrorRoot: "/m/hub-mirror", mirrorNames: ["g"], hubJson: "/h/hub.json", tokenFile: "/d/bridge.token" };
+
+test("after a restart the supervisor starts the managed engine itself, then the container comes back on the next tick", async () => {
+  const home = tmp();
+  const vm = { running: false, mounts: [] as string[], docker: false };
+  const calls: string[][] = [];
+  const m = makeManager({ home, vm, calls, recorded: { record: { kind: "colima", profile: "glassgames" }, hasHost: true } });
+  const logs: string[] = [];
+  let containerUp = false;
+  // The supervisor's Run: docker answers only while the VM runs; the container is gone with the VM's restart.
+  const run: Run = async (cmd, args) => {
+    calls.push([path.basename(cmd), ...args]);
+    if (cmd === "docker") {
+      if (!vm.docker) return bad("Cannot connect");
+      if (args[0] === "info") return ok("28");
+      if (args[0] === "inspect" && args[1] === "--type" && args[2] === "container") return containerUp ? ok(JSON.stringify([{ State: { Status: "running" }, Config: { Labels: {} }, Image: "i" }])) : bad("none");
+      if (args[0] === "start") return ((containerUp = true), ok());
+      return ok();
+    }
+    return ok();
+  };
+  const mine = { ...SETTINGS, mirrorRoot: path.join(home, "hub-mirror"), hubJson: path.join(home, "hub.json"), tokenFile: path.join(home, "bridge.token") };
+  const state: HostState = { enabled: true, people: {}, run: mine, engine: { kind: "colima", profile: "glassgames" } };
+  const memo = {};
+  const base = { run, engine: m, state: () => state, log: (l: string) => logs.push(l), memo };
+  const r = await tick(base);
+  assert.equal(r, "engine started");
+  assert.ok(calls.some((c) => c[0] === "colima" && c[1] === "start" && c.includes("--activate=false")));
+  assert.deepEqual(logs.filter((l) => /engine started|isn't running/.test(l)), ["host: the engine isn't running: starting it", "host: engine started"]);
+  assert.equal(await tick({ ...base, kind: (p) => (p.endsWith("hub-mirror") ? "dir" : "file") }), "made again", "Docker answers now: the missing container is made again, on folders the VM shares");
+});
+
+test("a docker-engine host's supervisor still only waits for Docker: it never starts Docker Desktop or a VM", async () => {
+  const calls: string[][] = [];
+  const m = makeManager({ platform: "darwin", calls, recorded: { hasHost: true } });
+  const logs: string[] = [];
+  const run: Run = async (cmd, args) => (calls.push([cmd, ...args]), bad("Cannot connect"));
+  const state: HostState = { enabled: true, people: {}, run: SETTINGS };
+  assert.equal(await tick({ run, engine: m, state: () => state, log: (l) => logs.push(l) }), "docker isn't reachable: waiting");
+  assert.ok(calls.every((c) => c[0] === "docker"));
+});
+
+test("the supervisor won't make the container on a folder the VM can't see", async () => {
+  const m = makeManager({ platform: "darwin", recorded: { record: { kind: "colima", profile: "glassgames" }, hasHost: true }, vm: { running: true, mounts: [], docker: true } });
+  const run: Run = async (cmd, args) => {
+    if (cmd === "docker" && args[0] === "info") return ok("28");
+    if (cmd === "docker" && args[0] === "inspect" && args[1] === "--type" && args[2] === "container") return bad("none");
+    if (cmd === "docker" && args[0] === "image") return ok();
+    if (cmd === "docker" && args[0] === "run") assert.fail("must not run");
+    return ok();
+  };
+  const state: HostState = { enabled: true, people: {}, run: SETTINGS, engine: { kind: "colima", profile: "glassgames" } };
+  const r = await tick({ run, engine: m, state: () => state, log: () => undefined, kind: (p) => (p.endsWith("hub-mirror") ? "dir" : "file") });
+  assert.match(r!, /can't make it: the engine can't see .*hub-mirror/);
+});
+
+function hostSetup(platform: "darwin" | "linux" | "win32", env: NodeJS.ProcessEnv = {}, o: { blind?: boolean } = {}) {
+  const home = tmp();
+  const data = path.join(home, "data");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "bridge.token"), "x".repeat(43), { mode: 0o600 });
+  const configFile = path.join(home, "hub.json");
+  fs.writeFileSync(configFile, JSON.stringify({ people: { "owner@github": "owner" }, sources: [{ id: "g", repo: path.join(home, "g"), command: ["x"] }], project: { refs: ["repo:g"], phases: [] }, github: "o/g", dataDir: data }));
+  const calls: string[][] = [];
+  const vm = { running: false, mounts: [] as string[], docker: false };
+  const full = { XDG_CONFIG_HOME: path.join(home, "cfg"), ...env };
+  const dir = hostDir(full, home);
+  const tailscale = JSON.stringify({ BackendState: "Running", Self: { Online: true, DNSName: "glassgames.t.ts.net." } });
+  const holder: { m?: EngineManager } = {};
+  let made = "";
+  const run: Run = async (cmd, args) => {
+    calls.push([path.basename(cmd), ...args]);
+    if (cmd === "/usr/bin/codesign") return VZ_OUT;
+    if (cmd === "docker") {
+      if (args[0] === "info") return vm.docker || platform !== "darwin" || holder.m?.engine().kind === "docker" ? ok("28") : bad("Cannot connect");
+      if (args[0] === "context") return ok("desktop-linux\n");
+      if (args[0] === "run") return ((made = JSON.stringify([{ State: { Status: "running" }, Config: { Image: "glassgames:0.1.0", Labels: { "dev.glassgames.run": args[args.indexOf("--label") + 1].split("=")[1], "dev.glassgames.context": "h" } }, Image: "sha256:img" }])), ok("abc"));
+      if (args[0] === "inspect") return args[1] === "--type" ? (made ? ok(made) : bad("none")) : ok("sha256:img");
+      if (args[0] === "image") return ok("sha256:img\n");
+      if (args[0] === "exec") return ok(tailscale);
+      return ok();
+    }
+    const tool = path.basename(cmd);
+    if (tool === "colima") {
+      if (args[0] === "status") return vm.running ? ok() : bad();
+      if (args[0] === "start") return ((vm.running = vm.docker = true), (vm.mounts = args.flatMap((a, i) => (args[i - 1] === "--mount" ? [a] : []))), ok());
+      if (args[0] === "ssh") return !o.blind && vm.mounts.some((m) => args.at(-1)!.startsWith(m)) ? ok() : bad();
+    }
+    return ok();
+  };
+  const time = { t: Date.parse("2026-12-10T12:00:00Z") };
+  holder.m = makeEngineManager({
+    platform, home, env: { GLASSGAMES_ENGINE_HOME: path.join(home, "eng"), ...full }, run, recorded: () => recordedEngine(dir), arch: "arm64", noSocketCheck: true, sleep: async () => undefined, waitMs: 10, pollMs: 1, resources: { cpus: 2, memoryGiB: 4, diskGiB: 100 },
+    ...fakeTools(),
+  });
+  const out: string[] = [];
+  const deps: HostDeps = {
+    run, engine: holder.m, fetch: async () => { throw new Error("no network"); }, out: (l) => out.push(l), platform, home, env: full, now: () => time.t, sleep: async (ms) => void (time.t += ms),
+    tty: false, ask: async () => "", uid: 501, packaged: false, version: "0.1.0", context: { dir: () => "/src", hash: () => "h" }, mirrorRoot: path.join(home, "hub-mirror"),
+    service: { ensure: async () => "installed", probe: async () => ({ loaded: "running", running: true, answers: true, where: "127.0.0.1:8791", logs: "log" }) },
+    wait: { docker: 1000, service: 1000, login: 1000, poll: 100 },
+  };
+  return { home, dir, configFile, deps, calls, vm, out };
+}
+
+test("host up on a new Mac host starts GlassGames' own engine, records it, and never touches the docker context", async () => {
+  const t = hostSetup("darwin");
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.ok(t.calls.some((c) => c[0] === "colima" && c[1] === "start"));
+  assert.deepEqual(readState(t.dir).engine, { kind: "colima", profile: "glassgames" });
+  assert.ok(!t.calls.some((c) => c[0] === "docker" && c[1] === "context"), "no docker context call at all");
+  assert.ok(t.calls.some((c) => c[0] === "docker" && c[1] === "run"));
+  assert.match(t.out.join("\n"), /Colima, GlassGames' own/);
+  const status = await hostCommand(["status", "--json"], { config: t.configFile, json: true }, t.deps);
+  assert.equal(status, 0);
+  assert.match(t.out.join("\n"), /"engine": "Colima/);
+});
+
+test("host up for a folder outside the home folder shares it with the VM (a config home outside $HOME)", async () => {
+  const outside = tmp();
+  const t = hostSetup("darwin", { XDG_CONFIG_HOME: path.join(outside, "cfg") });
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  const start = t.calls.find((c) => c[0] === "colima" && c[1] === "start")!;
+  assert.ok(start.includes(path.join(outside, "cfg", "glassgames", "host")), start.join(" "));
+  assert.deepEqual(readState(t.dir).engine?.mounts, [path.join(outside, "cfg", "glassgames", "host")]);
+});
+
+test("host up refuses to start the studio when the engine can't see its config (never on an empty folder)", async () => {
+  // The VM comes up but shares nothing.
+  const t = hostSetup("darwin", {}, { blind: true });
+  await assert.rejects(hostCommand(["up"], { config: t.configFile }, t.deps), /started without|can't see/);
+  assert.ok(!t.calls.some((c) => c[0] === "docker" && c[1] === "run"));
+});
+
+test("a host made under Docker Desktop (0.2.x: settings, no engine) keeps running there: up records docker and its context, starts no VM, and --engine colima is refused", async () => {
+  const t = hostSetup("darwin");
+  writeState(t.dir, { enabled: true, people: {}, run: { ...SETTINGS, hubJson: path.join(t.dir, "hub.json"), tokenFile: path.join(t.home, "data", "bridge.token"), mirrorRoot: t.deps.mirrorRoot } });
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.deepEqual(readState(t.dir).engine, { kind: "docker", context: "desktop-linux" });
+  assert.ok(!t.calls.some((c) => c[0] === "colima"), "no VM");
+  assert.ok(t.calls.some((c) => c[0] === "docker" && c[1] === "context" && c[2] === "show"), "reads the context once, to pin it");
+  assert.ok(!t.calls.some((c) => c[0] === "docker" && c[1] === "context" && c[2] === "use"));
+  await assert.rejects(hostCommand(["up"], { config: t.configFile, engine: "colima" }, t.deps), /where its data and its Tailscale sign-in are/);
+  // The pinned context is what its docker calls use from now on.
+  assert.equal(t.deps.engine!.engine().env.DOCKER_CONTEXT, "desktop-linux");
+});
+
+test("--engine docker on a new Mac host chooses Docker Desktop or OrbStack: no VM, and its context is recorded", async () => {
+  const t = hostSetup("darwin");
+  assert.equal(await hostCommand(["up"], { config: t.configFile, engine: "docker" }, t.deps), 0, t.out.join("\n"));
+  assert.ok(!t.calls.some((c) => c[0] === "colima"));
+  assert.equal(readState(t.dir).engine?.kind, "docker");
+  await assert.rejects(hostCommand(["up"], { config: t.configFile, engine: "podman" }, t.deps), /--engine podman/);
+});
+
+// ---------- the programs (src/tools.ts) ----------
+
+test("the pinned table: every tool has a license file that ships, and every asset an https URL naming its version, a SHA-256, and a program inside it", () => {
+  for (const spec of Object.values(TOOLS)) {
+    assert.ok(spec.license && spec.homepage.startsWith("https://"), spec.name);
+    assert.ok(spec.licenseFiles.length > 0, `${spec.name} ships its license text`);
+    for (const f of spec.licenseFiles) {
+      assert.ok(fs.existsSync(path.join(import.meta.dirname, "..", "assets", "licenses", f)), `${f} exists`);
+      assert.ok((LICENSE_FILES as readonly string[]).includes(f), `${f} is embedded in a packaged ggd (src/self.ts)`);
+    }
+    for (const [key, a] of Object.entries(spec.assets)) {
+      assert.match(a!.sha256, /^[0-9a-f]{64}$/, `${spec.name} ${key}`);
+      assert.ok(a!.url.startsWith("https://") && a!.url.includes(spec.version), `${spec.name} ${key}: the URL names the version`);
+      assert.ok(a!.exe && !path.isAbsolute(a!.exe) && !a!.exe.includes(".."));
+    }
+  }
+  assert.deepEqual([...LICENSE_ASSETS].sort(), [...LICENSE_FILES].sort());
+  for (const n of ["colima", "lima", "docker"]) for (const k of ["darwin-arm64", "darwin-x64"] as const) assert.ok(TOOLS[n].assets[k], `${n} ${k}`);
+  assert.throws(() => assetFor(TOOLS.colima, { platform: "linux", arch: "arm64" }), /no pinned build for linux arm64/);
+});
+
+function fakeSpec(files: Record<string, Buffer>, over: Partial<ToolSpec["assets"]> = {}) {
+  const body = files["https://example.test/tool.tgz"];
+  const bin = Buffer.from("raw-tool");
+  const spec: ToolSpec = {
+    name: "demo", version: "1.2.3", license: "MIT", licenseFiles: ["colima-LICENSE.txt"], homepage: "https://example.test",
+    assets: { "darwin-arm64": { url: "https://example.test/tool.tgz", sha256: sha256(body), format: "tar.gz", exe: "bin/demo" }, "win32-x64": { url: "https://example.test/demo.exe", sha256: sha256(bin), format: "binary", exe: "demo.exe" }, ...over },
+  };
+  return { spec, table: { demo: spec }, bin };
+}
+
+test("ensureTool fetches, checks the pinned hash, unpacks beside upstream's layout, writes the marker last, and a second call fetches nothing", async () => {
+  const root = tmp();
+  const archive = Buffer.from("archive-bytes");
+  const { table, bin } = fakeSpec({ "https://example.test/tool.tgz": archive });
+  const log: string[] = [];
+  let downloads = 0;
+  const deps = {
+    root, table,
+    download: async (url: string) => (downloads++, url.endsWith("demo.exe") ? bin : archive),
+    unpack: async (_file: string, format: string, into: string) => {
+      log.push(`unpack ${format}`);
+      fs.mkdirSync(path.join(into, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(into, "bin", "demo"), "program");
+    },
+    out: (l: string) => log.push(l),
+  };
+  const t = await ensureTool("demo", { ...deps, target: { platform: "darwin", arch: "arm64" } });
+  assert.equal(t.path, path.join(root, "demo", "1.2.3", "bin", "demo"));
+  assert.equal(fs.readFileSync(t.path, "utf8"), "program");
+  assert.ok(fs.statSync(t.path).mode & 0o100, "executable");
+  assert.ok(fs.existsSync(path.join(t.dir, "LICENSES", "colima-LICENSE.txt")));
+  assert.equal(fs.readFileSync(path.join(t.dir, ".verified"), "utf8").trim(), sha256(archive));
+  assert.deepEqual(log.filter((l) => l.startsWith("unpack")), ["unpack tar.gz"]);
+  assert.ok(!fs.readdirSync(path.join(root, "demo")).some((f) => f.includes("staging")), "no staging folder is left");
+  // The same table, installed: nothing is fetched again.
+  await ensureTool("demo", { ...deps, target: { platform: "darwin", arch: "arm64" } });
+  assert.equal(downloads, 1);
+  // A bare binary (Windows' exe, colima) is written and made executable without unpacking.
+  const w = await ensureTool("demo", { ...deps, target: { platform: "win32", arch: "x64" } });
+  assert.equal(fs.readFileSync(w.path, "utf8"), "raw-tool");
+  assert.equal(w.path, path.join(root, "demo", "1.2.3", "demo.exe"));
+});
+
+test("ensureTool refuses a download whose SHA-256 isn't the pin, installs nothing and leaves nothing behind; a pin naming a missing program is refused", async () => {
+  const root = tmp();
+  const { table } = fakeSpec({ "https://example.test/tool.tgz": Buffer.from("the real one") });
+  let unpacked = false;
+  await assert.rejects(
+    ensureTool("demo", { root, table, target: { platform: "darwin", arch: "arm64" }, download: async () => Buffer.from("swapped"), unpack: async () => void (unpacked = true) }),
+    /has the SHA-256 .*, not the pinned [0-9a-f]{64}: nothing was installed/,
+  );
+  assert.equal(unpacked, false, "never unpacked");
+  assert.deepEqual(fs.existsSync(path.join(root, "demo")) ? fs.readdirSync(path.join(root, "demo")) : [], []);
+  await assert.rejects(ensureTool("nope", { root, table }), /no pinned tool named nope/);
+  await assert.rejects(ensureTool("demo", { root, table, target: { platform: "linux", arch: "arm64" } }), /no pinned build for linux arm64/);
+  // The archive is right but the program isn't in it.
+  await assert.rejects(ensureTool("demo", { root, table, target: { platform: "darwin", arch: "arm64" }, download: async () => Buffer.from("the real one"), unpack: async () => undefined }), /bin\/demo isn't in the download/);
+  assert.deepEqual(fs.readdirSync(path.join(root, "demo")), [], "and nothing is left half-installed");
+  assert.equal(installed("colima", { root, target: { platform: "darwin", arch: "arm64" } }), undefined);
+});
+
+test("installed() trusts only a marker that names the pinned hash and a program that is there; plannedPath names the place before the install", () => {
+  const root = tmp();
+  const target = { platform: "darwin" as const, arch: "arm64" };
+  const want = plannedPath("lima", { root, target });
+  assert.equal(want, path.join(root, "lima", "2.2.1", "bin", "limactl"));
+  assert.equal(toolPath("lima", { root, target }), undefined);
+  fs.mkdirSync(path.dirname(want), { recursive: true });
+  fs.writeFileSync(want, "x");
+  assert.equal(toolPath("lima", { root, target }), undefined, "no marker: not installed");
+  fs.writeFileSync(path.join(root, "lima", "2.2.1", ".verified"), "0".repeat(64));
+  assert.equal(toolPath("lima", { root, target }), undefined, "a marker for another hash: not installed");
+  fs.writeFileSync(path.join(root, "lima", "2.2.1", ".verified"), `${assetFor(TOOLS.lima, target).sha256}\n`);
+  assert.equal(toolPath("lima", { root, target }), want);
+  assert.equal(toolsRoot({ GLASSGAMES_TOOLS_HOME: "/x/t" }, "/Users/u"), "/x/t");
+  assert.equal(toolsRoot({}, "/Users/u"), "/Users/u/.glassgames/tools");
+});
+
+test("limactl without the virtualization entitlement is signed ad hoc with it; one that has it is left as released", async () => {
+  const { ensureVirtualization } = await import("../src/engine_manage.ts");
+  const dir = tmp();
+  const limactl = path.join(dir, "limactl");
+  fs.writeFileSync(limactl, "x");
+  const seen: string[][] = [];
+  const have: Run = async (_c, args) => (seen.push(args), { ok: true, out: "", err: "[Key] com.apple.security.virtualization" });
+  await ensureVirtualization(have, limactl, () => undefined);
+  assert.equal(seen.length, 1, "only looked");
+  const signed: string[][] = [];
+  const lacks: Run = async (_c, args) => (args[0] === "--force" ? (signed.push(args), ok()) : ok("nothing"));
+  await ensureVirtualization(lacks, limactl, () => undefined);
+  assert.deepEqual(signed[0].slice(0, 4), ["--force", "--sign", "-", "--entitlements"]);
+  assert.ok(!fs.existsSync(`${limactl}.entitlements`), "the plist is removed");
+});

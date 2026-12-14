@@ -64,6 +64,8 @@ export interface SetupOptions {
   hostname?: string;
   tags?: string;
   authKeyFile?: string;
+  /** `--engine colima|docker`: the container engine for a new host (src/engine.ts). */
+  engine?: string;
   noOpen?: boolean;
   inviteGithub?: boolean;
   applyTailscalePolicy?: boolean;
@@ -736,9 +738,9 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
     case "host-up": {
       const people = serializePeople(a.people ?? {});
       const devices = Object.entries(a.devices ?? {}).map(([t, l]) => `${t}=${l}`).join(",");
-      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), noOpen: o.noOpen === true || !c.interactive };
+      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), ...(o.engine ? { engine: o.engine } : {}), noOpen: o.noOpen === true || !c.interactive };
       const rc = await d.host.up(ho, { out: (l) => (say(l), c.noteUrls(l)), tty: c.interactive });
-      if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or Docker): ggd host status says what is left, and running setup again carries on.");
+      if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or the container engine): ggd host status says what is left, and running setup again carries on.");
       return;
     }
     case "github-invites":

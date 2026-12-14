@@ -13,7 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BRIDGE_HEADER, post } from "./bridge.ts";
-import { DOCKER_APP_BIN } from "./host_run.ts";
+import { DOCKER_APP_BIN } from "./engine.ts";
 import { HUB_ROOT, packaged, selfArgv } from "./self.ts";
 import { MIRROR_NAME } from "./host_core.ts";
 import { principal, restrictToUser, type AclOptions } from "./private.ts";
@@ -66,9 +66,10 @@ function servicePath(o: ServiceOptions, system: string[]): string {
 
 export function plist(o: ServiceOptions): string {
   const args = serviceArgs(o);
-  // Docker Desktop's own CLI folder: `ggd host`'s supervisor runs `docker` from the service, and a Mac without the
-  // /usr/local/bin links (Docker Desktop makes them only if you let it) still has it there. It comes before Homebrew's
-  // folder, which any admin account can write to; only its owner writes Docker Desktop's.
+  // Docker Desktop's own CLI folder: for a host that runs on the person's Docker, `ggd host`'s supervisor runs `docker`
+  // from the service, and a Mac without the /usr/local/bin links (Docker Desktop makes them only if you let it) still
+  // has it there. It comes before Homebrew's folder, which any admin account can write to; only its owner writes
+  // Docker Desktop's. GlassGames' own engine needs none of this: the supervisor runs its own docker by absolute path.
   const pathVar = servicePath(o, ["/usr/bin", "/bin", "/usr/sbin", "/sbin", DOCKER_APP_BIN, "/opt/homebrew/bin", "/usr/local/bin"]);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

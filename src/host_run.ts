@@ -3,10 +3,11 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
+import { DOCKER_APP_BIN, dockerSearchDirs, type Engine } from "./engine.ts";
 import { winTool } from "./winsys.ts";
 
-/** Docker Desktop's CLI on a Mac. */
-export const DOCKER_APP_BIN = "/Applications/Docker.app/Contents/Resources/bin";
+export { DOCKER_APP_BIN };
 
 /** Docker Desktop for Windows' CLI folder (docker.exe and its credential helper), under Program Files. */
 export const dockerWinBin = (env: NodeJS.ProcessEnv = process.env): string => path.win32.join(env.ProgramFiles || "C:\\Program Files", "Docker", "Docker", "resources", "bin");
@@ -27,6 +28,8 @@ export interface RunOptions {
   timeoutMs?: number;
   /** Show the program's own output as it runs (a build): nothing is captured. */
   inherit?: boolean;
+  /** Environment for this program, over the caller's (a value of undefined removes the variable). Used for the engine's own programs. */
+  env?: Record<string, string | undefined>;
 }
 
 export type Run = (cmd: string, args: string[], o?: RunOptions) => Promise<RunResult>;
@@ -40,7 +43,9 @@ export function dockerPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
     return base.split(";").some((p) => p.toLowerCase().replace(/[\\/]+$/, "") === bin.toLowerCase()) ? base : base ? `${base};${bin}` : bin;
   }
   const base = env.PATH ?? "/usr/bin:/bin";
-  return platform === "darwin" && !base.split(":").includes(DOCKER_APP_BIN) ? `${base}:${DOCKER_APP_BIN}` : base;
+  const have = base.split(":");
+  const add = dockerSearchDirs(platform, os.homedir()).filter((d) => !have.includes(d));
+  return add.length ? `${base}:${add.join(":")}` : base;
 }
 
 /** The PATH value, whatever its case (Windows keeps `Path`). */
@@ -80,24 +85,48 @@ export function findDocker(env: NodeJS.ProcessEnv = process.env, exists: (f: str
   return undefined;
 }
 
-export const realRun: Run = (cmd, args, o = {}) =>
-  new Promise((resolve) => {
-    const env = dockerEnv();
-    if (cmd === "docker" && process.platform === "win32") {
-      const exe = findDocker(env);
-      if (!exe) return resolve({ ok: false, out: "", err: "docker.exe isn't on the PATH or in Docker Desktop's folder", missing: true });
-      cmd = exe;
-    }
-    if (o.inherit) {
-      const c = spawn(cmd, args, { stdio: "inherit", env, windowsHide: true });
-      c.on("error", (e) => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" }));
-      c.on("exit", (code) => resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}` }));
-      return;
-    }
-    execFile(cmd, args, { env, windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
-      resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}) }),
-    );
-  });
+/** The environment a program runs with: the process's, with the engine's variables over it (undefined removes one). */
+export function engineProcessEnv(engine: Engine | undefined, o: RunOptions, base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const env = dockerEnv(base, platform);
+  for (const [k, v] of Object.entries({ ...(engine?.env ?? {}), ...(o.env ?? {}) })) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  return env;
+}
+
+/**
+ * The Run every `ggd host` call goes through. `docker` means the engine's docker: its CLI and the environment that
+ * reaches its daemon (src/engine.ts), never whatever the shell's current context says. Any other program runs as named.
+ * The engine is asked on each call, so a host moved to another engine (or one recorded after the run was made) is followed.
+ */
+export function makeRun(engineOf: () => Engine | undefined): Run {
+  return (cmd, args, o = {}) =>
+    new Promise((resolve) => {
+      const engine = engineOf();
+      // The engine's variables apply to docker, and to the engine's own programs (which pass their env in o.env).
+      const env = engineProcessEnv(cmd === "docker" ? engine : undefined, o);
+      if (cmd === "docker") {
+        if (engine && engine.cli !== "docker") {
+          if (!fs.existsSync(engine.cli)) return resolve({ ok: false, out: "", err: `${engine.label}: ${engine.cli} isn't installed yet`, missing: true });
+          cmd = engine.cli;
+        } else if (process.platform === "win32") {
+          const exe = findDocker(env);
+          if (!exe) return resolve({ ok: false, out: "", err: "docker.exe isn't on the PATH or in Docker Desktop's folder", missing: true });
+          cmd = exe;
+        }
+      }
+      if (o.inherit) {
+        const c = spawn(cmd, args, { stdio: "inherit", env, windowsHide: true });
+        c.on("error", (e) => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" }));
+        c.on("exit", (code) => resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}`, ...(code !== null ? { code } : {}) }));
+        return;
+      }
+      execFile(cmd, args, { env, windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
+        resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && typeof (err as { code?: unknown }).code === "number" ? { code: (err as { code: number }).code } : {}), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}) }),
+      );
+    });
+}
 
 /** The first line of a program's complaint, cut short: for one-line logs and messages. */
 export const firstLine = (s: string): string => (s.trim().split("\n")[0] ?? "").slice(0, 200);

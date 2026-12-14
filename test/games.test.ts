@@ -671,3 +671,23 @@ test("ggd games default: the named game becomes the one that opens by default, w
   assert.equal((await r.run(["list"])).json.current, "moon");
   await assert.rejects(() => r.run(["default"]), /ggd games default GAME/);
 });
+
+test("ggd games add --json: stdout is the one JSON answer, and setup's progress lines go to stderr", async () => {
+  // Found in review (2026-12-14): the apps read ggd's answer as JSON, and a "Started a new local workspace" line on stdout
+  // before it made a game that was added look failed.
+  const r = rig();
+  const home = path.join(r.dir, "home");
+  fs.mkdirSync(home);
+  const err: string[] = [];
+  const ctx = async (progress: (line: string) => void) => ({
+    d: { run: async (cmd: string, args: string[], o?: { timeoutMs?: number }) => (cmd === "gh" ? { ok: false, out: "", err: "no gh" } : realSetupRun(cmd, args, o)), home } as never,
+    say: progress,
+  });
+  const made = await r.run(["add"], { json: true, newGame: true, name: "Sky Fort" }, { ctx, err: (l) => err.push(l) });
+  assert.equal(made.lines.length, 1, `stdout: ${JSON.stringify(made.lines)}`);
+  assert.equal(JSON.parse(made.lines[0]).added, "sky-fort");
+  assert.ok(err.length > 0, "setup's progress reached stderr");
+  // Without --json the same lines are the answer, on stdout.
+  const human = await r.run(["add"], { json: false, newGame: true, name: "Moon Base" }, { ctx, err: (l) => err.push(l) });
+  assert.ok(human.lines.length > 1, `stdout: ${JSON.stringify(human.lines)}`);
+});

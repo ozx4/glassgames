@@ -158,8 +158,8 @@ function hostPath(label: string, p: string | undefined): string {
  */
 export function windowsMountPath(label: string, p: string | undefined): string {
   // On a computer that isn't Windows (the tests, which run `win32` settings with temp folders) a plain absolute path stands in for the drive.
-  if (path.sep === "/" && p?.startsWith("/") && !/[,"\r\n\0]/.test(p)) return p;
-  if (!p || !/^[A-Za-z]:[\\/]/.test(p) || /[:,"\r\n\0*?<>|]/.test(p.slice(2))) throw new Error(`${label} must be an absolute path on a drive (C:\\...) without a colon, comma, quote or line break: ${p ?? "(none)"}`);
+  if (path.sep === "/" && p?.startsWith("/") && !/[,"\r\n\0]/.test(p) && !p.split("/").includes("..")) return p;
+  if (!p || !/^[A-Za-z]:[\\/]/.test(p) || /[:,"\r\n\0*?<>|]/.test(p.slice(2)) || p.split(/[\\/]/).includes("..")) throw new Error(`${label} must be an absolute path on a drive (C:\\...) without a colon, comma, quote, line break or .. segment: ${p ?? "(none)"}`);
   return p.replace(/\\/g, "/");
 }
 
@@ -326,7 +326,7 @@ export function decide(o: Observed): Decision {
 // ---------- the status ----------
 
 export interface StatusInput {
-  service: { running: boolean; answers: boolean; where: string; loaded: string; /** Windows: the Task Scheduler task that keeps it up. */ task?: string };
+  service: { running: boolean; answers: boolean; where: string; loaded: string; /** Windows: the Task Scheduler task that keeps it up. */ task?: string; /** Another program holds the bridge's port. */ foreign?: boolean };
   docker: { up: boolean };
   container: Inspected;
   tailscale?: TailscaleView;
@@ -368,8 +368,11 @@ export function buildStatus(i: StatusInput): StatusReport {
   const s = i.service;
   const svcOk = s.running && s.answers;
   const by = s.task ? ` (scheduled task "${s.task}")` : "";
-  line("service", svcOk ? `running${by}, answering on ${s.where}` : `${s.loaded}${by}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
-  if (!svcOk) problems.push("ggd host up");
+  if (s.foreign) {
+    line("service", `${s.loaded}${by}; port ${s.where.replace(/^127\.0\.0\.1:/, "")} is in use by another program (it isn't the bridge)`);
+    problems.push("free the bridge's port (another program holds it), then ggd bridge install");
+  } else line("service", svcOk ? `running${by}, answering on ${s.where}` : `${s.loaded}${by}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
+  if (!svcOk && !s.foreign) problems.push("ggd host up");
   line("docker", i.docker.up ? "reachable" : "not reachable");
   if (!i.docker.up) problems.push("start Docker (ggd host up does it on a Mac or Windows PC)");
   const c = i.container;

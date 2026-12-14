@@ -1,7 +1,9 @@
 // How `ggd host` runs other programs (docker, open): one injectable function, so tests use a fake and never reach a
 // real Docker. Nothing secret goes through it: the callers pass no key or token as an argument.
 import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
+import { winTool } from "./winsys.ts";
 
 /** Docker Desktop's CLI on a Mac. */
 export const DOCKER_APP_BIN = "/Applications/Docker.app/Contents/Resources/bin";
@@ -51,9 +53,9 @@ export function dockerEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS
 }
 
 /** What opens a link in the person's own program: `open` (Mac), `xdg-open` (Linux), the URL handler rundll32 runs (Windows: no shell, so `&` in a link is safe). */
-export function openCommand(platform: NodeJS.Platform, target: string): [string, string[]] {
+export function openCommand(platform: NodeJS.Platform, target: string, env: NodeJS.ProcessEnv = process.env): [string, string[]] {
   if (platform === "darwin") return ["open", [target]];
-  if (platform === "win32") return ["rundll32", ["url.dll,FileProtocolHandler", target]];
+  if (platform === "win32") return [winTool("rundll32.exe", env), ["url.dll,FileProtocolHandler", target]];
   return ["xdg-open", [target]];
 }
 
@@ -64,9 +66,28 @@ export function launchDetached(cmd: string, args: string[] = []): void {
   c.unref();
 }
 
+/**
+ * docker.exe's absolute path on Windows: the first docker.exe in an absolute PATH folder, else Docker Desktop's own
+ * folder. Never the current folder, which Windows searches first for a bare name (a docker.exe left in a game's
+ * folder must not run), and never a relative PATH entry. Undefined when Docker isn't installed.
+ */
+export function findDocker(env: NodeJS.ProcessEnv = process.env, exists: (f: string) => boolean = fs.existsSync): string | undefined {
+  const dirs = (pathValue(env) ?? "").split(";").map((d) => d.trim().replace(/^"(.*)"$/, "$1")).filter((d) => /^[A-Za-z]:[\\/]/.test(d));
+  for (const dir of [...dirs, dockerWinBin(env)]) {
+    const exe = path.win32.join(dir, "docker.exe");
+    if (exists(exe)) return exe;
+  }
+  return undefined;
+}
+
 export const realRun: Run = (cmd, args, o = {}) =>
   new Promise((resolve) => {
     const env = dockerEnv();
+    if (cmd === "docker" && process.platform === "win32") {
+      const exe = findDocker(env);
+      if (!exe) return resolve({ ok: false, out: "", err: "docker.exe isn't on the PATH or in Docker Desktop's folder", missing: true });
+      cmd = exe;
+    }
     if (o.inherit) {
       const c = spawn(cmd, args, { stdio: "inherit", env, windowsHide: true });
       c.on("error", (e) => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" }));

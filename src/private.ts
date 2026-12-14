@@ -3,6 +3,7 @@
 // user, full control (for a folder, inherited by what is made in it). On a Mac or Linux this does nothing: callers
 // keep their chmod. It fails closed: a secret that can't be locked down is an error, never a quiet skip.
 import { execFileSync } from "node:child_process";
+import { winTool } from "./winsys.ts";
 
 export type AclExec = (cmd: string, args: string[]) => string;
 
@@ -18,7 +19,7 @@ export function principal(exec?: AclExec, env: NodeJS.ProcessEnv = process.env):
   if (!exec && known) return known;
   let who: string | undefined;
   try {
-    const out = (exec ?? realExec)("whoami", ["/user", "/fo", "csv", "/nh"]);
+    const out = (exec ?? realExec)(winTool("whoami.exe", env), ["/user", "/fo", "csv", "/nh"]);
     const sid = /"(S-1-[0-9-]+)"\s*$/m.exec(out.trim())?.[1];
     if (sid) who = `*${sid}`;
   } catch {
@@ -53,7 +54,7 @@ export function restrictToUser(file: string, o: AclOptions = {}): void {
   const exec = o.exec ?? realExec;
   const who = principal(o.exec, o.env);
   try {
-    exec("icacls", aclArgs(file, who, o.dir === true));
+    exec(winTool("icacls.exe", o.env), aclArgs(file, who, o.dir === true));
   } catch (e) {
     throw new Error(`couldn't restrict ${file} to your Windows account (icacls): ${String((e as { stderr?: unknown }).stderr || (e as Error).message).trim().split("\n")[0]?.slice(0, 200)}`);
   }

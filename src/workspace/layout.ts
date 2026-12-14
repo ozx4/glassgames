@@ -15,6 +15,8 @@ export interface BuildOpts {
   agentArgs?: string[];
   /** user@host of the shared studio: studio panes become SSH sessions to it. */
   remote?: string;
+  /** The game (its id) the panes open on, when the studio holds several. */
+  game?: string;
   mode: WindowMode;
   /** The person's own pane (REX_BLOCK): a half layout is split beside it. */
   anchor?: string;
@@ -51,7 +53,7 @@ export const windowIdIn = (out: string): string | undefined => WINDOW.exec(out)?
 /** `onOpen` is told after every block that opens (and the window), so a failure part-way still leaves a record to close. */
 export function buildLayout(rex: RexExec, name: LayoutName, o: BuildOpts, onOpen?: (so_far: Built) => void): Built {
   const tree = LAYOUTS[name].tree;
-  const argvOf = (p: PaneSpec) => paneArgv(p, { config: o.config, agentArgs: o.agentArgs, node: o.node, cli: o.cli, remote: o.remote });
+  const argvOf = (p: PaneSpec) => paneArgv(p, { config: o.config, agentArgs: o.agentArgs, node: o.node, cli: o.cli, remote: o.remote, game: o.game });
   const label = (p: PaneSpec) => cleanText(p.label).slice(0, 40);
   const built: Built = { blocks: [], panes: {} };
   const first = firstLeaf(tree);
@@ -104,6 +106,6 @@ export const q = (a: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `'${a.
 /** What to run by hand when Rex isn't there: one terminal per pane. */
 export function manualCommands(name: LayoutName, o: BuildOpts): string[] {
   const out: string[] = [];
-  for (const p of leaves(LAYOUTS[name].tree)) out.push(`# ${cleanText(p.label)}`, `cd ${q(o.hubDir)} && ${paneArgv(p, { config: o.config, agentArgs: o.agentArgs, node: o.node, cli: o.cli, remote: o.remote }).map(q).join(" ")}`);
+  for (const p of leaves(LAYOUTS[name].tree)) out.push(`# ${cleanText(p.label)}`, `cd ${q(o.hubDir)} && ${paneArgv(p, { config: o.config, agentArgs: o.agentArgs, node: o.node, cli: o.cli, remote: o.remote, game: o.game }).map(q).join(" ")}`);
   return out;
 }

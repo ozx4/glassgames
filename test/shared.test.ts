@@ -381,7 +381,7 @@ test("the door, the studio's panes and the workspace's remote panes know the sam
   const { VIEWS } = await import("../src/studio/session.ts");
   const { REMOTE_VIEWS } = await import("../src/workspace/layouts.ts");
   const shell = fs.readFileSync(path.join(import.meta.dirname, "../bin/studio-shell"), "utf8");
-  const inShell = [...shell.matchAll(/"pane (\w+)"/g)].map((m) => m[1]);
+  const inShell = shell.match(/^\s*(tasks(?:\|\w+)+\)) view="\$v"/m)![1].slice(0, -1).split("|");
   assert.deepEqual([...inShell].sort(), [...VIEWS].sort());
   assert.deepEqual([...REMOTE_VIEWS].sort(), [...VIEWS].sort());
   assert.throws(() => parseConfig({ sources: [], github: "example-org/.." }, "/tmp"), /owner\/repo/);

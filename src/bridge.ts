@@ -23,9 +23,10 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { loadConfig, type HubConfig } from "./config.ts";
+import { gamesOf, withGame } from "./games.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
-import { gameOf } from "./host_core.ts";
+import { gameOf, mirrorGames } from "./host_core.ts";
 import { ensureDir, hostDir, readState, recordMirror, withStateLock, writePrivate, writeState } from "./host_state.ts";
 import { logToFile } from "./logfile.ts";
 import { restrictToUser, type AclOptions } from "./private.ts";
@@ -63,6 +64,8 @@ export interface BridgeDeps {
    * from Tailscale. Records a waiting request for the host; it never lets anyone in by itself.
    */
   join?: (k: Knock) => KnockAnswer;
+  /** The rate limits' counts, shared by every game of one bridge: a person's writes a minute count across all of them. */
+  limits?: Map<string, number[]>;
 }
 
 /** A request body: JSON, at most 64 KB. */
@@ -98,9 +101,48 @@ class Refused extends Error {
   }
 }
 
+/**
+ * What the bridge answers for, game by game. The first game is always first (the shared repo, the estimates and the
+ * default for a request that names no game stay with it); with no project its list of refs is empty, so every task
+ * route refuses. A later game with no project has nothing to answer and is left out.
+ */
+export function bridgeGamesOf(cfg: HubConfig): { id: string; refs: string[]; github?: string; buildtime?: { repo?: string; language?: string } }[] {
+  return gamesOf(cfg).flatMap((g, i) => {
+    if (!g.project && i > 0) return [];
+    return [{ id: g.id, refs: g.project?.refs ?? [], ...(g.github ? { github: g.github } : {}), ...(g.project?.buildtime ? { buildtime: g.project.buildtime } : {}) }];
+  });
+}
+
+/** The header that names the game a request is about; without it, the studio's first game. */
+export const GAME_HEADER = "x-studio-game";
+
+/**
+ * One bridge for a studio that holds several games: each game has its own project, work, GitHub repo and estimates, and
+ * a request names its game in X-Studio-Game (the first game when it names none). A game the studio doesn't hold is
+ * refused, never answered with another game's tasks. Join knocks and the rest of the host's side are the studio's, so any
+ * game's bridge answers them the same way.
+ */
+export function createGamesBridge(token: string, games: { id: string; deps: BridgeDeps }[]): http.Server {
+  if (games.length === 0) throw new Error("a bridge needs a game");
+  const expected = Buffer.from(`Bearer ${token}`);
+  const limits = new Map<string, number[]>();
+  const inner = games.map((g) => ({ id: g.id, handle: createBridge({ ...g.deps, token, limits }).listeners("request")[0] as http.RequestListener }));
+  const server = http.createServer((req, res) => {
+    const want = req.headers[GAME_HEADER];
+    const hit = want === undefined ? inner[0] : inner.find((g) => g.id === want);
+    if (hit) return hit.handle(req, res);
+    const auth = Buffer.from(String(req.headers.authorization ?? ""));
+    const ok = auth.length === expected.length && crypto.timingSafeEqual(auth, expected);
+    res.writeHead(ok ? 404 : 401, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", [BRIDGE_HEADER]: "1" });
+    res.end(JSON.stringify({ error: ok ? "this studio has no such game" : "who are you?" }));
+  });
+  server.requestTimeout = 35 * 60_000;
+  return server;
+}
+
 export function createBridge(deps: BridgeDeps): http.Server {
   const expected = Buffer.from(`Bearer ${deps.token}`);
-  const writes = new Map<string, number[]>();
+  const writes = deps.limits ?? new Map<string, number[]>();
   // The project's item ids, read again after a few seconds, so each write doesn't list everything first.
   let known: { at: number; ids: Set<string> } | undefined;
   const lister = deps.work("bridge");
@@ -316,15 +358,18 @@ export class BridgeClient {
   readonly #url: string;
   readonly #token: string;
   readonly person: string;
+  /** The game these calls are about (a studio that holds several); the bridge's first game when left out. */
+  readonly game?: string;
 
-  constructor(url: string, token: string, person: string) {
+  constructor(url: string, token: string, person: string, game?: string) {
     this.#url = url.replace(/\/$/, "");
     this.#token = token;
     this.person = person;
+    if (game !== undefined) this.game = game;
   }
 
   async call<T>(what: string, payload: Record<string, unknown> = {}): Promise<T> {
-    const headers = { Authorization: `Bearer ${this.#token}`, "X-Studio-Person": this.person, "Content-Type": "application/json" };
+    const headers = { Authorization: `Bearer ${this.#token}`, "X-Studio-Person": this.person, "Content-Type": "application/json", ...(this.game ? { "X-Studio-Game": this.game } : {}) };
     const r = await post(this.#url, what, headers, JSON.stringify(payload), 60_000);
     let v: Record<string, unknown> = {};
     try {
@@ -684,6 +729,8 @@ if (import.meta.main) {
   // build checkout (NAME.git in the mirror folder), and the bridge applies pushes to it.
   const served = game?.shared && mirror ? `${path.resolve(mirror)}.git` : undefined;
   const label = game ? (game.github ?? `${game.name} (local)`) : "";
+  // The studio's other games are mirrored beside the first, each in a folder of its own named for the game.
+  const others = mirror ? mirrorGames(cfg).filter((m) => m.game.name !== game?.name).map((m) => ({ ...m.game, dir: path.join(path.dirname(path.resolve(mirror)), m.game.name) })) : [];
   // One sync at a time: a push, a moved branch and the minute can all ask at once.
   const sync = oneAtATime(async () => {
     if (!game || !mirror) return;
@@ -695,17 +742,34 @@ if (import.meta.main) {
     } catch (e) {
       console.error(`mirror: ${(e as Error).message}`);
     }
+    for (const o of others) {
+      try {
+        if (o.shared) await syncServed(o.local!, `${o.dir}.git`);
+        const sha = await syncMirror(o.github ?? o.local!, o.dir);
+        console.log(`mirror: ${o.github ?? `${o.name} (local)`} at ${sha.slice(0, 7)}`);
+      } catch (e) {
+        console.error(`mirror: ${o.name}: ${(e as Error).message}`);
+      }
+    }
   });
-  const server = createBridge({
-    refs: cfg.project.refs,
-    token,
-    work: workFor(cfg),
-    ...(cfg.github ? { github: new GitHubCli(cfg.github) } : {}),
-    estimator: new BuildTime({ ...cfg.project.buildtime, cacheFile: path.join(cfg.dataDir, "buildtime.json") }),
-    log: (l) => console.error(l),
-    ...(game?.shared ? { shared: { bare: game.local!, mayPush: (p: string) => mayShare(p, cfg), after: sync } } : {}),
-    join: (k) => knockHere(k),
-  });
+  // One bridge answers for every game: each has its own project, work, GitHub repo and estimates; only the first game's
+  // shared repo is served through the studio's door.
+  const server = createGamesBridge(token, bridgeGamesOf(cfg).map((g, i) => {
+    const gc = withGame(cfg, g.id);
+    return {
+      id: g.id,
+      deps: {
+        refs: g.refs,
+        token,
+        work: workFor(gc),
+        ...(g.github ? { github: new GitHubCli(g.github) } : {}),
+        estimator: new BuildTime({ ...g.buildtime, cacheFile: path.join(cfg.dataDir, i === 0 ? "buildtime.json" : `buildtime-${g.id}.json`) }),
+        log: (l: string) => console.error(l),
+        ...(i === 0 && game?.shared ? { shared: { bare: game.local!, mayPush: (p: string) => mayShare(p, cfg), after: sync } } : {}),
+        join: (k: Knock) => knockHere(k),
+      },
+    };
+  }));
   const socket = flag("--socket");
   if (socket) {
     listenOnSocket(server, path.resolve(socket), () => console.log(`bridge: unix:${path.resolve(socket)} (token in ${tokenFile})`)).catch((e: Error) => {

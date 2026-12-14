@@ -14,6 +14,7 @@ import { lintAssets } from "./core/lint.ts";
 import { load } from "./core/load.ts";
 import { shot } from "./core/shot.ts";
 import { loadConfig } from "./config.ts";
+import { withGame } from "./games.ts";
 import { describeFeature, findFeature, localDump, type FeatureDump } from "./project/features.ts";
 import { RunError } from "./run.ts";
 import { defaultConfig } from "./self.ts";
@@ -100,6 +101,63 @@ export const FEATURE_TOOLS = [
     inputSchema: { type: "object", properties: { id: FEATURE, text: { type: "string" } }, required: ["id", "text"] },
   },
 ];
+
+const GAME = { type: "string", description: "The game: its id, name, GitHub repo or folder name (games_list shows them)" };
+/** The studio's library of games: every game with its thumbnail, and opening one in the person's own terminal. */
+export const GAME_TOOLS = [
+  {
+    name: "games_list",
+    description: "The games in this studio, as JSON: each one's id, name, repo (folder), GitHub repo, last activity, last opened, thumbnail (the path of a PNG), hero asset and the person's own settings for it. current is the one the studio opens on. The first game's tools are the ones you have here.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "game_open",
+    description: "Open the person's workspace (their terminal layout, with the studio and the coding agent's selector) on one game, with that person's settings for it. It opens windows on their computer: do it only when they ask to open or switch to a game. From here it never starts an agent by itself, whatever the person saved: the agent pane opens on its selector, and the person chooses.",
+    inputSchema: { type: "object", required: ["game"], properties: { game: GAME, terminal: { type: "string", enum: ["rex", "cmux", "tmux"], description: "Only this terminal app (default: the first one here)" } } },
+  },
+  {
+    name: "game_settings",
+    description: "The person's own settings for a game: terminal layout, window, default tab, theme, default coding agent, bypass, start by default and the hero asset its thumbnail shows. It reads them all. With key and value it changes only the look: layout (minimal, standard, verbose), window (half, full), tab, theme and hero (value \"unset\" goes back to the workspace's own setting), and only when the person asked. The agent, bypass, default and ownWindows settings decide what runs and with what permissions, so only the person changes them, in the app or with ggd games settings.",
+    inputSchema: { type: "object", required: ["game"], properties: { game: GAME, key: { type: "string", enum: ["layout", "window", "tab", "theme", "hero"] }, value: { type: "string" } } },
+  },
+];
+
+/** The game settings an agent may change over MCP: how things look. What runs, and with which permissions, is the person's to set. */
+export const AGENT_SETTABLE = ["layout", "window", "tab", "theme", "hero"] as const;
+
+/** Runs a games tool as `ggd games … --json` would, and returns its JSON. */
+export async function gameTool(config: string, name: string, args: Json, run?: (pos: string[], o: { terminal?: string }) => Promise<string>): Promise<Content[]> {
+  const go = run ?? (async (pos, o) => {
+    const { gamesCommand } = await import("./games_cmd.ts");
+    const lines: string[] = [];
+    const code = await gamesCommand(pos, { json: true }, {
+      config,
+      out: (l) => lines.push(l),
+      open: async (id) => {
+        const { openGame } = await import("./games_open.ts");
+        // An agent opened from here never starts the person's default agent on its own (it could carry bypass).
+        const r = await openGame(config, id, { terminal: o.terminal, noAutoStart: true });
+        lines.push(JSON.stringify(r));
+        return r.opened ? 0 : 1;
+      },
+    });
+    const last = lines.at(-1) ?? "{}";
+    return code === 0 ? last : `${last}\n(Nothing was opened: no Rex, cmux or tmux window could be made here.)`;
+  });
+  const game = s(args.game);
+  if (name === "games_list") return [text(await go(["list"], {}))];
+  if (!game) throw new Error(`${name} needs the game (games_list shows them)`);
+  if (name === "game_open") return [text(await go(["open", game], { terminal: s(args.terminal) }))];
+  if (name === "game_settings") {
+    const key = s(args.key);
+    const value = s(args.value);
+    if (key !== undefined && value === undefined) throw new Error("game_settings with a key needs a value (or \"unset\")");
+    if (key !== undefined && !(AGENT_SETTABLE as readonly string[]).includes(key)) throw new Error(`game_settings changes only ${AGENT_SETTABLE.join(", ")}: ${key} decides what runs and with what permissions, so the person sets it themselves (the app, or ggd games settings)`);
+    if (key === "hero") return [text(await go(["hero", game, value === "unset" ? "none" : value!], {}))];
+    return [text(await go(["settings", game, ...(key ? (value === "unset" ? ["unset", key] : ["set", key, value!]) : [])], {}))];
+  }
+  throw new Error(`No tool ${name}`);
+}
 
 /**
  * The host's own tools, on the computer that hosts the studio: invite codes and the requests they bring. A code lets
@@ -248,9 +306,10 @@ export async function callTool(sources: Sources, name: string, args: Json, featu
   throw new Error(`No tool ${name}`);
 }
 
-export async function serveMcp(config?: string): Promise<void> {
+export async function serveMcp(config?: string, game?: string): Promise<void> {
   const cfgFile = config ?? defaultConfig();
-  const cfg = loadConfig(cfgFile);
+  // One game of a studio that holds several (the workspace starts each game's agent on its own).
+  const cfg = game ? withGame(loadConfig(cfgFile), game) : loadConfig(cfgFile);
   const sources = new Sources(cfg);
   const features = localDump(cfg);
   // The host's tools only where this computer hosts the studio.
@@ -281,12 +340,12 @@ export async function serveMcp(config?: string): Promise<void> {
         return send({ id, result: { protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "glassgames", version: "0.1.0" } } });
       }
       if (method === "ping") return send({ id, result: {} });
-      if (method === "tools/list") return send({ id, result: { tools: [...TOOLS, ...(features ? FEATURE_TOOLS : []), ...(hosting ? HOST_TOOLS : [])] } });
+      if (method === "tools/list") return send({ id, result: { tools: [...TOOLS, ...GAME_TOOLS, ...(features ? FEATURE_TOOLS : []), ...(hosting ? HOST_TOOLS : [])] } });
       if (method === "tools/call") {
         try {
           const args = params.arguments;
           if (typeof params.name !== "string" || (args !== undefined && (typeof args !== "object" || args === null || Array.isArray(args)))) throw new Error("tools/call needs a tool name and an arguments object");
-          const content = hosting && HOST_TOOLS.some((t) => t.name === params.name) ? await hostTool(cfgFile, params.name, (args ?? {}) as Json) : await callTool(sources, params.name, (args ?? {}) as Json, features);
+          const content = GAME_TOOLS.some((t) => t.name === params.name) ? await gameTool(cfgFile, params.name, (args ?? {}) as Json) : hosting && HOST_TOOLS.some((t) => t.name === params.name) ? await hostTool(cfgFile, params.name, (args ?? {}) as Json) : await callTool(sources, params.name, (args ?? {}) as Json, features);
           return send({ id, result: { content } });
         } catch (e) {
           // A build's own output comes from repo code anyone on the project can push: say so, so it reads as data.

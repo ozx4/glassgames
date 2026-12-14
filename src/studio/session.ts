@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../config.ts";
+import { gamesOf } from "../games.ts";
 import { selfArgv } from "../self.ts";
 import { makeIdentify, plainAddress, tailnetSelf, tailscaleWhois, type Person, type Whois } from "../identity.ts";
 
@@ -49,6 +50,13 @@ export async function whoIsHere(sshClient: string | undefined, cfg: Parameters<t
 /** The views a co-dev's workspace may open one at a time (`ssh studio@hub pane VIEW`); anything else is the whole studio. */
 export const VIEWS = ["tasks", "timeline", "activity", "features", "github", "world", "assets", "scenes", "overview", "phases", "code"] as const;
 export const viewFor = (raw: string | undefined): string | undefined => (VIEWS as readonly string[]).find((v) => v === raw);
+
+/** The game a co-dev asked for at the door (STUDIO_GAME, from bin/studio-shell): the game, nothing (none asked for), or a line saying why not. */
+export function gameForDoor(env: NodeJS.ProcessEnv, games: { id: string }[]): { id: string } | undefined | string {
+  if (env.STUDIO_GAME_BAD) return "That isn't a game id: they are lowercase letters, digits and dashes (at most 40).";
+  if (!env.STUDIO_GAME) return undefined;
+  return games.find((g) => g.id === env.STUDIO_GAME) ?? `This studio has no game "${env.STUDIO_GAME.slice(0, 40)}": ${games.map((g) => g.id).join(", ")}`;
+}
 
 /** A git request the door let through (bin/studio-shell): a fetch or a push of a repo by its plain name. */
 export interface GitRequest {
@@ -186,7 +194,15 @@ if (import.meta.main) {
   }
   const view = viewFor(process.env.STUDIO_VIEW);
   if (!view) process.stdout.write(`Welcome to the Terminal Studio, ${who.name} (${who.role}).\n`);
-  const [studio, ...studioArgs] = selfArgv(["studio", ...(view ? ["--pane", view] : [])]);
+  // A game of the studio, when the co-dev asked for one the studio holds; otherwise its first. One that was asked for and
+  // isn't there is said so, never turned into the first game.
+  const chosen = gameForDoor(process.env, gamesOf(cfg));
+  if (typeof chosen === "string") {
+    process.stderr.write(`${chosen}\n`);
+    process.exit(1);
+  }
+  const wantGame = chosen;
+  const [studio, ...studioArgs] = selfArgv(["studio", ...(view ? ["--pane", view] : []), ...(wantGame ? ["--game", wantGame.id] : [])]);
   const r = spawnSync(studio, studioArgs, { stdio: "inherit", env: studioEnv(who, { ...process.env, GLASSGAMES_CONFIG: config, HUB_RUNNER: "/run/hub/runner.sock" }) });
   process.exit(r.status ?? 0);
 }

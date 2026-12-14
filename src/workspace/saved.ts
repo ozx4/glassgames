@@ -3,12 +3,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { THEME_NAMES, type ThemeName } from "../studio/palettes.ts";
 import { findSpec } from "./agents.ts";
 
 export const LAYOUT_NAMES = ["minimal", "standard", "verbose"] as const;
 export type LayoutName = (typeof LAYOUT_NAMES)[number];
 export const WINDOW_MODES = ["half", "full"] as const;
 export type WindowMode = (typeof WINDOW_MODES)[number];
+
+/** The studio's tabs, in order: the one a game's settings open it on is one of these (src/studio/app.ts's MODES). */
+export const STUDIO_TABS = ["overview", "phases", "claims", "features", "activity", "github", "assets", "scenes", "world", "code", "palette", "checks", "diff", "live"] as const;
+export type StudioTab = (typeof STUDIO_TABS)[number];
 
 export interface Settings {
   layout?: LayoutName;
@@ -25,6 +30,15 @@ export interface Settings {
   repo?: string;
   /** Close panes other tools open in a GlassGames window (src/workspace/guard.ts); on unless false. */
   ownWindows?: boolean;
+  // The next four are a game's own (src/games.ts keeps one settings file per game); the global file leaves them out.
+  /** The studio tab it opens on. */
+  tab?: StudioTab;
+  /** The studio's color theme (src/studio/palettes.ts). */
+  theme?: ThemeName;
+  /** The asset (set/animation or scene/id) the game's thumbnail shows. */
+  hero?: string;
+  /** When the game was last opened (ms). */
+  openedAt?: number;
 }
 
 const REMOTE = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}@[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$/;
@@ -54,6 +68,10 @@ function clean(o: Record<string, unknown>): Settings {
   if (isRemote(o.remote)) out.remote = o.remote;
   if (isRepo(o.repo)) out.repo = o.repo;
   if (typeof o.ownWindows === "boolean") out.ownWindows = o.ownWindows;
+  if ((STUDIO_TABS as readonly unknown[]).includes(o.tab)) out.tab = o.tab as StudioTab;
+  if ((THEME_NAMES as readonly unknown[]).includes(o.theme)) out.theme = o.theme as ThemeName;
+  if (typeof o.hero === "string" && /^[\w][\w./ :-]{0,120}$/.test(o.hero)) out.hero = o.hero;
+  if (typeof o.openedAt === "number" && Number.isFinite(o.openedAt)) out.openedAt = o.openedAt;
   return out;
 }
 

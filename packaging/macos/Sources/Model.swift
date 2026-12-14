@@ -574,10 +574,16 @@ final class SetupModel {
     /// The workspace in the person's own terminal app: Rex, cmux or tmux, laid out with the agent beside the studio
     /// (`ggd workspace launch`). With none of them, the studio in a Terminal window, and for a host's new game the agent
     /// in another, to stand it up from its brief.
-    func openStudio() {
+    func openStudio(game: String? = nil) {
         if fake { return }
         let side = a.side, standUp = report?.standUp == true
         Task {
+            // A game of a studio that holds several: its workspace, opened with your settings for it.
+            if let game {
+                if await Runner.run(Installer.installed.path, ["games", "open", game, "--json"]).code == 0 { return }
+                TerminalWindow.open([Installer.installed.path, "studio", "--game", game], title: "GlassGames studio")
+                return
+            }
             // The agent pane opens on its selector (owner, 2026-12-13): the person picks the agent, and a default they
             // ticked there starts by itself.
             if await Runner.run(Installer.installed.path, ["workspace", "launch", "--json"]).code == 0 { return }

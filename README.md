@@ -137,6 +137,34 @@ seconds and the layout is put back: a sidecar another tool opens when your agent
 hand, so open your own terminals in another window. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json`
 to keep them.
 
+## Your games
+
+One studio holds as many games as you work on. Each game keeps its own tasks and ideas, art sources, mirror (or shared
+repo) and live build; the team sees the games they are on, and switching the game in your own studio moves nobody
+else's. The Mac app's **Games** page (the first section of Manage) shows a card for each: a thumbnail of the game's hero
+resource (an asset or scene from its art; by default its first scene, else its first animation's first frame, else the
+game's initials on graphite), its name, repo and last activity, **Open in studio**, and a settings button.
+
+**Game Settings** are yours alone, per game, kept on your computer (`~/.config/glassgames/games/ID.json`) and apart from
+the studio's own settings in `hub.json`: terminal layout (minimal, standard, verbose) and window (half or full), the
+tab the studio opens on, its color theme (Slate, Midnight, Ember or Moss), your default coding agent with bypass and
+start-by-default, and the hero resource. Anything you leave unset follows your workspace's settings. In the studio,
+`:game` lists the games and `:game NAME` (or Ctrl-G for the next one) switches, starting the studio again on it.
+
+```sh
+ggd games                                    # list them: name, repo, last activity, thumbnail
+ggd games add --folder ~/GlassGames/moon     # or --github OWNER/NAME, or --new [--name NAME]
+ggd games open moon                          # the workspace on that game, with your settings for it
+ggd games settings moon set theme ember      # layout, window, tab, theme, agent, bypass, default, hero
+ggd games hero moon scene/dome               # the thumbnail's picture (none: back to the default)
+ggd games thumb --refresh                    # draw the thumbnails again (they redraw by themselves when the art changes)
+```
+
+A studio from before this is a list of one game and works as it did. `hub.json` gains a `games` list when you add a
+second; its first game stays the file's own `project` and `github`. Hosting mirrors every game; the shared studio shows
+each game's art, tasks and ideas through the bridge, which keeps the games apart (a co-dev opens one with
+`ggd workspace launch --game ID`). Only the first game's shared repo (a game without GitHub) goes through the studio's door.
+
 ## Install and set up
 
 The whole setup is one command, `ggd setup`: it asks whether you host a studio for your team or join one, and does the

@@ -4,13 +4,35 @@ import SwiftUI
 // The "Manage studio" window: a thin screen over `ggd host invite|requests|approve|deny|people|status` and
 // `ggd settings`, each run with --json through Runner. The terminal studio has the same screen (ggd manage).
 
+/// A `glassgames://manage` link, waiting for the Manage window (ManageLink in Engine.swift parses it). Only a window that is
+/// showing, or opens within a few seconds, acts on it; during setup the link only brings the app forward.
+@MainActor @Observable
+final class ManageNav {
+    static let shared = ManageNav()
+    private(set) var surface = 0
+    private(set) var link: ManageLink?
+    private var at = Date.distantPast
+
+    func open(_ url: URL) {
+        guard let l = ManageLink.parse(url) else { return }
+        link = l; at = Date(); surface += 1
+    }
+
+    /// The link, once, if it is fresh.
+    func take() -> ManageLink? {
+        defer { link = nil }
+        return Date().timeIntervalSince(at) < 5 ? link : nil
+    }
+}
+
 @MainActor @Observable
 final class ManageModel {
     enum Section: String, CaseIterable, Identifiable {
-        case invites, requests, people, studio, settings
+        case games, invites, requests, people, studio, settings
         var id: String { rawValue }
         var title: String {
             switch self {
+            case .games: "Games"
             case .invites: "Invites"
             case .requests: "Join requests"
             case .people: "People"
@@ -20,6 +42,7 @@ final class ManageModel {
         }
         var symbol: String {
             switch self {
+            case .games: "square.grid.2x2"
             case .invites: "ticket"
             case .requests: "person.crop.circle.badge.questionmark"
             case .people: "person.2"
@@ -37,7 +60,7 @@ final class ManageModel {
 
     /// No program is run in a snapshot or demo (GG_FAKE=1): the sample data below stands in, and actions change it.
     let fake = Env.process["GG_FAKE"] == "1"
-    var section: Section = .studio
+    var section: Section = .games
     /// One plain line per section, shown under it: "Couldn't approve: ...".
     var errors: [Section: String] = [:]
     var working: Set<String> = []
@@ -52,8 +75,28 @@ final class ManageModel {
     var statusOK: Bool?
     var settings: Manage.Settings?
 
+    // The games (Games.swift): what ggd lists, what a settings sheet offers, and which panel is open.
+    var games: [Manage.Game] = []
+    var gamesLoaded = false
+    var gameOptions: Manage.GameOptions?
+    /// The game whose Game Settings panel is open, and its assets' pictures for the hero picker.
+    var editing: String?
+    var assets: [Manage.AssetThumb] = []
+    var adding = false
+    /// Counts up when a picture was drawn again, so the cards read the file again.
+    var thumbRev = 0
+    var drawing = false
+    /// The card a link picked (glassgames://manage/games/ID).
+    var selectedGame: String?
+
+    /// Shows what a `glassgames://manage` link asks for: the Games page, with a card picked when it names one of ours.
+    func show(_ link: ManageLink) {
+        section = .games; editing = nil; adding = false
+        if case .game(let id) = link { selectedGame = id } else { selectedGame = nil }
+    }
+
     init() {
-        if fake { seed() }
+        if fake { seed(); seedGames() }
         if fake, Env.process["GG_MANAGE_FRESH"] == "1" {
             fresh = Manage.Invite(id: "R8TW4N", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", prompt: "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code R8TW-4NHC-2KPD-7VQE", role: "dev", created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false)
             invites.insert(fresh!, at: 0)
@@ -67,6 +110,8 @@ final class ManageModel {
         if fake { return }
         do {
             switch s {
+            case .games:
+                await refreshGames()
             case .invites:
                 invites = try Manage.decode([Manage.Invite].self, try await Manage.call(["host", "invite", "list"]), key: "invites")
             case .requests:
@@ -77,7 +122,7 @@ final class ManageModel {
             case .studio:
                 let o = try await Manage.call(["host", "status"])
                 statusOK = o["ok"] as? Bool
-                status = Self.lines(o)
+                status = Manage.statusLines(o).map { StatusLine(text: $0.text, warn: $0.warn) }
             case .settings:
                 settings = try Manage.decode(Manage.Settings.self, try await Manage.call(["settings"]))
             }
@@ -98,7 +143,7 @@ final class ManageModel {
     // MARK: Acting
 
     /// Runs one action: shows "Couldn't <what>: message" under the section if it fails.
-    private func act(_ s: Section, _ what: String, key: String, _ body: () async throws -> Void) async {
+    func act(_ s: Section, _ what: String, key: String, _ body: () async throws -> Void) async {
         guard !working.contains(key) else { return }
         working.insert(key)
         defer { working.remove(key) }
@@ -180,48 +225,6 @@ final class ManageModel {
         if errors[.settings] != nil { await refresh(.settings) }
     }
 
-    // MARK: Status lines
-
-    /// `ggd host status --json` as plain lines: the keys this window knows first, any others after.
-    static func lines(_ o: [String: Any]) -> [StatusLine] {
-        var out: [StatusLine] = []
-        func add(_ t: String, warn: Bool = false) { out.append(StatusLine(text: Manage.plain(t), warn: warn)) }
-        if let ok = o["ok"] as? Bool { add(ok ? "The studio is running." : "The studio isn't ready.", warn: !ok) }
-        if let todo = o["todo"] as? String, !todo.isEmpty { add("To do: \(todo)", warn: true) }
-        if let c = o["container"] as? [String: Any] {
-            let state = (c["state"] as? String) ?? "unknown"
-            add("Container: \(state)" + ((c["version"] as? String).map { ", version \($0)" } ?? "") + ((c["stale"] as? Bool) == true ? ", out of date" : ""))
-        }
-        if let t = o["tailscale"] as? [String: Any] {
-            let online = (t["online"] as? Bool) == true
-            add("Tailscale: " + (online ? "online" : (t["loginNeeded"] as? Bool) == true ? "needs sign-in" : "offline") + ((t["dnsName"] as? String).map { " as \($0)" } ?? ""), warn: !online)
-        } else if o.keys.contains("tailscale") {
-            add("Tailscale: not found", warn: true)
-        }
-        if let p = o["people"] {
-            add("Who may join: " + describe(p, people: true))
-        }
-        let known: Set<String> = ["ok", "todo", "container", "tailscale", "people"]
-        for k in o.keys.sorted() where !known.contains(k) {
-            guard let v = o[k], !(v is NSNull) else { continue }
-            add("\(k.prefix(1).uppercased() + k.dropFirst()): \(describe(v, people: false))")
-        }
-        return out
-    }
-
-    private static func describe(_ v: Any, people: Bool) -> String {
-        switch v {
-        case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID(): return n.boolValue ? "yes" : "no"
-        case let n as NSNumber: return people ? "\(n) \(n.intValue == 1 ? "person" : "people")" : "\(n)"
-        case let s as String: return s
-        case let a as [Any]: return a.isEmpty ? "nobody" : a.map { describe($0, people: false) }.joined(separator: ", ")
-        case let d as [String: Any]:
-            if d.isEmpty { return people ? "nobody" : "none" }
-            return d.keys.sorted().map { people ? "\($0) (\(describe(d[$0]!, people: false)))" : "\($0) \(describe(d[$0]!, people: false))" }.joined(separator: ", ")
-        default: return "\(v)"
-        }
-    }
-
     // MARK: Sample data
 
     private func seed() {
@@ -235,13 +238,17 @@ final class ManageModel {
         people = Manage.People(
             people: ["ada@example.com": "owner", "sam@example.com": "dev", "kim@example.com": "viewer", "machine:build-box": "dev"],
             devices: ["tag:sams-mini": "sam@example.com"])
-        status = Self.lines([
+        // What `ggd host status --json` says, as the app reads it.
+        status = Manage.statusLines([
             "ok": true,
+            "service": ["loaded": "running", "running": true, "answering": true, "address": "127.0.0.1:8791"],
+            "docker": ["reachable": true],
             "container": ["state": "running", "version": "0.2.5"],
             "tailscale": ["online": true, "loginNeeded": false, "dnsName": "glassgames.tail1234.ts.net"],
-            "people": ["ada@example.com": "owner", "sam@example.com": "dev", "kim@example.com": "viewer"],
+            "mirror": ["github": "example/my-game", "sha": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "at": (now - 120) * 1000],
+            "people": 3,
             "supervisor": true,
-        ])
+        ]).map { StatusLine(text: $0.text, warn: $0.warn) }
         statusOK = true
         settings = Manage.Settings(layout: "minimal", window: "full", agent: "claude", bypass: false, ownWindows: true)
     }
@@ -278,6 +285,7 @@ struct ManageView: View {
                         }
                         Group {
                             switch current {
+                            case .games: GamesSection()
                             case .invites: InvitesSection()
                             case .requests: RequestsSection()
                             case .people: PeopleSection()
@@ -289,6 +297,14 @@ struct ManageView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                     .frame(width: g.size.width, height: g.size.height, alignment: .top)
+                    // Game Settings and Add a game: inset panels over the Games section.
+                    if mm.editing != nil || mm.adding {
+                        Color.black.opacity(0.4)
+                            .onTapGesture { mm.editing = nil; mm.adding = false }
+                            .transition(.opacity)
+                        if let id = mm.editing { GameSettingsPanel(id: id, size: g.size).transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity)) }
+                        else { AddGamePanel(size: g.size).transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity)) }
+                    }
                     // The purchase: an inset panel over the section. It closes toward the badge at the sidebar's foot.
                     if um.panelOpen {
                         Color.black.opacity(0.4)
@@ -301,6 +317,8 @@ struct ManageView: View {
                 }
             }
         }
+        .onAppear { if let l = ManageNav.shared.take() { mm.show(l) } }
+        .onChange(of: ManageNav.shared.surface) { _, _ in if let l = ManageNav.shared.take() { mm.show(l) } }
         .frame(width: 936, height: 640)
         .background { SceneGround() }
         .preferredColorScheme(.dark)
@@ -353,7 +371,7 @@ private struct Sidebar: View {
 }
 
 /// A section's frame: title, one line about it, its content, then the one-line failure.
-private struct Pane<Content: View>: View {
+struct Pane<Content: View>: View {
     @Environment(ManageModel.self) private var mm
     @Environment(SetupModel.self) private var setup
     var section: ManageModel.Section
@@ -403,7 +421,7 @@ private func osName(_ s: String?) -> String? {
     }
 }
 
-private struct Empty: View {
+struct Empty: View {
     var symbol: String
     var text: String
 
@@ -689,7 +707,13 @@ private struct StudioSection: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 40)
                 }
                 HStack(spacing: 10) {
-                    Button(joined ? "Open the workspace" : "Open the studio") { setup.openStudio() }.buttonStyle(SilverKey())
+                    // The host's studio opens the game it opened last (or its first).
+                    Button(joined ? "Open the workspace" : "Open the studio") {
+                        Task {
+                            if !joined, !mm.gamesLoaded { await mm.refreshGames() }
+                            setup.openStudio(game: joined ? nil : mm.currentGame?.id)
+                        }
+                    }.buttonStyle(SilverKey())
                     if !joined { Button("Check again") { Task { await mm.refresh(.studio) } }.buttonStyle(GraphiteKey()) }
                 }
             }

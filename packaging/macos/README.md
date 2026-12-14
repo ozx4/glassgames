@@ -12,6 +12,7 @@ joiner's workspace on the shared studio, or the host's own studio. Opened again,
 |---|---|
 | `Sources/` | The SwiftUI app (macOS 14 or newer). `Design.swift` holds glassgames.dev's materials: graphite, silver keys, sage commands. |
 | `Sources/Manage.swift` | The Manage studio window, the app's home once setup is complete: invites, join requests, people, studio status and workspace settings, each a `ggd ... --json` call (`Manage` in `Engine.swift` decodes them). Someone who joined a studio sees only Studio and Settings ("Your studio"). "Run Setup Again…" in the app menu brings the setup flow back. |
+| `Sources/Games.swift` | The Games section, the first of Manage: a card for each game the studio holds (thumbnail drawn by `ggd games thumb`, name, repo, last activity, "Open in studio", settings), the "Add a game" card and panel, and the Game Settings panel (layout, window, tab, theme, agent, bypass, hero picker), each a `ggd games ... --json` call. |
 | `Sources/Upgrade.swift` | "Buy GlassGames Engine" and "Upgrade to GlassGames Membership": the pill and badge at the sidebar's foot, the pitch popover, the inline purchase panel with the site's Stripe Embedded Checkout page in a web view, the key card, the badge's unlock animation, and the license sync. `EngineLicense`, `Membership`, `StoreLink`, `PendingPurchases` and `EnginePrompt` in `Engine.swift` hold the checks (license signatures, the page's message and navigation rules, the pending-purchase list, the snooze). |
 | `render-art.swift` | Draws the app's pictures from `assets/emblem/mark-sage.svg`: the mark, the icon, the disk image's window. |
 | `Resources/fonts/` | Quantico Bold for the wordmark, with its license (SIL OFL 1.1). |
@@ -30,8 +31,12 @@ packaging/sign-macos.sh --dmg                   # the release: signed, notarized
 Pictures of each step, with nothing run (for review):
 `GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_STATE=waiting GG_FAKE=1 dist/GlassGames-arm64.app/Contents/MacOS/GlassGames`
 (App.swift lists the settings; `GG_STATE=busy GG_ENGINE=1` shows the studio's engine downloading on a host's first start). The Manage window, with sample data:
-`GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 ...` (`GG_MANAGE_FRESH=1`
-shows a just-made invite). For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
+`GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=games|invites|requests|people|studio|settings GG_FAKE=1 ...` (`GG_MANAGE_FRESH=1`
+shows a just-made invite). The Games page reads ggd's own answers from a folder when `GG_GAMES_DIR` names one (`list.json`
+from `ggd games list --json`, `settings-ID.json` and `assets-ID.json` the same way), so a test hub with a few games shows
+real thumbnails; `GG_GAME_SETTINGS=ID` opens that game's Game Settings panel, `GG_GAME_ADD=1` the Add a game panel,
+`GG_LINK=glassgames://manage/games/ID` shows what that link picks, and `GG_GAMES_SCROLL=1` scrolls the page to its end. Without
+the folder, one sample game with no picture drawn yet. For a test install that leaves your own alone: `GG_PREFIX`, `GG_PROFILE` and
 `XDG_CONFIG_HOME` move ggd, the PATH line and setup's progress into a folder of your choosing. The bridge service and
 the studio's container are the Mac's own, so a host setup run for real sets up this Mac.
 

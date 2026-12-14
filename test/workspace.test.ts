@@ -867,3 +867,21 @@ test("workspace --remote saves the remote and repo, runs panes over ssh, and --l
   assert.ok(f.calls.some((c) => c.includes("studio") && c.includes("--pane")), "local studio panes");
   fs.rmSync(home, { recursive: true });
 });
+
+test("workspace on a game: the game's own layout over the workspace's, and every pane opens on that game", async () => {
+  const home = tmp();
+  const settingsFile = path.join(home, "workspace.json");
+  saveSettings({ layout: "minimal", window: "half" }, settingsFile);
+  saveSettings({ layout: "standard" }, path.join(home, "games", "moon-base.json"));
+  const f = fake(1);
+  const rex = (a: string[]) => (a[0] === "whoami" ? "{}" : f.rex(a));
+  await runWorkspace({ game: "moon-base" }, { name: "Moon Base", repo: "/moon", configFile: "/h/hub.json" }, { rex, env: { REX_BLOCK: B(90) }, settingsFile, out: () => {} });
+  assert.equal(f.calls.filter((c) => c[0] === "split").length, 3, "standard (the game's), not minimal (the workspace's)");
+  const commands = f.calls.filter((c) => c[0] === "split").map((c) => c.join(" "));
+  assert.ok(commands.every((c) => c.includes("--game moon-base")), "each pane is told its game");
+  // Without a game: the workspace's own.
+  const g = fake(1);
+  await runWorkspace({}, { name: "Moon Base", repo: "/moon", configFile: "/h/hub.json" }, { rex: (a) => (a[0] === "whoami" ? "{}" : g.rex(a)), env: { REX_BLOCK: B(90) }, settingsFile, out: () => {} });
+  assert.equal(g.calls.filter((c) => c[0] === "split").length, 2, "minimal, the workspace's own");
+  assert.ok(!g.calls.some((c) => c.join(" ").includes("--game")));
+});

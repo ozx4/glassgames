@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { ROLES, TS_NAME, TS_TAG, type HostConfig, type HubConfig, type Role } from "./config.ts";
+import { gamesOf, withGame } from "./games.ts";
 
 export const CONTAINER = "glassgames-host";
 export const DATA_VOLUME = "glassgames-data";
@@ -75,6 +76,29 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
 }
 
 /**
+ * Every game the shared studio mirrors, the first (the studio's own) first: a folder each under the mirror root. A game
+ * that names no repo to mirror is left out, and so is a second game with a name an earlier one has.
+ */
+export function mirrorGames(cfg: HubConfig, warn: (line: string) => void = (l) => console.error(l)): { id: string; game: ReturnType<typeof gameOf> }[] {
+  const out: { id: string; game: ReturnType<typeof gameOf> }[] = [];
+  for (const [i, g] of gamesOf(cfg).entries()) {
+    try {
+      const game = gameOf(withGame(cfg, g.id));
+      // A name the mirror can't have (a leading dot): a later game is left out with a word, not the whole host refused.
+      // The first game's own name is checked where the host starts (runArgs), as before.
+      if (i > 0 && (game.name.startsWith(".") || !MIRROR_NAME.test(game.name))) {
+        warn(`Not mirroring ${g.name}: "${game.name.slice(0, 60)}" can't be a mirror's folder name (letters, digits, dots, dashes and underscores, not starting with a dot).`);
+        continue;
+      }
+      if (!out.some((o) => o.game.name.toLowerCase() === game.name.toLowerCase())) out.push({ id: g.id, game });
+    } catch {
+      // names no game to mirror
+    }
+  }
+  return out;
+}
+
+/**
  * The container's hub.json, from the owner's own. The project (its name, refs and phases) and github turn the studio's
  * project and GitHub tabs on; what they show comes through the bridge. Left out: work (the bridge serves it), the
  * project's repo and BuildTime settings, and everything else about the owner's computer. The sources that are the game
@@ -83,9 +107,24 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
 export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Record<string, unknown> {
   const { name, shared: servesRepo } = gameOf(cfg);
   const overrides = cfg.hosting?.sources ?? {};
-  const sources = cfg.sources
-    .filter((s) => path.basename(s.repo).toLowerCase() === name.toLowerCase() || s.repo === cfg.project?.repo || Object.hasOwn(overrides, s.id))
-    .map((s) => ({ id: s.id, name: s.name, repo: `/var/lib/hub/src/${name}`, command: Object.hasOwn(overrides, s.id) ? overrides[s.id] : containerCommand(s.command), ...(s.paths ? { paths: s.paths } : {}) }));
+  // One game's art sources, pointed at that game's copy in the container.
+  const sourcesOf = (gname: string, repo: string | undefined, ids: string[]) =>
+    cfg.sources
+      .filter((s) => ids.includes(s.id) && (path.basename(s.repo).toLowerCase() === gname.toLowerCase() || s.repo === repo || Object.hasOwn(overrides, s.id)))
+      .map((s) => ({ id: s.id, name: s.name, repo: `/var/lib/hub/src/${gname}`, command: Object.hasOwn(overrides, s.id) ? overrides[s.id] : containerCommand(s.command), ...(s.paths ? { paths: s.paths } : {}) }));
+  const all = gamesOf(cfg);
+  const mirrored = mirrorGames(cfg);
+  const sources = mirrored.flatMap(({ id, game }) => {
+    const g = all.find((x) => x.id === id)!;
+    return sourcesOf(game.name, g.project?.repo, g.sources);
+  });
+    // Each game's own project (its refs and phases) and GitHub repo: its tasks come through the bridge, which keeps them apart.
+  const games = mirrored.length > 1
+    ? mirrored.map(({ id }) => {
+        const g = all.find((x) => x.id === id)!;
+        return { id, name: g.name, sources: sources.filter((s) => g.sources.includes(s.id)).map((s) => s.id), ...(g.project ? { project: { name: g.project.name, refs: g.project.refs, phases: g.project.phases } } : {}), ...(g.github ? { github: g.github } : {}) };
+      })
+    : undefined;
   return {
     name: cfg.name,
     host: "0.0.0.0",
@@ -99,6 +138,7 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
       return Object.keys(m).length ? { machines: m } : {};
     })(),
     sources,
+    ...(games ? { games } : {}),
     dataDir: "/data",
     ...(cfg.project ? { project: { name: cfg.project.name, refs: cfg.project.refs, phases: cfg.project.phases } } : {}),
     ...(cfg.github ? { github: cfg.github } : {}),

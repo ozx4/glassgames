@@ -578,6 +578,171 @@ enum Manage {
         var ownWindows: Bool?
     }
 
+    /// One of the studio's games, as `ggd games list --json` has it.
+    struct Game: Decodable, Equatable, Identifiable {
+        let id: String
+        var name: String
+        let repo: String?
+        let github: String?
+        /// No GitHub: a folder on this Mac.
+        let local: Bool
+        /// ISO 8601: the game's newest commit.
+        let lastActivity: String?
+        let lastOpened: String?
+        /// The game the studio opens on without being told.
+        let current: Bool
+        /// A PNG ggd drew (the hero resource, or the placeholder), and which it is: hero, scene, animation or placeholder.
+        var thumbnail: String?
+        var thumbnailKind: String?
+        var hero: String?
+        var settings: GameSettings
+
+        /// "owner/name" for a GitHub game, else the folder's own name, else nothing.
+        var where_: String { github ?? repo.map { ($0 as NSString).lastPathComponent } ?? "no folder yet" }
+        /// Up to two letters for a thumbnail the app has to draw itself (the ggd's one isn't there yet).
+        var initials: String { Manage.initials(name) }
+    }
+
+    /// Your own settings for a game; anything not set follows the workspace's settings.
+    struct GameSettings: Decodable, Equatable {
+        var layout: String?
+        var window: String?
+        var tab: String?
+        var theme: String?
+        var agent: String?
+        var bypass: Bool?
+        var `default`: Bool?
+        var hero: String?
+        var ownWindows: Bool?
+    }
+
+    /// What a settings sheet offers, from `ggd games settings GAME --json`.
+    struct GameOptions: Decodable, Equatable {
+        struct Choice: Decodable, Equatable, Identifiable { let id: String; let label: String }
+        struct Theme: Decodable, Equatable, Identifiable { let id: String; let label: String; let blurb: String; let swatch: [String] }
+        struct Agent: Decodable, Equatable, Identifiable { let id: String; let label: String; let installed: Bool }
+        let layouts: [String]
+        let windows: [String]
+        let tabs: [Choice]
+        let themes: [Theme]
+        let agents: [Agent]
+    }
+
+    /// One asset of a game's art, with a small picture, for choosing the hero.
+    struct AssetThumb: Decodable, Equatable, Identifiable {
+        let key: String
+        /// "scene" or "animation".
+        let kind: String
+        let name: String
+        let path: String
+        var id: String { key }
+    }
+
+    /// The letters on a game's placeholder: the first of its first two words, else its first two letters.
+    static func initials(_ name: String) -> String {
+        let words = name.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        if words.count >= 2 { return String(words[0].prefix(1) + words[1].prefix(1)) }
+        return String((words.first ?? "GG").prefix(2))
+    }
+
+    /// An ISO 8601 time from ggd ("2026-12-14T09:30:00.000Z").
+    static func date(_ iso: String?) -> Date? {
+        guard let iso else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: iso) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: iso)
+    }
+
+    /// "Last activity 2 days ago", or what to say when the game has none.
+    static func activity(_ g: Game, now: Date = Date()) -> String {
+        guard let d = date(g.lastActivity) else { return g.repo == nil ? "No folder on this Mac yet" : "No activity yet" }
+        return "Last activity \(when(d.timeIntervalSince1970, now: now))"
+    }
+
+    // MARK: Status lines
+
+    struct Line: Equatable { let text: String; let warn: Bool }
+
+    /// `ggd host status --json` as sentences a person reads: what is running, what isn't, and what to do. The keys this
+    /// app knows come first, in order; any other key follows as "Name: value".
+    static func statusLines(_ o: [String: Any], now: Date = Date()) -> [Line] {
+        var out: [Line] = []
+        func add(_ t: String, warn: Bool = false) { out.append(Line(text: plain(t), warn: warn)) }
+        if let ok = o["ok"] as? Bool { add(ok ? "The studio is running." : "The studio isn't ready.", warn: !ok) }
+        if let todo = o["todo"] as? String, !todo.isEmpty { add("To do: \(todo)", warn: true) }
+        if let s = o["service"] as? [String: Any] {
+            let running = (s["running"] as? Bool) == true, answering = (s["answering"] as? Bool) == true
+            let at = (s["address"] as? String).map { " on \($0)" } ?? ""
+            if running && answering { add("The background service is running and answering\(at).") }
+            else if running { add("The background service is running, but nothing answers\(at).", warn: true) }
+            else { add("The background service isn't running (\((s["loaded"] as? String) ?? "not loaded")).", warn: true) }
+        }
+        let dockerUp = ((o["docker"] as? [String: Any])?["reachable"] as? Bool) != false
+        if o["docker"] is [String: Any] { add(dockerUp ? "Docker is running." : "Docker isn't reachable. Open Docker Desktop.", warn: !dockerUp) }
+        if let c = o["container"] as? [String: Any] {
+            let state = (c["state"] as? String) ?? "unknown"
+            let stale = (c["stale"] as? Bool) == true
+            let version = (c["version"] as? String).map { " (version \($0))" } ?? ""
+            switch state {
+            case "running": add("The studio container is running\(version)\(stale ? " and out of date" : "").", warn: stale)
+            case "stopped": add("The studio container is stopped.", warn: true)
+            case "missing": add(dockerUp ? "The studio container hasn't been made yet." : "The studio container can't be checked while Docker is off.", warn: true)
+            default: add("The studio container is \(state).", warn: true)
+            }
+        }
+        if let t = o["tailscale"] as? [String: Any] {
+            let online = (t["online"] as? Bool) == true
+            let host = (t["dnsName"] as? String).map { " as \($0)" } ?? ""
+            if online { add("Tailscale is online\(host).") }
+            else if (t["loginNeeded"] as? Bool) == true { add("Tailscale needs you to sign in.", warn: true) }
+            else { add("Tailscale is offline.", warn: true) }
+        } else if o.keys.contains("tailscale") {
+            // Null: the studio container isn't running, so there is nothing to ask yet (its own line says so).
+            add(((o["container"] as? [String: Any])?["state"] as? String) == "running" ? "Tailscale isn't answering yet." : "Tailscale can't be checked until the studio is running.", warn: ((o["container"] as? [String: Any])?["state"] as? String) == "running")
+        }
+        if let m = o["mirror"] as? [String: Any] {
+            // at is in milliseconds. A game without GitHub is named "NAME (local)".
+            let what = (m["github"] as? String) ?? "your game"
+            let local = what.hasSuffix(" (local)")
+            let from = local ? "the folder \(what.dropLast(" (local)".count))" : what
+            if let at = (m["at"] as? NSNumber)?.doubleValue { add("Synced from \(from) \(when(at / 1000, now: now)).") }
+            else { add("Synced from \(from).") }
+        } else if o.keys.contains("mirror") {
+            add("The game hasn't been synced into the studio yet.", warn: true)
+        }
+        if let p = o["people"] { add(peopleLine(p)) }
+        if let sup = o["supervisor"] as? Bool { add(sup ? "It starts again by itself if it stops." : "It won't start again by itself: run ggd host up.", warn: !sup) }
+        let known: Set<String> = ["ok", "todo", "service", "docker", "container", "tailscale", "mirror", "people", "supervisor"]
+        for k in o.keys.sorted() where !known.contains(k) {
+            guard let v = o[k], !(v is NSNull) else { continue }
+            add("\(k.prefix(1).uppercased() + k.dropFirst()): \(describe(v))")
+        }
+        return out
+    }
+
+    private static func peopleLine(_ p: Any) -> String {
+        switch p {
+        case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID():
+            return n.intValue == 0 ? "Nobody may join yet." : "\(n) \(n.intValue == 1 ? "person" : "people") may join."
+        case let d as [String: Any]:
+            return d.isEmpty ? "Nobody may join yet." : "Who may join: " + d.keys.sorted().map { "\($0) (\(describe(d[$0]!)))" }.joined(separator: ", ")
+        default: return "Who may join: \(describe(p))"
+        }
+    }
+
+    private static func describe(_ v: Any) -> String {
+        switch v {
+        case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID(): return n.boolValue ? "yes" : "no"
+        case let n as NSNumber: return "\(n)"
+        case let s as String: return s
+        case let a as [Any]: return a.isEmpty ? "nobody" : a.map { describe($0) }.joined(separator: ", ")
+        case let d as [String: Any]: return d.isEmpty ? "none" : d.keys.sorted().map { "\($0) \(describe(d[$0]!))" }.joined(separator: ", ")
+        default: return "\(v)"
+        }
+    }
+
     /// Runs `ggd ARGS --json` and returns its object, or throws the command's own message (kept plain, with anything
     /// that looks like a token removed).
     static func call(_ args: [String]) async throws -> [String: Any] {
@@ -1019,5 +1184,29 @@ enum EnginePrompt {
         if snapshot { return c }
         if never { return Choice(never: true, until: c.until) }
         return Choice(never: c.never, until: now.addingTimeInterval(Double(snoozeDays) * 86_400).timeIntervalSince1970)
+    }
+}
+
+
+/// `glassgames://manage` (the site's "Login to Management Studio"): the Studio Manager's home, the Games page, once setup is
+/// complete. `glassgames://manage/games/ID` also picks that game's card. Anything else, and anything with a user, port,
+/// query or fragment, is not this link and does nothing beyond bringing the app forward.
+enum ManageLink: Equatable {
+    case home
+    case game(String)
+
+    /// A game id as ggd has them (src/config.ts GAME_ID): lowercase letters, digits and dashes, at most 40, not starting with a dash.
+    static func validID(_ s: String) -> Bool { s.range(of: #"\A[a-z0-9][a-z0-9-]{0,39}\z"#, options: .regularExpression) != nil }
+
+    static func parse(_ url: URL) -> ManageLink? {
+        guard url.scheme == "glassgames", url.host == "manage",
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil else { return nil }
+        let parts = c.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        switch parts {
+        case [""], ["", ""], ["", "games"], ["", "games", ""]: return .home
+        case let p where p.count == 3 && p[0] == "" && p[1] == "games" && validID(p[2]): return .game(p[2])
+        default: return nil
+        }
     }
 }

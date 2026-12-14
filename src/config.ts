@@ -50,11 +50,28 @@ export interface HubConfig {
   project?: ProjectConfig;
   /** The game's GitHub repo (owner/name): its bugs and pull requests in the studio, through each person's own gh. */
   github?: string;
+  /**
+   * The games this studio holds, when it holds more than one (src/games.ts). The first is the studio's own project and
+   * github above; a studio without this list is a one-game studio, and gamesOf() reads it as a list of one.
+   */
+  games?: GameConfig[];
   /** The shared Terminal Studio (in the hub's container): the bridge to the owner's Mac, and the games it may watch. */
   shared?: SharedConfig;
   /** How `ggd host up` makes the shared studio's container from this config (ignored everywhere else). */
   hosting?: HostConfig;
 }
+
+/** One game of a studio: its own project (tasks and ideas), repo, art sources and, when it has one, GitHub repo. */
+export interface GameConfig {
+  /** Lowercase letters, digits and dashes: what `ggd games open ID` and the game's personal settings are filed under. */
+  id: string;
+  name: string;
+  project?: ProjectConfig;
+  github?: string;
+  /** The ids of the sources (art) this game uses; left out means every source. */
+  sources?: string[];
+}
+export const GAME_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 /** The owner's choices for the hosted container (docs/hosting.md). */
 export interface HostConfig {
@@ -136,25 +153,13 @@ export function parseConfig(raw: unknown, baseDir: string): HubConfig {
   const localOwner = o.localOwner === undefined ? false : o.localOwner === true;
   let work: WorkConfig | undefined;
   if (o.work !== undefined) work = parseWork(o.work, localOwner, baseDir);
-  let project: ProjectConfig | undefined;
-  if (o.project !== undefined) {
-    const pj = o.project as Record<string, unknown>;
-    const refs = Array.isArray(pj.refs) ? pj.refs : [];
-    if (refs.length === 0 || !refs.every((r) => typeof r === "string" && /^[a-z]+:[\w./-]{1,100}$/.test(r))) fail("project.refs must list refs like repo:example-game");
-    const phases = (Array.isArray(pj.phases) ? pj.phases : []).map((ph, i) => {
-      const x = ph as Record<string, unknown>;
-      if (typeof x.id !== "string" || !/^[\w-]{1,20}$/.test(x.id) || typeof x.name !== "string") fail(`project.phases[${i}] needs an id and a name`);
-      return { id: x.id as string, name: (x.name as string).slice(0, 80) };
-    });
-    const bt = pj.buildtime as Record<string, unknown> | undefined;
-    project = {
-      name: typeof pj.name === "string" ? pj.name.slice(0, 80) : "Project",
-      refs: refs as string[],
-      phases,
-      ...(typeof pj.repo === "string" ? { repo: path.resolve(baseDir, pj.repo) } : {}),
-      ...(typeof pj.shared === "string" ? { shared: path.resolve(baseDir, pj.shared) } : {}),
-      ...(bt ? { buildtime: { ...(typeof bt.repo === "string" ? { repo: path.resolve(baseDir, bt.repo) } : {}), ...(typeof bt.language === "string" ? { language: bt.language.slice(0, 20) } : {}) } } : {}),
-    };
+  let project: ProjectConfig | undefined = o.project !== undefined ? parseProject(o.project, baseDir, "project") : undefined;
+  let github: string | undefined = o.github === undefined ? undefined : parseGithub(o.github);
+  const games = o.games === undefined ? undefined : parseGames(o.games, sources, baseDir);
+  // The first game is the studio's own project and github: everything that reads them keeps working.
+  if (games?.length) {
+    project = games[0].project ?? project;
+    github = games[0].github ?? github;
   }
   let shared: SharedConfig | undefined;
   if (o.shared !== undefined) {
@@ -172,7 +177,6 @@ export function parseConfig(raw: unknown, baseDir: string): HubConfig {
   const hosting = o.hosting === undefined ? undefined : parseHosting(o.hosting);
   const devices = o.devices === undefined ? undefined : parseDevices(o.devices, people, hosting?.tags ?? []);
   const machines = o.machines === undefined ? undefined : parseMachines(o.machines, people);
-  if (o.github !== undefined && (typeof o.github !== "string" || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(o.github) || o.github.split("/").some((p) => p === "." || p === ".."))) fail("github must be owner/repo, like example-org/example-game");
   return {
     name: str("name", "GlassGames"),
     host: str("host", "127.0.0.1"),
@@ -186,10 +190,62 @@ export function parseConfig(raw: unknown, baseDir: string): HubConfig {
     dataDir: path.resolve(baseDir, str("dataDir", "data")),
     ...(work ? { work } : {}),
     ...(project ? { project } : {}),
-    ...(typeof o.github === "string" ? { github: o.github } : {}),
+    ...(github ? { github } : {}),
+    ...(games?.length ? { games } : {}),
     ...(shared ? { shared } : {}),
     ...(hosting ? { hosting } : {}),
   };
+}
+
+function parseProject(raw: unknown, baseDir: string, where: string): ProjectConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail(`${where} must be an object`);
+  const pj = raw as Record<string, unknown>;
+  const refs = Array.isArray(pj.refs) ? pj.refs : [];
+  if (refs.length === 0 || !refs.every((r) => typeof r === "string" && /^[a-z]+:[\w./-]{1,100}$/.test(r))) fail(`${where}.refs must list refs like repo:example-game`);
+  const phases = (Array.isArray(pj.phases) ? pj.phases : []).map((ph, i) => {
+    const x = ph as Record<string, unknown>;
+    if (typeof x.id !== "string" || !/^[\w-]{1,20}$/.test(x.id) || typeof x.name !== "string") fail(`${where}.phases[${i}] needs an id and a name`);
+    return { id: x.id as string, name: (x.name as string).slice(0, 80) };
+  });
+  const bt = pj.buildtime as Record<string, unknown> | undefined;
+  return {
+    name: typeof pj.name === "string" ? pj.name.slice(0, 80) : "Project",
+    refs: refs as string[],
+    phases,
+    ...(typeof pj.repo === "string" ? { repo: path.resolve(baseDir, pj.repo) } : {}),
+    ...(typeof pj.shared === "string" ? { shared: path.resolve(baseDir, pj.shared) } : {}),
+    ...(bt ? { buildtime: { ...(typeof bt.repo === "string" ? { repo: path.resolve(baseDir, bt.repo) } : {}), ...(typeof bt.language === "string" ? { language: bt.language.slice(0, 20) } : {}) } } : {}),
+  };
+}
+
+function parseGithub(v: unknown): string {
+  if (typeof v !== "string" || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(v) || v.split("/").some((p) => p === "." || p === "..")) fail("github must be owner/repo, like example-org/example-game");
+  return v;
+}
+
+function parseGames(raw: unknown, sources: SourceConfig[], baseDir: string): GameConfig[] {
+  if (!Array.isArray(raw)) fail("games must be a list");
+  const seen = new Set<string>();
+  return raw.map((g, i): GameConfig => {
+    const r = g as Record<string, unknown>;
+    if (!r || typeof r !== "object" || Array.isArray(r)) fail(`games[${i}] must be an object`);
+    if (typeof r.id !== "string" || !GAME_ID.test(r.id)) fail(`games[${i}].id must be lowercase letters, digits and dashes`);
+    if (seen.has(r.id)) fail(`games lists ${r.id} twice`);
+    seen.add(r.id);
+    if (typeof r.name !== "string" || !r.name.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(r.name)) fail(`games[${i}].name must be a name`);
+    let gsources: string[] | undefined;
+    if (r.sources !== undefined) {
+      if (!Array.isArray(r.sources) || !r.sources.every((x) => typeof x === "string" && sources.some((s) => s.id === x))) fail(`games[${i}].sources must list ids from sources`);
+      gsources = r.sources as string[];
+    }
+    return {
+      id: r.id,
+      name: r.name.trim().slice(0, 80),
+      ...(r.project !== undefined ? { project: parseProject(r.project, baseDir, `games[${i}].project`) } : {}),
+      ...(r.github !== undefined ? { github: parseGithub(r.github) } : {}),
+      ...(gsources ? { sources: gsources } : {}),
+    };
+  });
 }
 
 /** hub.json's machines: Tailscale node IDs to keys in people. */

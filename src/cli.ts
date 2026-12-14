@@ -4,7 +4,8 @@
 //   ggd workspace open [--setup] [--reopen] [--agent X]  the multi-terminal Rex workspace: the agent and the studio
 //   ggd workspace launch [--terminal rex|cmux|tmux] [--layout L] [--agent X] [--start] [--json]   the workspace in Rex, cmux or tmux, from outside a terminal
 //                      [--remote user@host --repo PATH | --local]   (remote: the shared studio over SSH; the agent in your own clone)
-//   ggd studio [--open ASSET] [--mode claims]            the studio: overview, phases, claims, features, assets, world…
+//   ggd studio [--open ASSET] [--mode claims] [--game G] the studio: overview, phases, claims, features, assets, world… (on one game)
+//   ggd games [list|add|remove|rename|open|settings|hero|thumb|assets] [--json]   the games in this studio, each with its own settings (ggd games help)
 //   ggd features [--full]                                the Feature Dump, most liked first
 //   ggd feature add TITLE [--pitch TEXT]                 add an idea (you like it)
 //   ggd feature like|dislike|unvote ID                   vote on an idea (ID: its last 4+ characters)
@@ -65,6 +66,7 @@ import { describeItems, flatten, workProvider, workRefs } from "./project/work.t
 import { RunError } from "./run.ts";
 import { defaultConfig, packaged, readAsset, selfArgv, version } from "./self.ts";
 import { Sources } from "./sources.ts";
+import { CHILD_ENV } from "./studio/switch.ts";
 import { png, type Ground } from "./view/draw.ts";
 
 
@@ -78,7 +80,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -209,6 +211,12 @@ export async function main(argv: string[]): Promise<number> {
     live: ["live/view.ts", () => import("./live/view.ts")],
     "bridge-serve": ["bridge.ts", () => import("./bridge.ts")],
   };
+  // The studio runs under a supervisor, so switching games starts the next studio after this one has exited: one
+  // studio at a time, however many switches (src/studio/switch.ts).
+  if (cmd === "studio" && process.env[CHILD_ENV] !== "1" && !argv.includes("--pane") && process.stdout.isTTY) {
+    const { runSupervised } = await import("./studio/switch.ts");
+    return runSupervised(argv.slice(1), { packaged, execPath: process.execPath, appPath: path.resolve(import.meta.dirname, "studio/app.ts") });
+  }
   if (Object.hasOwn(scripts, cmd)) {
     const [file, load] = scripts[cmd];
     if (packaged) {
@@ -295,6 +303,32 @@ export async function main(argv: string[]): Promise<number> {
     console.log(opt.json === true ? JSON.stringify(r) : Object.entries(r).map(([k, v]) => `${k}\t${v}`).join("\n") || "Nothing set yet.");
     return 0;
   }
+  // `ggd games ...`: the studio's library of games, and your settings for each (src/games_cmd.ts).
+  if (cmd === "games" || cmd === "game") {
+    const config = path.resolve(str(opt.config) ?? defaultConfig());
+    if (pos[0] === "help") {
+      const lines = (readAsset("src/games_cmd.ts") ?? fs.readFileSync(new URL("./games_cmd.ts", import.meta.url))).toString("utf8").split("\n").slice(1);
+      process.stdout.write(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.slice(3)).join("\n") + "\n");
+      return 0;
+    }
+    const { gamesCommand } = await import("./games_cmd.ts");
+    const { readState, hostDir } = await import("./host_state.ts");
+    return gamesCommand(pos, { json: opt.json === true, refresh: opt.refresh === true, folder: str(opt.folder), github: str(opt.github), newGame: opt.new === true, name: str(opt.name), assetCommand: str(opt["asset-command"]), all: opt.all === true }, {
+      config,
+      out: (l) => console.log(l),
+      hosting: () => !!readState(hostDir()).run,
+      // The workspace opened on the game, with your settings for it (src/games_open.ts).
+      open: async (id) => {
+        const { openGame } = await import("./games_open.ts");
+        const { TERMINAL_NAMES } = await import("./workspace/launch.ts");
+        const r = await openGame(config, id, { terminal: str(opt.terminal), quiet: opt.quiet === true });
+        if (opt.json === true) console.log(JSON.stringify(r));
+        else if (r.opened) console.log(`Opened ${r.name} in ${TERMINAL_NAMES[r.opened]}.`);
+        else console.log(`No Rex, cmux or tmux to open it in${r.notes.length ? ` (${r.notes.join("; ")})` : ""}: ggd studio --game ${r.game} runs the studio in this terminal.`);
+        return r.opened ? 0 : 1;
+      },
+    });
+  }
   // `ggd join CODE`: setup for joining, with the studio, the repo and the share link taken from an invite code.
   if (cmd === "join") {
     if (pos.length !== 1) throw new Error("ggd join CODE: the invite code your host sent (XXXX-XXXX-XXXX-XXXX)");
@@ -332,7 +366,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (cmd === "mcp") {
     const { serveMcp } = await import("./mcp.ts");
-    await serveMcp(str(opt.config));
+    await serveMcp(str(opt.config), str(opt.game));
     return 0;
   }
   if (cmd === "bridge") {
@@ -358,7 +392,20 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (cmd === "workspace") {
     const { projectInfo, runWorkspace } = await import("./workspace/run.ts");
-    const info = projectInfo(str(opt.config), loadConfig);
+    let info = projectInfo(str(opt.config), loadConfig);
+    // --game: the workspace on one game of the studio: its name and folder, and your settings for it.
+    const gameKey = str(opt.game);
+    let game: { id: string } | undefined;
+    if (gameKey !== undefined && info.configFile && pos[0] !== "setup") {
+      const { chooseGame } = await import("./games.ts");
+      const g = chooseGame(loadConfig(info.configFile), gameKey);
+      game = g;
+      info = { name: g.name, repo: g.repo ?? info.repo, configFile: info.configFile };
+    } else if (gameKey !== undefined && pos[0] !== "setup") {
+      // A co-dev has no hub.json of the studio's: the game's id goes to the shared studio, which knows its games.
+      if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(gameKey)) throw new Error(`"${gameKey.slice(0, 40)}" isn't a game id (lowercase letters, digits and dashes)`);
+      game = { id: gameKey };
+    }
     if (pos[0] === "setup") {
       const { runSetup } = await import("./workspace/setup.ts");
       await runSetup();
@@ -372,7 +419,9 @@ export async function main(argv: string[]): Promise<number> {
       const { launchWorkspace, realLaunchDeps, TERMINAL_APPS, TERMINAL_NAMES } = await import("./workspace/launch.ts");
       const { LAYOUTS } = await import("./workspace/layouts.ts");
       const { loadSettings } = await import("./workspace/saved.ts");
-      const saved = loadSettings();
+      const { effectiveSettings, noteOpened } = await import("./games.ts");
+      const saved = game ? effectiveSettings(game.id) : loadSettings();
+      if (game) noteOpened(game.id);
       const terminal = str(opt.terminal);
       if (terminal !== undefined && !(TERMINAL_APPS as readonly string[]).includes(terminal)) throw new Error(`--terminal is one of ${TERMINAL_APPS.join(", ")}`);
       const layout = str(opt.layout) ?? saved.layout ?? "minimal";
@@ -381,7 +430,7 @@ export async function main(argv: string[]): Promise<number> {
       const remote = saved.remote;
       const dir = remote !== undefined ? (saved.repo ?? info.repo) : info.repo;
       const agentArgs = [...(str(opt.agent) ? ["--agent", str(opt.agent)!] : []), ...(opt.start === true ? ["--start"] : []), ...(remote !== undefined ? ["--repo", dir] : [])];
-      const r = await launchWorkspace({ name: info.name, dir, layout: layout as keyof typeof LAYOUTS, agentArgs, ...(remote !== undefined ? { remote } : info.configFile ? { config: info.configFile } : {}), ...(terminal ? { only: terminal as (typeof TERMINAL_APPS)[number] } : {}), quiet: opt.quiet === true }, realLaunchDeps());
+      const r = await launchWorkspace({ name: info.name, dir, layout: layout as keyof typeof LAYOUTS, agentArgs, ...(game ? { game: game.id } : {}), ...(remote !== undefined ? { remote } : info.configFile ? { config: info.configFile } : {}), ...(terminal ? { only: terminal as (typeof TERMINAL_APPS)[number] } : {}), quiet: opt.quiet === true }, realLaunchDeps());
       if (opt.json === true) console.log(JSON.stringify(r));
       else if (r.opened) console.log(`Opened the workspace in ${TERMINAL_NAMES[r.opened]}.`);
       else console.log(`No Rex, cmux or tmux to open it in${r.notes.length ? ` (${r.notes.join("; ")})` : ""}: ggd open runs the studio in this terminal.`);
@@ -390,9 +439,11 @@ export async function main(argv: string[]): Promise<number> {
     if (pos[0] === "agent-pane") {
       const { runAgentPane } = await import("./workspace/pane.ts");
       const repo = str(opt.repo) ? path.resolve(str(opt.repo)!) : info.repo;
-      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}), ...(str(opt["own-window"]) ? { ownWindow: str(opt["own-window"]) } : {}) }); // --repo means remote mode: no hub MCP
+      // A game's own default agent: read from, and saved to, its settings file.
+      const agentFile = game ? (await import("./games.ts")).gameSettingsPath(game.id) : undefined;
+      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(agentFile ? { agentFile } : {}), ...(game ? { game: game.id } : {}), ...(opt["no-auto-start"] === true ? { noAutoStart: true } : {}), ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}), ...(str(opt["own-window"]) ? { ownWindow: str(opt["own-window"]) } : {}) }); // --repo means remote mode: no hub MCP
     }
-    return runWorkspace({ agent: str(opt.agent), start: opt.start === true, reset: opt.reset === true, setup: opt.setup === true, reopen: opt.reopen === true, remote: str(opt.remote), local: opt.local === true, repo: str(opt.repo) }, info);
+    return runWorkspace({ agent: str(opt.agent), start: opt.start === true, reset: opt.reset === true, setup: opt.setup === true, reopen: opt.reopen === true, remote: str(opt.remote), local: opt.local === true, repo: str(opt.repo), ...(game ? { game: game.id } : {}) }, info);
   }
   const cfg = loadConfig(str(opt.config) ?? defaultConfig());
   const sources = new Sources(cfg);

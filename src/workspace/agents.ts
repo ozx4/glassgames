@@ -34,7 +34,7 @@ export const AGENTS: AgentSpec[] = [
 export const SHELL_SPEC: AgentSpec = { name: "none", label: "Shell", bin: shell(), launch: () => ({ argv: [shell(), "-l"] }) };
 
 /** The hub's MCP server as a Claude Code --mcp-config value. */
-export const hubMcpConfig = (node: string, cli: string | undefined, config?: string): string => JSON.stringify({ mcpServers: { "glassgames": { command: node, args: [...(cli ? [cli] : []), "mcp", ...(config ? ["--config", config] : [])] } } });
+export const hubMcpConfig = (node: string, cli: string | undefined, config?: string, game?: string): string => JSON.stringify({ mcpServers: { "glassgames": { command: node, args: [...(cli ? [cli] : []), "mcp", ...(config ? ["--config", config] : []), ...(game ? ["--game", game] : [])] } } });
 
 export function onPath(cmd: string): boolean {
   if (!cmd) return false;

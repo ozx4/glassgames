@@ -55,6 +55,19 @@ Feature Dump tools, on when `hub.json` has a `project`:
 | `feature_vote` | Like or dislike an idea, only when the person asked |
 | `feature_comment` | Comment on an idea, as the person |
 
+Game tools, always on (the studio holds one game or several; see [Games](#games)):
+
+| Tool | What it does |
+|---|---|
+| `games_list` | The games, as JSON: id, name, repo, GitHub repo, last activity, thumbnail path, hero, and the person's own settings |
+| `game_open` | Open the person's workspace on one game, with their settings for it. It opens windows on their computer: only when they ask. From here it never starts an agent by itself, whatever the person saved: the agent pane opens on its selector |
+| `game_settings` | Read the person's settings for a game, or change one of `layout`, `window`, `tab`, `theme` and `hero` when they asked (`unset` goes back to the workspace's own) |
+
+The settings that decide what runs and with which permissions (`agent`, `bypass`, `default` and `ownWindows`) are set only by the person, in the Mac app or with `ggd games settings`; `game_settings` refuses them, so an agent can't turn on bypass and then open the game.
+
+`ggd mcp --game ID` serves the art and ideas of one game of a studio that holds several (the workspace starts each
+game's agent that way); without it, the first game's.
+
 Host tools, on only where a studio is hosted:
 
 | Tool | What it does |
@@ -77,10 +90,33 @@ ggd task list --json           # tasks and who holds them (add --all for done on
 ggd check --json               # asset checks; exit 1 on an error
 ggd diff HEAD~3 HEAD --json    # what changed in the art
 ggd settings --json            # the workspace's settings
+ggd games --json               # the studio's games, each with a thumbnail and the person's settings
+ggd games settings GAME --json # one game's settings, with the choices a settings sheet offers
 ```
 
 The team's work: `ggd task add|claim|release|move`, `ggd features`, `ggd feature add|like|dislike|comment`. The game's
 files: `ggd save "message"`, `ggd sync`, `ggd changes`, `ggd history`. `ggd help` lists every command.
+
+## Games
+
+One studio can hold several games, each with its own tasks and ideas, art, mirror and live build. Settings per game are
+personal (they live on the person's computer, in `~/.config/glassgames/games/ID.json`) and sit over the workspace's own.
+
+```sh
+ggd games [list] [--refresh] [--json]   # id, name, repo, github, local, lastActivity, lastOpened, current, thumbnail, thumbnailKind, hero, settings
+ggd games add --folder PATH | --github OWNER/NAME | --new [--name NAME] [--asset-command CMD]
+ggd games remove GAME | ggd games rename GAME NEW NAME   # a game's folder and the person's settings stay
+ggd games open GAME [--terminal rex|cmux|tmux]           # the workspace on that game, with its settings
+ggd games settings GAME [set KEY VALUE | unset KEY]      # layout, window, tab, theme, agent, bypass, default, hero, ownWindows
+ggd games hero GAME ASSET|none      # the asset or scene (trooper/run, scene/intro) the thumbnail shows
+ggd games thumb [GAME] [--refresh]  # draw the thumbnail again: it follows the art's commit and the hero
+ggd games assets GAME --json        # the assets, each with a small picture, to choose a hero from
+```
+
+GAME is an id, a name, a GitHub repo or a folder name. The thumbnail is a PNG ggd draws (960 by 540, pixel art at a whole
+multiple of its size) and keeps under the studio's data folder; with no art it is the game's initials on graphite, so a
+card is never blank. `ggd studio --game GAME` and `ggd workspace open --game GAME` open on one game; without `--game`,
+the game the person opened last. Add the game's own settings only when the person asks.
 
 ## Invite and join flow
 

@@ -430,6 +430,9 @@ async function openStudio(c: Ctx): Promise<number> {
   return (await c.d.run(c.d.ggd, args, { inherit: true })).ok ? 0 : 1;
 }
 
+/** What starting or fetching a game's folder needs (`ggd games add` makes one without a whole setup). */
+export type GameCtx = Pick<Ctx, "d" | "say">;
+
 interface Ctx {
   o: SetupOptions;
   d: SetupDeps;
@@ -462,7 +465,7 @@ const sshNoise = (err: string): string => err.split(/\r?\n/).filter((l) => !/^Wa
 
 // ---------- looking at the computer ----------
 
-async function isGit(c: Ctx, dir: string): Promise<boolean> {
+async function isGit(c: GameCtx, dir: string): Promise<boolean> {
   if (!fs.existsSync(dir)) return false;
   const r = await c.d.run("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { timeoutMs: 10_000 });
   return r.ok && r.out.trim() === "true";
@@ -816,7 +819,7 @@ export function gameFolderName(typed: string): string {
   return typed.trim().replace(/[^\w.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 60);
 }
 
-async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
+export async function newWorkspace(c: GameCtx, wanted?: string): Promise<string> {
   const { d, say } = c;
   const named = wanted !== undefined ? gameFolderName(wanted) : "";
   if (wanted !== undefined && wanted.trim() && !named) throw new Error(`"${wanted.trim().slice(0, 60)}" isn't a usable name for a game's folder: use letters, digits, dots and dashes`);
@@ -841,7 +844,7 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
  * A new game's folder: a git repo with the starter files (src/stage.ts: a README, .gitignore, and the brief the person's
  * agent stands the game up from) and a first commit, since the shared studio mirrors a repo's commits.
  */
-async function stageGame(c: Ctx, dir: string, name: string): Promise<void> {
+async function stageGame(c: GameCtx, dir: string, name: string): Promise<void> {
   const { d } = c;
   fs.mkdirSync(dir, { recursive: true });
   const git = async (args: string[]) => {
@@ -916,7 +919,7 @@ async function createGame(c: Ctx, repo: string, pub: boolean): Promise<string> {
 }
 
 /** A GitHub game's checkout for the host: ~/GlassGames/NAME, cloned the first time (gh when it's signed in, else git). */
-async function cloneGame(c: Ctx, repo: string): Promise<string> {
+export async function cloneGame(c: GameCtx, repo: string): Promise<string> {
   const { d, say } = c;
   const dir = path.join(d.home, "GlassGames", gameFolderName(repo.split("/")[1] ?? "") || "game");
   // Run again: the clone made last time, when its origin is that repo; anything else there is left alone.

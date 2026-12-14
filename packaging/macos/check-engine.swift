@@ -340,6 +340,75 @@ struct CheckEngine {
         EngineLicense.remove(at: store)
         check(EngineLicense.stored(at: store) == nil, "a removed license is gone")
 
+        // The Studio page's status lines: sentences a person reads, from what `ggd host status --json` says (found live,
+        // 2026-12-14: "Mirror: at 1797250576920, github drycraf/my-game, sha [hidden]" and "Service: address ..., answering yes").
+        let tNow = Date(timeIntervalSince1970: 1_797_250_696)
+        let up: [String: Any] = [
+            "ok": true,
+            "service": ["loaded": "running", "running": true, "answering": true, "address": "127.0.0.1:8791"],
+            "docker": ["reachable": true],
+            "container": ["state": "running", "version": "0.2.8"],
+            "tailscale": ["online": true, "loginNeeded": false, "dnsName": "glassgames.tail1234.ts.net"],
+            "mirror": ["github": "example/my-game", "sha": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "at": 1_797_250_576_920],
+            "people": 3,
+            "supervisor": true,
+        ]
+        let upLines = Manage.statusLines(up, now: tNow).map { $0.text }
+        check(upLines == ["The studio is running.", "The background service is running and answering on 127.0.0.1:8791.", "Docker is running.", "The studio container is running (version 0.2.8).", "Tailscale is online as glassgames.tail1234.ts.net.", "Synced from example/my-game 2 minutes ago.", "3 people may join.", "It starts again by itself if it stops."], "a healthy studio reads as sentences, in order: \(upLines)")
+        check(!upLines.contains { $0.contains("1797250576920") || $0.contains("[hidden]") || $0.contains("answering yes") || $0.contains("reachable yes") }, "no raw numbers, no [hidden], no \"yes\" in the status lines")
+        check(Manage.statusLines(up, now: tNow).allSatisfy { !$0.warn }, "a healthy studio has no warnings")
+        var folderGame = up; folderGame["mirror"] = ["github": "my-game (local)", "sha": "abc1234", "at": 1_797_250_636_000]
+        check(Manage.statusLines(folderGame, now: tNow).map { $0.text }.contains("Synced from the folder my-game 1 minute ago."), "a game without GitHub is synced from its folder")
+        var down = up
+        down["ok"] = false; down["todo"] = "ggd host up"
+        down["service"] = ["loaded": "loaded", "running": false, "answering": false, "address": "127.0.0.1:8791"]
+        down["docker"] = ["reachable": false]
+        down["container"] = ["state": "missing"]
+        down["tailscale"] = NSNull(); down["mirror"] = NSNull(); down["people"] = 0; down["supervisor"] = false
+        let downLines = Manage.statusLines(down, now: tNow)
+        check(downLines.map { $0.text } == ["The studio isn't ready.", "To do: ggd host up", "The background service isn't running (loaded).", "Docker isn't reachable. Open Docker Desktop.", "The studio container can't be checked while Docker is off.", "Tailscale can't be checked until the studio is running.", "The game hasn't been synced into the studio yet.", "Nobody may join yet.", "It won't start again by itself: run ggd host up."], "a studio that is down says what is wrong, plainly: \(downLines.map { $0.text })")
+        check(downLines.filter { $0.warn }.count == 7, "every line that is a problem is a warning (all but the tailscale wait and nobody having joined yet)")
+        var stale = up; stale["container"] = ["state": "running", "version": "0.2.5", "stale": true]
+        check(Manage.statusLines(stale, now: tNow).contains(Manage.Line(text: "The studio container is running (version 0.2.5) and out of date.", warn: true)), "an out-of-date container is a warning")
+        var silent = up; silent["service"] = ["loaded": "running", "running": true, "answering": false, "address": "127.0.0.1:8791"]
+        check(Manage.statusLines(silent, now: tNow).contains(Manage.Line(text: "The background service is running, but nothing answers on 127.0.0.1:8791.", warn: true)), "a running service nothing answers is a warning")
+        var signin = up; signin["tailscale"] = ["online": false, "loginNeeded": true]
+        check(Manage.statusLines(signin, now: tNow).map { $0.text }.contains("Tailscale needs you to sign in."), "a tailscale that needs sign-in says so")
+        var extra = up; extra["newThing"] = true
+        check(Manage.statusLines(extra, now: tNow).last == Manage.Line(text: "NewThing: yes", warn: false), "a key this app doesn't know follows, as Name: value")
+        check(Manage.statusLines(["people": ["a@example.com": "owner", "b@example.com": "dev"]], now: tNow).map { $0.text } == ["Who may join: a@example.com (owner), b@example.com (dev)"], "an older ggd's people list still reads")
+
+        // The site's "Login to Management Studio" link: glassgames://manage, and a game's card by its id; nothing else is it.
+        func ml(_ s: String) -> ManageLink? { URL(string: s).flatMap(ManageLink.parse) }
+        check(ml("glassgames://manage") == .home && ml("glassgames://manage/") == .home && ml("glassgames://manage/games") == .home && ml("glassgames://manage/games/") == .home, "glassgames://manage is the Games page")
+        check(ml("glassgames://manage/games/ember-drake") == .game("ember-drake") && ml("glassgames://manage/games/a1") == .game("a1"), "glassgames://manage/games/ID picks that game's card")
+        for bad in ["glassgames://manage/games/Ember", "glassgames://manage/games/-x", "glassgames://manage/games/a_b", "glassgames://manage/games/\(String(repeating: "a", count: 41))", "glassgames://manage/games/a/b", "glassgames://manage/games/..", "glassgames://manage/games/a%2Fb", "glassgames://manage/games/a%0A", "glassgames://manage/games/%0Aa", "glassgames://manage/people", "glassgames://manage/x/games/a",
+                    "glassgames://manage?x=1", "glassgames://manage#x", "glassgames://manage:80", "glassgames://user@manage", "glassgames://manage.evil/games", "glassgames://managed", "glassgames2://manage", "http://manage", "glassgames://engine/unlock?license=x", "GLASSGAMES2://manage"] {
+            check(ml(bad) == nil, "not the manage link: \(bad)")
+        }
+        check(ml("glassgames://manage/games/\(String(repeating: "a", count: 40))") == .game(String(repeating: "a", count: 40)), "a 40-character id is the longest")
+        check(ManageLink.validID("ember-drake") && !ManageLink.validID("") && !ManageLink.validID("Ember") && !ManageLink.validID("a\n") && !ManageLink.validID("a\nb"), "ids are checked as ggd checks them")
+
+        // The games: what `ggd games list --json` and `ggd games settings --json` say.
+        do {
+            let list = try Manage.decode([Manage.Game].self, obj(#"{"games":[{"id":"ember-drake","name":"Ember Drake","repo":"/Users/ada/GlassGames/drake","github":"example-org/ember-drake","local":false,"lastActivity":"2026-12-14T13:17:14.000Z","lastOpened":null,"current":true,"thumbnail":"/t/ember-drake.png","thumbnailKind":"scene","hero":null,"settings":{}},{"id":"moon-base","name":"Moon Base","repo":"/Users/ada/GlassGames/moon","github":null,"local":true,"lastActivity":null,"lastOpened":"2026-12-14T13:20:00.000Z","current":false,"thumbnail":null,"thumbnailKind":null,"hero":"scene/dome","settings":{"theme":"ember","layout":"verbose","tab":"claims","default":true,"bypass":false}}],"current":"ember-drake"}"#), key: "games")
+            check(list.count == 2 && list[0].current && !list[1].current, "the games list decodes, with the current one marked")
+            check(list[0].where_ == "example-org/ember-drake" && list[1].where_ == "moon", "a GitHub game shows its repo, a local one its folder's name")
+            check(list[1].settings.theme == "ember" && list[1].settings.default == true && list[1].settings.bypass == false && list[0].settings.theme == nil, "a game's own settings decode, and unset ones are nil")
+            check(list[1].hero == "scene/dome" && list[1].thumbnail == nil, "a game with no picture drawn yet has no path")
+            let now = Manage.date("2026-12-14T15:17:14.000Z")!
+            check(Manage.activity(list[0], now: now) == "Last activity 2 hours ago", "last activity reads as a person says it")
+            check(Manage.activity(list[1], now: now) == "No activity yet", "a game with no commit yet says so")
+            check(Manage.date("2026-12-14T13:17:14Z") != nil && Manage.date("nope") == nil && Manage.date(nil) == nil, "ISO times with and without fractions read; nothing else does")
+            check(Manage.initials("Ember Drake") == "ED" && Manage.initials("moon") == "MO" && Manage.initials("  ") == "GG" && Manage.initials("Sky-Fort II") == "SF", "initials for a placeholder")
+            let opts = try Manage.decode(Manage.GameOptions.self, obj(##"{"game":"ember-drake","settings":{},"options":{"layouts":["minimal","standard","verbose"],"windows":["half","full"],"tabs":[{"id":"overview","label":"Overview"}],"themes":[{"id":"slate","label":"Slate","blurb":"the studio's own","swatch":["#171A22","#7792C6","#E8ECF4"]}],"agents":[{"id":"claude","label":"Claude Code","installed":true}]}}"##), key: "options")
+            check(opts.themes.first?.swatch.count == 3 && opts.agents.first?.installed == true && opts.tabs.first?.id == "overview", "the options a settings sheet offers decode")
+            let assets = try Manage.decode([Manage.AssetThumb].self, obj(#"{"game":"moon-base","hero":null,"assets":[{"key":"scene/dome","kind":"scene","name":"Moon dome","path":"/t/a.png"}]}"#), key: "assets")
+            check(assets.first?.id == "scene/dome" && assets.first?.kind == "scene", "an asset's small picture decodes")
+        } catch {
+            check(false, "the games decode: \(error)")
+        }
+
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

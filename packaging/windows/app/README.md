@@ -41,6 +41,22 @@ Mac's (`GG_SIDE`, `GG_STATE`, `GG_MANAGE`, `GG_MANAGE_FRESH`, `GG_ENGINE`, `GG_P
 `GG_SIZE=WxH`). The web view draws a placeholder. A snapshot needs a signed-in desktop; over SSH, run `tools/snapshots.ps1` as a
 scheduled task in the user's session (`schtasks /Create /IT /SC ONCE ...`, then `/Run`, then `/Delete`).
 
+## The tabs
+
+A host sees Games, Engine, Invites, Join requests, People, Studio and Settings; someone who joined a studio sees Engine, Studio and Settings and starts on Studio
+(`ViewModels/ManageModel.cs`: `Sections.Host`, `Sections.Joined`; the contract is `docs/studio-manager.md`, checked by `test/studio_manager_parity.test.ts`).
+
+- **Games** (`Views/GamesView.cs`, `ViewModels/ManageGames.cs`, `Manage/Games.cs`): a card for each game, its Game Settings panel and the Add a game panel (a folder, a
+  GitHub repo, a new GitHub repo, a new local game; `Views/GitHubPicker.cs`), all through `ggd games ... --json`. The "Connect your coding agent" card shows at the top when setup left it open.
+- **Engine** (`Views/ManageView.cs` `EnginePane`, `Views/DeliveryRows.cs`, `ViewModels/EngineTab.cs`): buy or unlock; once bought, the key card (only just after a
+  license is saved), License, Engine, Coding agent and the actions. Pressing the sidebar badge opens it. **Buying installs it**: a newly saved, different license opens this
+  tab and runs `ggd engine install --yes --mcp --json` (or `register --yes`) by itself (`EngineTab.Decide`); never at launch, on a reload or a renewal.
+  ggd's answer is its last stdout line that begins with `{`, parsed whole (`GgdAnswer`).
+
+Snapshots of both: `tools/snapshots.ps1 -Set tabs`. Games: `GG_MANAGE=games`, plus `GG_AGENT=1` (the agent card), `GG_ADD=working|taken|access|network|org|auth` (cards in progress or failed),
+`GG_GAME_SETTINGS=my-game`, `GG_GAME_ADD=folder|new|github` with `GG_GH=fetching|missing|signedout|signingin|ready|create`, and `GG_GAMES_DIR=` a folder of ggd's own answers
+(`list.json`, `settings-ID.json`, `assets-ID.json`). Engine: `GG_MANAGE=engine` with `GG_ENGINE=notbought|justbought|installed|update|noagent|failed|member|ended` (the Mac's names).
+
 ## Installing
 
 The app ships in the Windows installer (`../glassgames.wxs`, the per-user MSI; `../setup.wxs`, GlassGames Setup around it).

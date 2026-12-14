@@ -34,6 +34,22 @@ public static class Demo
             m.GhOwners = ["example", "example-studio"];
             if (GgEnv.Get("GG_REPO") == "new") { m.A.NewRepo = true; m.A.NewRepoName = "my-next-game"; }
         }
+        // GG_GH=fetching|missing|signedout|signingin|ready|create: the Add a game panel's GitHub page.
+        if (GgEnv.NonEmpty("GG_GH") is { } gh)
+        {
+            m.GhRepos = [new("example-studio/star-fall", true, "A small platformer about a falling star"), new("example/moon-harbor", false, "Co-op harbor builder"), new("example/sketches", false, null), new("example-studio/tiny-tactics", true, "Turn-based, 8 by 8")];
+            m.GhOwners = ["example", "example-studio"];
+            m.Gh = gh switch
+            {
+                "fetching" => SetupModel.GitHubState.Unknown,
+                "missing" => SetupModel.GitHubState.Missing,
+                "signedout" => SetupModel.GitHubState.SignedOut,
+                "signingin" => SetupModel.GitHubState.SigningIn,
+                _ => SetupModel.GitHubState.Ready,
+            };
+            if (gh == "signingin") m.GhCode = "A1B2-C3D4";
+            if (gh == "missing") m.GhNote = null;
+        }
         m.A.HostLine = m.A.GameKind == "github" ? null : "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game";
         m.A.JoinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123";
         m.A.CloneDir = Path.Combine(GgEnv.Home, "Developer");

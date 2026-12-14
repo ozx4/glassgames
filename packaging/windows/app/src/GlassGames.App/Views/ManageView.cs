@@ -16,9 +16,10 @@ namespace GlassGames.App;
 internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel um, EngineFoot foot, GlassGames.Updates.UpdateModel updates)
 {
     private CancellationTokenSource? _poll;
+    private readonly GamesView _games = new(mm, setup);
 
     private bool Joined => setup.A.Side == Setup.Side.Join;
-    private IReadOnlyList<Section> Sections => Joined ? [Section.Studio, Section.Settings] : [Section.Invites, Section.Requests, Section.People, Section.Studio, Section.Settings];
+    private IReadOnlyList<Section> Sections => Joined ? ViewModels.Sections.Joined : ViewModels.Sections.Host;
     private Section Current => Sections.Contains(mm.Section) ? mm.Section : Section.Studio;
 
     /// <summary>The first look at each section the person is shown, and the requests polled while they are on screen.</summary>
@@ -45,6 +46,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
             _poll = new CancellationTokenSource();
             _ = mm.PollRequestsAsync(_poll.Token);
         }
+        else if (s == Section.Engine) _ = um.RefreshEngineAsync();
         else if (!(Joined && s == Section.Studio)) _ = mm.RefreshAsync(s);
     }
 
@@ -67,16 +69,11 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         col.RowDefinitions.Add(new RowDefinition());
         var top = new StackPanel();
         if (UpdateBanner(root) is { } banner) top.Children.Add(banner);
-        if (um.Note is { } n)
-        {
-            var card = LicenseCard(n);
-            card.Margin = new Thickness(28, 22, 28, 0);
-            top.Children.Add(card);
-            G.FadeIn(card, 400);
-        }
         col.Children.Add(top);
         var section = Current switch
         {
+            Section.Games => Pane(Section.Games, "What you're working on. Open a game in the studio, or set how it opens.", Scroll(_games.Content()), fill: true),
+            Section.Engine => EnginePane(root),
             Section.Invites => Invites(),
             Section.Requests => Requests(),
             Section.People => People(root),
@@ -85,6 +82,12 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         };
         Grid.SetRow(section, 1);
         col.Children.Add(section);
+        // Game Settings and Add a game: inset panels over the Games tab.
+        if (Current == Section.Games && _games.Panel() is { } panel)
+        {
+            Grid.SetRowSpan(panel, 2);
+            col.Children.Add(panel);
+        }
         Grid.SetColumn(col, 2);
         g.Children.Add(col);
         return g;
@@ -103,10 +106,11 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
             keys.Children.Add(G.Key("What's new", () => _ = ShowNotes(root), G.KeyKind.Compact));
             keys.Children.Add(G.Key("Not now", updates.NotNow, G.KeyKind.Quiet));
             keys.Children.Add(G.Key("Update", () => _ = updates.UpdateAsync(GlassGames.Updates.UpdateInstaller.CantSelfUpdate(Environment.ProcessPath ?? "", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))), G.KeyKind.Silver));
-            body = Parts.Cols("auto * auto", G.Icon("\uE896", 14, G.Ink2), G.Text($"GlassGames {updates.Version} is available", 13, G.Ink, semibold: true), keys);
-            ((FrameworkElement)body.Children[0]).Margin = new Thickness(0, 0, 10, 0);
-            ((FrameworkElement)body.Children[0]).VerticalAlignment = VerticalAlignment.Center;
-            ((FrameworkElement)body.Children[1]).VerticalAlignment = VerticalAlignment.Center;
+            var row = Parts.Cols("auto * auto", G.Icon("\uE896", 14, G.Ink2), G.Text($"GlassGames {updates.Version} is available", 13, G.Ink, semibold: true), keys);
+            ((FrameworkElement)row.Children[0]).Margin = new Thickness(0, 0, 10, 0);
+            ((FrameworkElement)row.Children[0]).VerticalAlignment = VerticalAlignment.Center;
+            ((FrameworkElement)row.Children[1]).VerticalAlignment = VerticalAlignment.Center;
+            body = row;
         }
         else
         {
@@ -135,11 +139,13 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
 
     private static string Glyph(Section s) => s switch
     {
-        Section.Invites => "",
-        Section.Requests => "",
-        Section.People => "",
-        Section.Studio => "",
-        _ => "",
+        Section.Games => "\uE7FC",
+        Section.Engine => "\uE945",
+        Section.Invites => "\uE715",
+        Section.Requests => "\uE8FA",
+        Section.People => "\uE716",
+        Section.Studio => "\uE80F",
+        _ => "\uE713",
     };
 
     private FrameworkElement Sidebar()
@@ -367,7 +373,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     private FrameworkElement Studio()
     {
         var s = new StackPanel { Spacing = 16 };
-        if (!Joined && setup.AgentCardOpen) s.Children.Add(ConnectAgent());
+        if (!Joined && setup.AgentCardOpen) s.Children.Add(GamesView.ConnectAgentCard(setup));
         if (!Joined && setup.Report?.StandUp == true) s.Children.Add(BuildWithAgent());
         if (Joined)
         {
@@ -392,21 +398,6 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     {
         var dot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = warn ? G.Amber : G.Sage, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 7, 9, 0) };
         return Parts.Cols("auto *", dot, text);
-    }
-
-    /// <summary>Setup finishes without it, so the coding agent is offered here: Add to Claude Code changes the person's own Claude config, so it waits for this click.</summary>
-    private FrameworkElement ConnectAgent()
-    {
-        var busy = setup.Running == "agent";
-        var texts = Parts.VStack(3, G.Text("Connect your coding agent", 13, G.Ink, semibold: true),
-            G.Text("Add GlassGames to Claude Code, so your agent can look at the art, run the checks, and invite people for you.", 12, G.Ink2, wrap: true));
-        if (setup.AgentNote is { } note) texts.Children.Add(G.Text(note, 11.5, G.Amber, wrap: true));
-        texts.Margin = new Thickness(14, 0, 14, 0);
-        texts.VerticalAlignment = VerticalAlignment.Center;
-        var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        keys.Children.Add(G.Key("Not now", () => _ = setup.DismissAgentAsync(), G.KeyKind.Quiet, !busy));
-        keys.Children.Add(G.Key(busy ? "Adding…" : "Add to Claude Code", () => _ = setup.ConnectAgentAsync(), G.KeyKind.Compact, !busy));
-        return G.Raised(Parts.Cols("auto * auto", G.MetalTile("\uE71B", 36), texts, keys), 14, pad: new Thickness(16));
     }
 
     private FrameworkElement BuildWithAgent()
@@ -473,6 +464,121 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         return Pane(Section.Settings, "How your workspace opens. Each change is saved as you make it.", content, fill: true);
     }
 
+    // MARK: Engine
+
+    private FrameworkElement EnginePane(XamlRoot root)
+    {
+        var s = new StackPanel { Spacing = 16 };
+        var bought = um.EngineUnlocked;
+        // The key card shows only here, and only just after a license was saved.
+        if (um.Note is { } n && bought)
+        {
+            var card = LicenseCard(n);
+            s.Children.Add(card);
+            G.FadeIn(card, 400);
+        }
+        if (um.Error is { } err && !um.PanelOpen && !bought) s.Children.Add(Parts.Warn(err));
+        if (bought) s.Children.Add(Bought());
+        else if (um.Ended is { } ended) s.Children.Add(EndedCard(ended));
+        else s.Children.Add(NotBought());
+        return Pane(Section.Engine, "A game engine your coding agent drives, start to finish.", Scroll(s), fill: true);
+    }
+
+    private FrameworkElement NotBought()
+    {
+        var s = new StackPanel { Spacing = 10 };
+        var points = new StackPanel { Spacing = 8 };
+        foreach (var text in new[] { "Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "Isometric math and a renderer, with scenes as data" })
+        {
+            var i = G.Icon("\uE73E", 12, G.Sage);
+            i.HorizontalAlignment = HorizontalAlignment.Center;
+            var t = G.Text(text, 13, G.Ink);
+            t.Margin = new Thickness(10, 0, 0, 0);
+            points.Children.Add(Parts.Cols("18 *", i, t));
+        }
+        s.Children.Add(G.TwoTone("GlassGames ", "Engine", 16));
+        s.Children.Add(points);
+        s.Children.Add(G.Text("$5, once.", 14, G.Gold, semibold: true));
+        var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 4, 0, 0) };
+        keys.Children.Add(G.Key("Buy GlassGames Engine", () => um.Open(Plan.Engine), G.KeyKind.Silver));
+        keys.Children.Add(G.Key("Become a member", () => um.Open(Plan.Annual), G.KeyKind.Graphite));
+        s.Children.Add(keys);
+        var chev = G.Icon(um.ShowPaste ? "\uE70D" : "\uE76C", 10, G.Ink2);
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { chev, G.Text("I have a license", 12.5, G.Ink2) } };
+        var have = new StackPanel { Spacing = 10 };
+        have.Children.Add(G.Key(head, () => { um.ShowPaste = !um.ShowPaste; um.Notify(); }, G.KeyKind.Quiet));
+        if (um.ShowPaste)
+        {
+            var box = Parts.Field(um.Paste, "gge1.… or ggm1.…", v => um.Paste = v, mono: true, size: 12, fg: G.Sage, multiline: true);
+            box.MinHeight = 44;
+            box.MaxHeight = 90;
+            have.Children.Add(G.Well(box, 10, new Thickness(10)));
+            var unlock = G.Key("Unlock", () => um.Unlock(um.Paste), G.KeyKind.Graphite);
+            unlock.HorizontalAlignment = HorizontalAlignment.Left;
+            have.Children.Add(unlock);
+            if (um.Error is { } e) have.Children.Add(Parts.Warn(e));
+        }
+        s.Children.Add(have);
+        return G.Raised(s, 14, pad: new Thickness(18));
+    }
+
+    private FrameworkElement Section_(string title, UIElement body)
+    {
+        var s = new StackPanel { Spacing = 8 };
+        s.Children.Add(DeliveryRows.Head(title.ToUpperInvariant()));
+        s.Children.Add(body);
+        return s;
+    }
+
+    private FrameworkElement Bought()
+    {
+        var col = new StackPanel { Spacing = 14 };
+
+        var license = new StackPanel { Spacing = 8 };
+        if (um.Member is { } m)
+        {
+            license.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
+            license.Children.Add(G.Text($"{(m.Plan == "annual" ? "Annual" : "Monthly")} plan. {(um.Stopping ? "Ends" : "Renews")} {Words.Date(m.Ends)}", 12.5, G.Ink2));
+            if (um.RenewalNote is { } rn) license.Children.Add(G.Text(rn, 12, G.Amber, wrap: true));
+        }
+        else if (um.Engine is { } e)
+        {
+            license.Children.Add(G.TwoTone("GlassGames ", "Engine", 14));
+            license.Children.Add(G.Text($"Purchase {e.Purchase}, {Words.Date(e.Date)}", 12.5, G.Ink2));
+        }
+        col.Children.Add(G.Raised(Section_("License", license), 14, pad: new Thickness(16)));
+
+        var engine = new StackPanel { Spacing = 8 };
+        DeliveryRows.Engine(um, engine);
+        col.Children.Add(G.Raised(Section_("Engine", engine), 14, pad: new Thickness(16)));
+
+        var agent = new StackPanel { Spacing = 8 };
+        DeliveryRows.Agent(um, agent);
+        col.Children.Add(G.Raised(Section_("Coding agent", agent), 14, pad: new Thickness(16)));
+
+        var keys = new StackPanel { Spacing = 8 };
+        DeliveryRows.Billing(um, keys);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        if (um.Member is null && um.Engine is not null) row.Children.Add(G.Key("Become a member", () => um.Open(Plan.Annual), G.KeyKind.Graphite));
+        row.Children.Add(G.Key(um.Member is not null ? "Remove membership" : "Remove license", () => { if (um.Member is not null) um.RemoveMembership(); else um.Remove(); }, G.KeyKind.Quiet));
+        keys.Children.Add(row);
+        col.Children.Add(keys);
+        return col;
+    }
+
+    /// <summary>A membership that ended: only its License row, Renew membership and Remove membership.</summary>
+    private FrameworkElement EndedCard(Membership.Payload ended)
+    {
+        var s = new StackPanel { Spacing = 10 };
+        s.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
+        s.Children.Add(G.Text($"Your membership ended on {Words.Date(ended.Ends)}.", 12.5, G.Ink2, wrap: true));
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        row.Children.Add(G.Key("Renew membership", () => um.Open(Plan.Annual), G.KeyKind.Silver));
+        row.Children.Add(G.Key("Remove membership", um.RemoveMembership, G.KeyKind.Quiet));
+        s.Children.Add(row);
+        return G.Raised(Section_("License", s), 14, pad: new Thickness(16));
+    }
+
     // MARK: The key, in the window
 
     private FrameworkElement LicenseCard(LicenseNote note)
@@ -483,7 +589,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         head.Children.Add(G.Text(member ? "Welcome, member" : "You're all set", 16, G.Ink, semibold: true));
         if (member && note.MemberPlan is { } p && note.Ends is { } d)
             head.Children.Add(G.Text($"{p} plan, renews {Words.Date(d)}", 12.5, G.Ink2));
-        var x = G.Bare(new Grid { Width = 24, Height = 24, Children = { G.Icon("", 9.5, G.Ink2) } }, um.DismissNote, 12);
+        var x = G.Bare(new Grid { Width = 24, Height = 24, Children = { G.Icon("\uE711", 9.5, G.Ink2) } }, um.DismissNote, 12);
         ((FrameworkElement)((Grid)((Button)x).Content).Children[0]).HorizontalAlignment = HorizontalAlignment.Center;
         var top = Parts.Cols("* auto", head, x);
         var key = G.Text(note.Key, 11, G.Sage, mono: true, wrap: true);
@@ -495,8 +601,6 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         copy.Margin = new Thickness(10, 0, 0, 0);
         var well = G.Well(Parts.Cols("* auto", key, copy), 10, new Thickness(12));
         var s = Parts.VStack(12, top, well, G.Text("We also emailed this to you.", 12, G.Ink3));
-        DeliveryRows.Engine(um, s);
-        DeliveryRows.Billing(um, s);
         var card = G.Raised(s, 14, pad: new Thickness(16));
         // The card's gold rim.
         return new Border { CornerRadius = new CornerRadius(15), BorderBrush = G.Br(0xf0c15c, 0.5), BorderThickness = new Thickness(1), Child = card };

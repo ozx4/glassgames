@@ -98,15 +98,32 @@ interface FoundFile {
   mtime: number;
 }
 
-export function walk(root: string, notes: string[]): { files: FoundFile[]; seen: number } {
+/** A folder's entries, sorted, but at most `max` of them read: a folder with millions of files can't stall the scan. */
+export function readDirCapped(dir: string, max = 5000): fs.Dirent[] {
+  const out: fs.Dirent[] = [];
+  const d = fs.opendirSync(dir);
+  try {
+    for (let e = d.readSync(); e && out.length < max; e = d.readSync()) out.push(e);
+  } finally {
+    d.closeSync();
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function walk(root: string, notes: string[], deadline = Infinity): { files: FoundFile[]; seen: number } {
   const out: FoundFile[] = [];
   let seen = 0;
   let stopped = false;
   const go = (dir: string, depth: number) => {
     if (stopped || depth > LIMITS.depth) return;
+    if (Date.now() > deadline) {
+      if (!stopped) notes.push("stopped looking through folders: out of time");
+      stopped = true;
+      return;
+    }
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      entries = readDirCapped(dir);
     } catch {
       return;
     }
@@ -274,8 +291,18 @@ function findSystemFont(name: string): string | undefined {
   return undefined;
 }
 
+/** The text of the first `<name>…</name>` in an XML document, found with plain searches (a pattern with `\s*` around a lazy group is slow on long runs of spaces). */
+export function tagText(xml: string, name: string): string | undefined {
+  const low = xml.slice(0, 200_000).toLowerCase();
+  const open = low.indexOf(`<${name.toLowerCase()}>`);
+  if (open < 0) return undefined;
+  const from = open + name.length + 2;
+  const close = low.indexOf(`</${name.toLowerCase()}>`, from);
+  return close < 0 ? undefined : xml.slice(from, close).trim();
+}
+
 export function parseSpriteFont(xml: string): { fontName: string; size: number; style: string } | undefined {
-  const get = (t: string) => new RegExp(`<${t}>\\s*([^<]*?)\\s*</${t}>`, "i").exec(xml)?.[1];
+  const get = (t: string) => tagText(xml, t);
   const fontName = get("FontName");
   if (!fontName) return undefined;
   return { fontName: clean(fontName, 80), size: Number(get("Size")) || 12, style: clean(get("Style") ?? "Regular", 30) };
@@ -285,9 +312,9 @@ export function parseSpriteFont(xml: string): { fontName: string; size: number; 
 export function parseMgcb(text: string): { file: string; importer?: string; processor?: string }[] {
   const out: { file: string; importer?: string; processor?: string }[] = [];
   let cur: { file: string; importer?: string; processor?: string } | undefined;
-  for (const l of text.split(/\r?\n/)) {
-    const b = /^#begin\s+(.+?)\s*$/.exec(l);
-    if (b) out.push((cur = { file: b[1] }));
+  for (const l of text.slice(0, 2_000_000).split(/\r?\n/, 20_000)) {
+    const b = l.startsWith("#begin") ? l.slice(6).trim() : "";
+    if (b) out.push((cur = { file: b.slice(0, 300) }));
     else if (cur && l.startsWith("/importer:")) cur.importer = l.slice(10).trim();
     else if (cur && l.startsWith("/processor:")) cur.processor = l.slice(11).trim();
   }
@@ -395,7 +422,7 @@ function readEntry(f: FoundFile, ctx: { fonts: Map<string, FoundFile>; root: str
     try {
       if (f.size > LIMITS.fileBytes) throw new Error("file too big to read");
       const raw = fs.readFileSync(f.abs);
-      const mesh = f.ext === "obj" ? parseObj(raw.toString("utf8")) : parseGltf(f.abs, raw);
+      const mesh = f.ext === "obj" ? parseObj(raw.toString("utf8")) : parseGltf(f.abs, raw, { root: ctx.root, maxBytes: LIMITS.fileBytes });
       const img = renderMesh(mesh, 128);
       if (img) return { entry: { kind: "model", name: clean(`${base} · ${mesh.colors.length.toLocaleString("en-US")} triangles`), frames: [img], secs: 0.1, loop: true }, stat: "model" };
     } catch {
@@ -546,11 +573,14 @@ export interface ScanOptions {
   shot?: string;
   /** Skip the on-disk cache. */
   noCache?: boolean;
+  /** How long the scan may take in all (ms); what isn't read by then is left out and said so. */
+  budgetMs?: number;
 }
 
 export function scanRepo(root: string, opts: ScanOptions = {}): ScanResult {
   const notes: string[] = [];
-  const { files, seen } = walk(root, notes);
+  const deadline = Date.now() + (opts.budgetMs ?? 40_000);
+  const { files, seen } = walk(root, notes, deadline);
   const stats: ScanStats = { files: seen, images: 0, sheets: 0, animated: 0, fonts: 0, audio: 0, models: 0, listed: 0, mgcb: 0, fromCache: 0 };
 
   // The font files, by file name, so a .spritefont finds the TTF it names; those TTFs are shown with their spritefont.
@@ -579,17 +609,20 @@ export function scanRepo(root: string, opts: ScanOptions = {}): ScanResult {
     }
   }
 
-  const cachePath = !opts.noCache && fs.statSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory() ? path.join(root, ".git", "ggd-scan-cache.json") : undefined;
+  const gitDir = path.join(root, ".git");
+  const cachePath = !opts.noCache && fs.lstatSync(gitDir, { throwIfNoEntry: false })?.isDirectory() && !fs.lstatSync(path.join(gitDir, "ggd-scan-cache.json"), { throwIfNoEntry: false })?.isSymbolicLink() ? path.join(gitDir, "ggd-scan-cache.json") : undefined;
   let cache: { rev: number; files: Record<string, CacheEntry> } = { rev: SCANNER_REV, files: {} };
   try {
     if (cachePath) {
-      const c = JSON.parse(fs.readFileSync(cachePath, "utf8")) as typeof cache;
-      if (c.rev === SCANNER_REV && c.files) cache = c;
+      if (fs.statSync(cachePath).size < 64 << 20) {
+        const c = JSON.parse(fs.readFileSync(cachePath, "utf8")) as typeof cache;
+        if (c && c.rev === SCANNER_REV && c.files && typeof c.files === "object" && !Array.isArray(c.files)) cache = c;
+      }
     }
   } catch {
     // no cache yet
   }
-  const nextCache: typeof cache = { rev: SCANNER_REV, files: {} };
+  const nextCache: typeof cache = { rev: SCANNER_REV, files: Object.create(null) };
 
   const counts: Record<string, number> = { image: 0, font: 0, audio: 0, model: 0 };
   const over: Record<string, number> = { image: 0, font: 0, audio: 0, model: 0 };
@@ -597,21 +630,35 @@ export function scanRepo(root: string, opts: ScanOptions = {}): ScanResult {
   let pixels = 0;
   let pixelsCut = 0;
   const ctx = { fonts, root };
+  let timedOut = 0;
   for (const f of files) {
     if (covered.has(f.rel)) continue;
+    if (Date.now() > deadline) {
+      timedOut++;
+      continue;
+    }
     const kind = kindOf(f.ext)!;
     if (counts[kind] >= LIMITS.perKind[kind]) {
       over[kind]++;
       continue;
     }
     const sig = `${f.size}:${f.mtime}`;
-    const hit = cache.files[f.rel];
-    let entry: Omit<Entry, "rel">;
-    let stat: CacheEntry["stat"];
-    if (hit && hit.sig === sig && hit.kind === kind) {
-      (entry = { kind, name: hit.name, frames: hit.frames.map(unzip), secs: hit.secs, loop: hit.loop }), (stat = hit.stat);
-      stats.fromCache++;
-    } else {
+    // A cache entry that isn't what the scanner wrote (a damaged or planted file) is ignored.
+    let hit: CacheEntry | undefined = Object.hasOwn(cache.files, f.rel) ? cache.files[f.rel] : undefined;
+    let entry: Omit<Entry, "rel"> | undefined;
+    let stat: CacheEntry["stat"] = "image";
+    if (hit && hit.sig === sig && hit.kind === kind && Array.isArray(hit.frames) && typeof hit.name === "string") {
+      try {
+        entry = { kind, name: clean(hit.name), frames: hit.frames.map(unzip), secs: Number(hit.secs) || 0.1, loop: hit.loop !== false };
+        if (!entry.frames.length || entry.frames.some((fr) => !(fr.w > 0 && fr.h > 0 && fr.rgba.length === fr.w * fr.h * 4))) throw new Error("bad entry");
+        stat = hit.stat;
+        stats.fromCache++;
+      } catch {
+        entry = undefined;
+        hit = undefined;
+      }
+    } else hit = undefined;
+    if (!entry) {
       ({ entry, stat } = readEntry(f, ctx));
       // A spritefont's picture depends on another file (its TTF), so it is drawn again each time (cheap).
       if (stat !== "font" || f.ext !== "spritefont") nextCache.files[f.rel] = { sig, kind: entry.kind, name: entry.name, secs: entry.secs, loop: entry.loop, frames: entry.frames.map(zip), stat };
@@ -639,6 +686,7 @@ export function scanRepo(root: string, opts: ScanOptions = {}): ScanResult {
       else stats.audio++;
     }
   }
+  if (timedOut) notes.push(`${timedOut} files not read: out of time`);
   for (const k of ["image", "font", "audio", "model"] as const) if (over[k]) notes.push(`${over[k]} more ${k === "audio" ? "audio files" : k === "model" ? "models" : `${k}s`} not shown (cap ${LIMITS.perKind[k]})`);
   if (pixelsCut) notes.push(`${pixelsCut} more assets not shown (picture budget)`);
 
@@ -654,7 +702,12 @@ export function scanRepo(root: string, opts: ScanOptions = {}): ScanResult {
   if (cachePath && !opts.noCache) {
     try {
       const text2 = JSON.stringify(nextCache);
-      if (text2.length < 48 << 20) fs.writeFileSync(cachePath, text2);
+      if (text2.length < 48 << 20) {
+        // A new file renamed into place, so a reader never sees half of it.
+        const tmp = `${cachePath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, text2, { mode: 0o600 });
+        fs.renameSync(tmp, cachePath);
+      }
     } catch {
       // a read-only repo: no cache
     }
@@ -670,7 +723,7 @@ function findFiles(root: string, lower: string): string[] {
     if (depth > 6 || out.length > 20) return;
     let list: fs.Dirent[];
     try {
-      list = fs.readdirSync(dir, { withFileTypes: true });
+      list = readDirCapped(dir);
     } catch {
       return;
     }

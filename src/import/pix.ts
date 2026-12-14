@@ -13,6 +13,9 @@ export interface Img {
 
 /** The largest picture a decoder will make (16 megapixels): a hostile or huge file can't take the machine's memory. */
 export const MAX_PIXELS = 16 << 20;
+/** The biggest canvas of an animated format, and the most bytes all its frames may take together. */
+export const MAX_ANIM_PIXELS = 4 << 20;
+export const MAX_FRAME_BYTES = 96 << 20;
 
 export function blank(w: number, h: number, fill?: [number, number, number, number]): Img {
   if (w < 1 || h < 1 || w * h > MAX_PIXELS) throw new Error(`a ${w} by ${h} picture is out of range`);
@@ -80,6 +83,12 @@ export function decodePng(b: Buffer): Img {
     }
   }
   const img = blank(w, h);
+  if (depth === 8 && (color === 6 || color === 2)) {
+    // The usual case: a straight copy.
+    if (color === 6) img.rgba.set(data);
+    else for (let i = 0, o = 0; i < w * h; i++, o += 4) img.rgba.set([data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 255], o);
+    return img;
+  }
   const max = (1 << Math.min(depth, 8)) - 1;
   const sample = (y: number, x: number, ch: number): number => {
     const idx = x * channels + ch;
@@ -126,7 +135,7 @@ export function decodeGif(b: Buffer): Gif {
   if (b.toString("latin1", 0, 3) !== "GIF") throw new Error("not a GIF");
   const W = b.readUInt16LE(6);
   const H = b.readUInt16LE(8);
-  if (!W || !H || W * H > MAX_PIXELS) throw new Error("GIF size out of range");
+  if (!W || !H || W * H > MAX_ANIM_PIXELS) throw new Error("GIF size out of range");
   const flags = b[10];
   let at = 13;
   let global: Buffer | undefined;
@@ -141,7 +150,7 @@ export function decodeGif(b: Buffer): Gif {
   let delay = 0.1;
   let transparent = -1;
   let disposal = 0;
-  while (at < b.length && frames.length < 256) {
+  while (at < b.length && frames.length < 256 && (frames.length + 1) * W * H * 4 <= MAX_FRAME_BYTES) {
     const t = b[at++];
     if (t === 0x3b) break;
     if (t === 0x21) {
@@ -332,8 +341,9 @@ export function decodeJpeg(b: Buffer): Img {
     } else if (m === 0xc0 || m === 0xc1) {
       H = seg.readUInt16BE(1);
       W = seg.readUInt16BE(3);
-      if (seg[0] !== 8 || !W || !H || W * H > MAX_PIXELS) throw new Error("JPEG size out of range");
+      if (seg[0] !== 8 || !W || !H || W * H > 4 << 20 || seg[5] < 1 || seg[5] > 4) throw new Error("JPEG size out of range");
       comps = [];
+      for (let i = 0; i < seg[5]; i++) if (!(seg[7 + i * 3] >> 4) || (seg[7 + i * 3] >> 4) > 4 || !(seg[7 + i * 3] & 15) || (seg[7 + i * 3] & 15) > 4) throw new Error("bad JPEG sampling");
       for (let i = 0; i < seg[5]; i++) comps.push({ id: seg[6 + i * 3], h: seg[7 + i * 3] >> 4, v: seg[7 + i * 3] & 15, tq: seg[8 + i * 3], dc: 0, ac: 0, pred: 0, bw: 0, bh: 0 });
     } else if (m === 0xc2 || (m >= 0xc3 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc)) throw new Error("progressive or arithmetic JPEG");
     else if (m === 0xdd) restart = seg.readUInt16BE(0);
@@ -482,20 +492,25 @@ export function decodeAseprite(b: Buffer): Ase {
   const H = b.readUInt16LE(10);
   const depth = b.readUInt16LE(12);
   const transparentIndex = b[28];
-  if (!W || !H || W * H > MAX_PIXELS || (depth !== 32 && depth !== 8 && depth !== 16)) throw new Error("unsupported Aseprite file");
+  if (!W || !H || W * H > MAX_ANIM_PIXELS || (depth !== 32 && depth !== 8 && depth !== 16)) throw new Error("unsupported Aseprite file");
   const pal = new Uint8Array(256 * 4);
   const layers: { visible: boolean; opacity: number }[] = [];
   const frames: Img[] = [];
   const delays: number[] = [];
   let at = 128;
-  for (let f = 0; f < Math.min(nFrames, 512); f++) {
+  const maxFrames = Math.max(1, Math.min(512, Math.floor(MAX_FRAME_BYTES / (W * H * 4))));
+  for (let f = 0; f < Math.min(nFrames, maxFrames); f++) {
+    if (at + 16 > b.length) break;
     const size = b.readUInt32LE(at);
-    const chunks = b.readUInt16LE(at + 6) || b.readUInt32LE(at + 12);
+    if (size < 16) break;
+    const chunks = Math.min(4096, b.readUInt16LE(at + 6) || b.readUInt32LE(at + 12));
     delays.push((b.readUInt16LE(at + 8) || 100) / 1000);
     let c = at + 16;
     const img = blank(W, H);
     for (let i = 0; i < chunks && c + 6 <= at + size; i++) {
+      if (c + 6 > b.length) break;
       const clen = b.readUInt32LE(c);
+      if (clen < 6 || c + clen > b.length) break;
       const type = b.readUInt16LE(c + 4);
       const body = b.subarray(c + 6, c + clen);
       if (type === 0x2004) layers.push({ visible: (body.readUInt16LE(0) & 1) === 1, opacity: body[10] ?? 255 });

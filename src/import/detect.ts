@@ -3,7 +3,8 @@
 // game's own code.
 import fs from "node:fs";
 import path from "node:path";
-import { SKIP_DIRS } from "./scan.ts";
+import { heading } from "./data.ts";
+import { readDirCapped, SKIP_DIRS, tagText } from "./scan.ts";
 
 export interface GameInfo {
   name?: string;
@@ -40,7 +41,7 @@ export function listRepo(root: string): RepoFile[] {
     if (depth > 10 || out.length >= MAX_FILES) return;
     let list: fs.Dirent[];
     try {
-      list = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      list = readDirCapped(dir);
     } catch {
       return;
     }
@@ -81,13 +82,13 @@ const text = (s: string, max: number): string => s.replace(/[\p{Cc}\p{Cf}\p{Cs}\
 
 /** A README's title (the first heading) and the first paragraph after it, as plain text. */
 export function readmeSummary(md: string): { title?: string; description?: string } {
-  const lines = md.replace(/\r/g, "").split("\n");
+  const lines = md.replace(/\r/g, "").split("\n", 400).map((l) => (l.length > 2000 ? l.slice(0, 2000) : l).trimEnd());
   let title: string | undefined;
   let i = 0;
   for (; i < lines.length; i++) {
-    const m = /^#\s+(.+?)\s*#*\s*$/.exec(lines[i]);
-    if (m) {
-      title = text(m[1].replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, ""), 80);
+    const m = heading(lines[i]);
+    if (m && m.level === 1) {
+      title = text(m.text.slice(0, 300).replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, ""), 80);
       i++;
       break;
     }
@@ -106,7 +107,7 @@ export function readmeSummary(md: string): { title?: string; description?: strin
     }
     para.push(l);
   }
-  const plain = text(para.join(" ").replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_]{1,2}([^*_]+)[*_]{1,2}/g, "$1").replace(/`([^`]*)`/g, "$1"), 600);
+  const plain = text(para.join(" ").slice(0, 1500).replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_]{1,2}([^*_]+)[*_]{1,2}/g, "$1").replace(/`([^`]*)`/g, "$1"), 600);
   // The first sentences, up to about 200 characters.
   let desc = "";
   for (const s of plain.split(/(?<=[.!?])\s+/)) {
@@ -207,8 +208,8 @@ export function detectGame(root: string, listed?: RepoFile[]): GameInfo {
   const csName = (() => {
     // The game project: the one that builds an executable and isn't a test project.
     const exe = projects.find((p) => /<OutputType>\s*(Win)?Exe/i.test(p.text) && !/test/i.test(p.rel));
-    const m = exe && /<AssemblyName>\s*([^<]+?)\s*</.exec(exe.text);
-    return m?.[1] ?? (exe ? path.basename(exe.rel).replace(/\.\w+proj$/, "") : sln ? path.basename(sln.rel).replace(/\.slnx?$/, "") : undefined);
+    const m = exe && tagText(exe.text, "AssemblyName");
+    return m ?? (exe ? path.basename(exe.rel).replace(/\.\w+proj$/, "") : sln ? path.basename(sln.rel).replace(/\.slnx?$/, "") : undefined);
   })();
   if (csName) names.push(csName);
   if (pkg?.name && !/^(my-|vite-|react-app|app$)/.test(pkg.name)) names.push(pkg.name.replace(/^@[^/]+\//, ""));
@@ -219,7 +220,7 @@ export function detectGame(root: string, listed?: RepoFile[]): GameInfo {
   if (title && (!name || norm(title) === norm(name) ? (!name || (nice(title) && !nice(name))) : true)) name = title;
   else if (title && name && norm(title) === norm(name) && !nice(name) && nice(title)) name = title;
   if (names[0]) evidence.push(godotName ? "project.godot" : csName ? (sln?.rel ?? "csproj") : pkg ? "package.json" : "Cargo.toml");
-  description = rs.description ?? pkg?.description ?? /<Description>\s*([^<]+?)\s*</.exec(projects.map((p) => p.text).join("\n"))?.[1] ?? /^\s*description\s*=\s*"([^"]+)"/m.exec(ctx.cargo)?.[1];
+  description = rs.description ?? pkg?.description ?? tagText(projects.map((p) => p.text).join("\n"), "Description") ?? /^\s*description\s*=\s*"([^"]+)"/m.exec(ctx.cargo)?.[1];
   if (description) description = text(description, 240);
 
   // Commands.
@@ -272,11 +273,15 @@ export function detectGame(root: string, listed?: RepoFile[]): GameInfo {
   // A flag that makes the game play itself, named in the docs.
   let demo: string | undefined;
   for (const f of files.filter((x) => /^(readme|agents|claude|contributing)(\.md)?$/i.test(x.rel) || /^docs?\/.*\.md$/i.test(x.rel)).slice(0, 12)) {
-    const m = /`((?:\.\/|npm |cargo |dotnet |make |python )[^`\n]*--(?:autopilot|demo|attract|headless|smoke|selftest)[^`\n]*)`/i.exec(read(f.abs, 60_000));
-    if (m) {
-      demo = text(m[1], 120);
-      break;
+    // Line by line, each cut short: a pattern with open-ended runs is slow on one very long line.
+    for (const l of read(f.abs, 60_000).split("\n", 2000)) {
+      const m = /`((?:\.\/|npm |cargo |dotnet |make |python )[^`\n]*--(?:autopilot|demo|attract|headless|smoke|selftest)[^`\n]*)`/i.exec(l.slice(0, 400));
+      if (m) {
+        demo = text(m[1], 120);
+        break;
+      }
     }
+    if (demo) break;
   }
 
   // Code-drawn: a renderer, and next to no art files.

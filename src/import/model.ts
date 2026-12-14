@@ -11,7 +11,9 @@ export interface Mesh {
   colors: RGB[];
 }
 
-const MAX_TRIS = 300_000;
+const MAX_TRIS = 150_000;
+/** The most pixels the rasterizer fills in all: big triangles cost the most, so the cost is counted in pixels. */
+const FILL_BUDGET = 60_000_000;
 const SAGE: RGB = [143, 179, 166];
 
 // ---------- OBJ ----------
@@ -72,7 +74,8 @@ interface Gltf {
   buffers?: { uri?: string }[];
 }
 
-export function parseGltf(file: string, bytes: Buffer): Mesh {
+/** `root` is the repo: a buffer file must be a regular file inside it, never a symlink, and no bigger than `maxBytes`. */
+export function parseGltf(file: string, bytes: Buffer, o: { root: string; maxBytes: number }): Mesh {
   let json: Gltf;
   const buffers: (Buffer | undefined)[] = [];
   if (bytes.toString("latin1", 0, 4) === "glTF") {
@@ -91,9 +94,14 @@ export function parseGltf(file: string, bytes: Buffer): Mesh {
     if (buffers[i] || !bf.uri) return;
     if (bf.uri.startsWith("data:")) buffers[i] = Buffer.from(bf.uri.slice(bf.uri.indexOf(",") + 1), "base64");
     else {
-      // Only a file beside the model, never a path that climbs out of its folder.
+      // Only a regular file inside the repo: not a symlink, not a path that climbs out of it, not a huge one.
       const p = path.resolve(path.dirname(file), decodeURIComponent(bf.uri));
-      if (p.startsWith(path.dirname(file) + path.sep) && fs.statSync(p, { throwIfNoEntry: false })?.isFile()) buffers[i] = fs.readFileSync(p);
+      const st = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (st?.isFile() && !st.isSymbolicLink() && st.size <= o.maxBytes) {
+        const real = fs.realpathSync(p);
+        const root = fs.realpathSync(o.root);
+        if (real.startsWith(root + path.sep)) buffers[i] = fs.readFileSync(real);
+      }
     }
   });
   const read = (acc: number): number[][] => {
@@ -108,7 +116,7 @@ export function parseGltf(file: string, bytes: Buffer): Mesh {
     const stride = bv.byteStride || n * size;
     const base = (bv.byteOffset ?? 0) + (a.byteOffset ?? 0);
     const out: number[][] = [];
-    for (let i = 0; i < Math.min(a.count, 1_000_000); i++) {
+    for (let i = 0; i < Math.min(a.count, 300_000); i++) {
       const row: number[] = [];
       for (let c = 0; c < n; c++) {
         const o = base + i * stride + c * size;
@@ -120,9 +128,13 @@ export function parseGltf(file: string, bytes: Buffer): Mesh {
     return out;
   };
   const mesh: Mesh = { tris: [], colors: [] };
+  // A node is visited once (a file that lists a node under two parents would otherwise double the work at every level), and only so many.
+  const seen = new Set<number>();
+  let visits = 0;
   const visit = (ni: number, parent: M4, depth: number) => {
     const n = json.nodes?.[ni];
-    if (!n || depth > 32 || mesh.colors.length >= MAX_TRIS) return;
+    if (!n || depth > 32 || mesh.colors.length >= MAX_TRIS || seen.has(ni) || ++visits > 20_000) return;
+    seen.add(ni);
     const m = mul(parent, n.matrix && n.matrix.length === 16 ? n.matrix : trs(n.translation, n.rotation, n.scale));
     if (n.mesh !== undefined) {
       for (const prim of json.meshes?.[n.mesh]?.primitives ?? []) {
@@ -179,7 +191,8 @@ export function renderMesh(mesh: Mesh, size = 128): Img | undefined {
   const zbuf = new Float32Array(S * S).fill(-Infinity);
   const light = [-0.4, 0.7, 0.6];
   const ll = Math.hypot(...light);
-  for (let t = 0; t < n; t++) {
+  let work = 0;
+  for (let t = 0; t < n && work < FILL_BUDGET; t++) {
     const o = t * 9;
     const a = [P[o], P[o + 1], P[o + 2]], b = [P[o + 3], P[o + 4], P[o + 5]], d = [P[o + 6], P[o + 7], P[o + 8]];
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
@@ -199,6 +212,7 @@ export function renderMesh(mesh: Mesh, size = 128): Img | undefined {
     const y1 = Math.min(S - 1, Math.ceil(Math.max(A[1], B[1], D[1])));
     const den = (B[1] - D[1]) * (A[0] - D[0]) + (D[0] - B[0]) * (A[1] - D[1]);
     if (Math.abs(den) < 1e-9) continue;
+    work += (x1 - x0 + 1) * (y1 - y0 + 1);
     for (let y = y0; y <= y1; y++)
       for (let x = x0; x <= x1; x++) {
         const w0 = ((B[1] - D[1]) * (x + 0.5 - D[0]) + (D[0] - B[0]) * (y + 0.5 - D[1])) / den;

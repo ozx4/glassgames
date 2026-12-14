@@ -97,7 +97,10 @@ export function openFont(b: Buffer): Font {
   const advance = (g: number): number => b.readUInt16BE(hmtx + Math.min(g, nHM - 1) * 4);
   const locOf = (g: number): [number, number] => (locFormat === 0 ? [b.readUInt16BE(loca + g * 2) * 2, b.readUInt16BE(loca + g * 2 + 2) * 2] : [b.readUInt32BE(loca + g * 4), b.readUInt32BE(loca + g * 4 + 4)]);
 
+  // A composite glyph can name other composites: all the parts one glyph pulls in together are counted.
+  let parts = 0;
   const outline = (g: number, depth = 0): Pt[][] => {
+    if (depth === 0) parts = 0;
     if (g < 0 || g >= glyphCount || depth > 4) return [];
     const [s, e] = locOf(g);
     if (e <= s) return [];
@@ -144,7 +147,7 @@ export function openFont(b: Buffer): Font {
     // A composite glyph: parts placed by an offset and an optional scale.
     const out: Pt[][] = [];
     let p = o + 10;
-    for (let guard = 0; guard < 32; guard++) {
+    for (let guard = 0; guard < 32 && ++parts <= 200; guard++) {
       const flags = b.readUInt16BE(p);
       const gi = b.readUInt16BE(p + 2);
       p += 4;

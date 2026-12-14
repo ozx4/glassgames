@@ -661,3 +661,13 @@ test("ggd games add --new-github makes the repo through setup's own path: a game
   await assert.rejects(() => r.run(["add"], { json: true, newGithub: "not a repo" }, { ctx }), /--new-github is OWNER\/NAME/);
   await assert.rejects(() => r.run(["add"], { json: true, newGithub: "a/b", github: "c/d" }, { ctx }), /needs one of/);
 });
+
+test("ggd games default: the named game becomes the one that opens by default, without being opened", async () => {
+  const r = rig();
+  addGame(r.file, { name: "Moon", repo: "/g/moon" });
+  assert.equal((await r.run(["list"])).json.current, "drake");
+  const out = await r.run(["default", "Moon"]);
+  assert.deepEqual(out.json, { default: "moon", name: "Moon" });
+  assert.equal((await r.run(["list"])).json.current, "moon");
+  await assert.rejects(() => r.run(["default"]), /ggd games default GAME/);
+});

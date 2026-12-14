@@ -5,6 +5,7 @@
 //   ggd games remove GAME                                take a game out of the studio (its folder stays)
 //   ggd games rename GAME NEW NAME
 //   ggd games open GAME [--terminal rex|cmux|tmux] [--json]   the workspace opened on that game, with its settings
+//   ggd games default GAME [--json]                     make it the game the studio opens on without being told (what opening it does too, without opening it)
 //   ggd games settings GAME [set KEY VALUE | unset KEY] [--json]   your settings for the game (keys: layout, window, tab, theme, agent, bypass, default, hero, ownWindows)
 //   ggd games hero GAME ASSET|none [--json]              the asset or scene its thumbnail shows
 //   ggd games thumb [GAME] [--refresh] [--json]          draw the thumbnail again when the art changed (every game when none is named)
@@ -20,7 +21,7 @@ import { promisify } from "node:util";
 import type { Loaded } from "./core/load.ts";
 import { findAsset } from "./core/shot.ts";
 import { loadConfig, type HubConfig } from "./config.ts";
-import { addGame, setAssetCommand, effectiveSettings, findGame, gamesOf, GAME_KEYS, lastGame, loadGameSettings, removeGame, renameGame, setGameSetting, withGame, type Game } from "./games.ts";
+import { addGame, noteOpened, setAssetCommand, effectiveSettings, findGame, gamesOf, GAME_KEYS, lastGame, loadGameSettings, removeGame, renameGame, setGameSetting, withGame, type Game } from "./games.ts";
 import { assetThumbs, ensureThumb, thumbNow, type Thumb } from "./game_thumb.ts";
 import { splitCommand } from "./init.ts";
 import { gitBin } from "./save.ts";
@@ -224,6 +225,14 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
     const g = one();
     if (!d.open) throw new Error("ggd games open runs from the ggd command");
     return d.open(g.id);
+  }
+
+  if (sub === "default") {
+    const g = one();
+    noteOpened(g.id, (d.now ?? Date.now)(), file);
+    if (o.json) json({ default: g.id, name: g.name });
+    else say(`${g.name} opens by default now.`);
+    return 0;
   }
 
   if (sub === "settings") {

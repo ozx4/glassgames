@@ -30,8 +30,12 @@ export interface Trust {
   readonly keyPem: string;
   /** The Apple Developer ID team a macOS build must be signed by. */
   readonly appleTeam: string;
-  /** The Authenticode signer's name a Windows build must carry. */
+  /** The Authenticode signer's name a Windows build must carry (the certificate subject's O). */
   readonly winSigner: string;
+  /** When given, the certificate's issuer must have one of these as its O (the owner pins the signing service's CA here). */
+  readonly winIssuers?: readonly string[];
+  /** When given, the signing certificate's SHA-1 thumbprint must be one of these (uppercase hex). */
+  readonly winThumbprints?: readonly string[];
 }
 
 /** The same bytes as packaging/glassgames-release.pub (test/update.test.ts checks). */
@@ -148,7 +152,8 @@ export function realNet(o: { allowLoopbackHttp?: boolean; timeoutMs?: number } =
       if (total !== undefined && total > lim.maxBytes) throw new Error(`the download is ${total} bytes, more than the ${lim.maxBytes} allowed`);
       const hash = crypto.createHash("sha256");
       let bytes = 0;
-      const out = fs.createWriteStream(dest, { mode: 0o600 });
+      // "wx": never into a file that is already there (a planted one, or a link).
+      const out = fs.createWriteStream(dest, { mode: 0o600, flags: "wx" });
       try {
         await pipeline(
           Readable.fromWeb(res.body as never),
@@ -165,7 +170,7 @@ export function realNet(o: { allowLoopbackHttp?: boolean; timeoutMs?: number } =
           out,
         );
       } catch (e) {
-        fs.rmSync(dest, { force: true });
+        if ((e as { code?: string }).code !== "EEXIST") fs.rmSync(dest, { force: true });
         throw e;
       }
       return { sha256: hash.digest("hex"), bytes };
@@ -180,11 +185,16 @@ export interface ReleaseInfo {
   tag: string;
   notes: string;
   notesUrl: string;
+  /** When the release was made (ISO 8601), signed with the rest of release.json; a list older than one already seen is a replay. */
+  published?: string;
 }
 
 export interface Release extends ReleaseInfo {
   /** file name to SHA-256 hex, from the verified SHA256SUMS. */
   sums: Map<string, string>;
+  /** The signed list and its signature, as downloaded (kept as the proof of what this release's files are). */
+  sumsRaw: Buffer;
+  sigRaw: Buffer;
 }
 
 /** The release signature: DER ECDSA over SHA256SUMS, P-256 and SHA-256, by the trusted key. */
@@ -217,7 +227,8 @@ export function validRelease(j: unknown): ReleaseInfo {
   const n = typeof notes === "string" ? notes : "";
   if (n.length > 50_000) throw new Refused("release.json's notes are too long");
   const url = typeof notesUrl === "string" && /^https:\/\/github\.com\/ozx4\/glassgames\//.test(notesUrl) ? notesUrl : `${RELEASES}/tag/${tag}`;
-  return { version, tag, notes: n, notesUrl: url };
+  const published = typeof r.published === "string" && !Number.isNaN(Date.parse(r.published)) ? new Date(r.published).toISOString() : undefined;
+  return { version, tag, notes: n, notesUrl: url, ...(published ? { published } : {}) };
 }
 
 export interface Env {
@@ -261,17 +272,16 @@ export async function fetchLatest(env: Env): Promise<Release> {
     } catch {
       throw new Refused("REFUSED: release.json isn't JSON. Nothing was changed.");
     }
-    return { ...validRelease(parsed), sums: list };
+    return { ...validRelease(parsed), sums: list, sumsRaw: sums, sigRaw: sig };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
-/** Download one asset of a release into `dir` and check its hash against the signed list. Returns its path. */
-export async function fetchAsset(env: Env, release: Release, name: string, dir: string, onProgress?: (done: number, total: number | undefined) => void): Promise<string> {
+/** Download one asset of a release to `file` (made new, never over something there) and check its hash against the signed list. */
+export async function fetchAsset(env: Env, release: Release, name: string, file: string, onProgress?: (done: number, total: number | undefined) => void): Promise<string> {
   const want = release.sums.get(name);
   if (!want) throw new Refused(`REFUSED: the signed list has no ${name}. Nothing was changed.`);
-  const file = path.join(dir, name);
   const got = await env.net.download(`${env.base}/download/${release.tag}/${name}`, file, { maxBytes: big, ...(onProgress ? { onProgress } : {}) });
   if (got.sha256 !== want) {
     fs.rmSync(file, { force: true });
@@ -323,42 +333,79 @@ export function macCheck(trust: Trust, exec: Exec = realExec): PlatformCheck {
   };
 }
 
-/** The attributes of a certificate subject (an RFC 4514-ish line: `CN=Name, O="Drycraf, Inc.", C=US`). */
+/**
+ * The attributes of a certificate name (`CN=Name, O="Drycraf, Inc.", C=US`): values may be quoted ("" for a quote) or have
+ * their commas, quotes and equals signs escaped with a backslash, as RFC 4514 and Windows write them, so one attribute's
+ * value can never be read as another attribute.
+ */
 export function subjectAttributes(subject: string): [string, string][] {
   const out: [string, string][] = [];
-  const re = /(?:^|,\s*)([A-Za-z][A-Za-z0-9.]*)=("(?:[^"]|"")*"|[^,]*)/g;
-  for (let m = re.exec(subject); m; m = re.exec(subject)) {
-    let v = m[2].trim();
-    if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1).replace(/""/g, '"');
-    out.push([m[1].toUpperCase(), v]);
+  let i = 0;
+  const n = subject.length;
+  while (i < n) {
+    while (i < n && /[\s,]/.test(subject[i])) i++;
+    let key = "";
+    while (i < n && subject[i] !== "=" && subject[i] !== ",") key += subject[i++];
+    if (i >= n || subject[i] !== "=") break;
+    i++;
+    let val = "";
+    if (subject[i] === '"') {
+      i++;
+      while (i < n) {
+        if (subject[i] === '"' && subject[i + 1] === '"') (val += '"'), (i += 2);
+        else if (subject[i] === '"') {
+          i++;
+          break;
+        } else if (subject[i] === "\\" && i + 1 < n) (val += subject[i + 1]), (i += 2);
+        else val += subject[i++];
+      }
+      while (i < n && subject[i] !== ",") i++;
+    } else {
+      while (i < n && subject[i] !== ",") {
+        if (subject[i] === "\\" && i + 1 < n) (val += subject[i + 1]), (i += 2);
+        else val += subject[i++];
+      }
+    }
+    out.push([key.trim().toUpperCase(), val.trim()]);
   }
   return out;
 }
 
 const normName = (s: string): string => s.toLowerCase().replace(/[,.]/g, "").replace(/\s+/g, " ").trim();
 
-/** Whether a certificate subject's organization (or common name) is the trusted signer: "Drycraf Inc." and "Drycraf, Inc." alike. */
+/**
+ * Whether a certificate name's organization is the trusted one ("Drycraf Inc." and "Drycraf, Inc." alike): exactly one O
+ * attribute, and it is that. A common name is never enough, and an organization smuggled into another value (an escaped
+ * comma in a CN) is only part of that value.
+ */
 export function signerMatches(subject: string, signer: string): boolean {
-  return subjectAttributes(subject).some(([k, v]) => (k === "O" || k === "CN") && normName(v) === normName(signer));
+  const orgs = subjectAttributes(subject).filter(([k]) => k === "O");
+  return orgs.length === 1 && normName(orgs[0][1]) === normName(signer);
 }
 
 /** The one fixed script: the file comes in an environment variable, never in the script text. */
 export const AUTHENTICODE_SCRIPT =
-  "$s = Get-AuthenticodeSignature -LiteralPath $env:GGD_VERIFY_FILE; [pscustomobject]@{ status = $s.Status.ToString(); subject = $(if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' }) } | ConvertTo-Json -Compress";
+  "$s = Get-AuthenticodeSignature -LiteralPath $env:GGD_VERIFY_FILE; $c = $s.SignerCertificate; [pscustomobject]@{ status = $s.Status.ToString(); subject = $(if ($c) { $c.Subject } else { '' }); issuer = $(if ($c) { $c.Issuer } else { '' }); thumbprint = $(if ($c) { $c.Thumbprint } else { '' }) } | ConvertTo-Json -Compress";
 
 export function winCheck(trust: Trust, exec: Exec = realExec, env: NodeJS.ProcessEnv = process.env): PlatformCheck {
   return async (file) => {
     if (!path.win32.isAbsolute(file) && !path.isAbsolute(file)) throw new Refused("REFUSED: the file to check isn't an absolute path. Nothing was changed.");
     const r = await exec(powershellExe(env), ["-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE_SCRIPT], { env: { ...env, GGD_VERIFY_FILE: file } });
-    let j: { status?: unknown; subject?: unknown } = {};
+    let j: { status?: unknown; subject?: unknown; issuer?: unknown; thumbprint?: unknown } = {};
     try {
       j = JSON.parse(r.out.trim().split(/\r?\n/).at(-1) ?? "");
     } catch {
       // handled below
     }
-    if (r.code !== 0 || typeof j.status !== "string") throw new Refused(`REFUSED: couldn't read the Authenticode signature of ${path.basename(file)}. Nothing was changed.`);
-    if (j.status !== "Valid") throw new Refused(`REFUSED: the Authenticode signature of ${path.basename(file)} is ${j.status}. Nothing was changed.`);
-    if (typeof j.subject !== "string" || !signerMatches(j.subject, trust.winSigner)) throw new Refused(`REFUSED: ${path.basename(file)} is signed by ${typeof j.subject === "string" ? j.subject : "nobody"}, not ${trust.winSigner}. Nothing was changed.`);
+    const name = path.basename(file);
+    if (r.code !== 0 || typeof j.status !== "string") throw new Refused(`REFUSED: couldn't read the Authenticode signature of ${name}. Nothing was changed.`);
+    if (j.status !== "Valid") throw new Refused(`REFUSED: the Authenticode signature of ${name} is ${j.status}. Nothing was changed.`);
+    if (typeof j.subject !== "string" || !signerMatches(j.subject, trust.winSigner)) throw new Refused(`REFUSED: ${name} is signed by ${typeof j.subject === "string" ? j.subject : "nobody"}, not ${trust.winSigner}. Nothing was changed.`);
+    if (trust.winIssuers?.length) {
+      const issuer = typeof j.issuer === "string" ? subjectAttributes(j.issuer).filter(([k]) => k === "O").map(([, v]) => normName(v)) : [];
+      if (issuer.length !== 1 || !trust.winIssuers.some((o) => normName(o) === issuer[0])) throw new Refused(`REFUSED: ${name}'s signing certificate was issued by ${typeof j.issuer === "string" ? j.issuer : "nobody"}, not a trusted issuer. Nothing was changed.`);
+    }
+    if (trust.winThumbprints?.length && !(typeof j.thumbprint === "string" && trust.winThumbprints.includes(j.thumbprint.toUpperCase()))) throw new Refused(`REFUSED: ${name}'s signing certificate isn't one of the trusted ones. Nothing was changed.`);
   };
 }
 
@@ -434,6 +481,8 @@ export function effectiveSettings(s: Settings, env: NodeJS.ProcessEnv): Settings
 
 export interface CheckCache {
   checkedAt: number;
+  /** The highest release this computer has seen a signed list for: a later list naming a lower one is a replay. */
+  highest?: { version: string; published?: string };
   /** The newest release the last successful check saw. */
   latest?: ReleaseInfo;
   /** A failed attempt (offline, say): remembered so it isn't tried again on every command. */
@@ -446,7 +495,7 @@ export function readCache(dirs: Dirs): CheckCache | undefined {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(dirs.state, "check.json"), "utf8")) as CheckCache;
     if (typeof j.checkedAt !== "number") return undefined;
-    return { checkedAt: j.checkedAt, ...(j.latest ? { latest: validRelease(j.latest) } : {}), ...(j.error ? { error: String(j.error) } : {}) };
+    return { checkedAt: j.checkedAt, ...(j.highest && typeof j.highest.version === "string" ? { highest: j.highest } : {}), ...(j.latest ? { latest: validRelease(j.latest) } : {}), ...(j.error ? { error: String(j.error) } : {}) };
   } catch {
     return undefined;
   }
@@ -464,6 +513,28 @@ export function writeCache(dirs: Dirs, c: CheckCache): void {
 export function cachedAvailability(o: { dirs: Dirs; current: string }): Availability {
   const c = readCache(o.dirs);
   return { current: o.current, ...(c?.latest ? { latest: c.latest } : {}), available: judge(o.current, c?.latest, readSkip(o.dirs)), source: "cache", ...(c ? { checkedAt: c.checkedAt } : {}) };
+}
+
+/**
+ * A signed list older than one already seen is a replay (or a freeze): the newest version this computer has seen is kept, and a
+ * list naming a lower one, or the same version with an earlier `published`, is refused. Returns the new high-water mark.
+ */
+export function noteSeen(seen: CheckCache["highest"], r: ReleaseInfo): { version: string; published?: string } {
+  if (seen) {
+    const c = compareVersions(r.version, seen.version);
+    if (c === -1 || (c === 0 && seen.published && r.published && Date.parse(r.published) < Date.parse(seen.published))) {
+      throw new Refused(`REFUSED: the release list names ${r.version}, older than ${seen.version}, which this computer has already seen: a replayed old list, or a frozen one. Nothing was changed.`);
+    }
+    if (c === 1 || c === undefined) return { version: r.version, ...(r.published ? { published: r.published } : {}) };
+    return seen.published || !r.published ? seen : { version: seen.version, published: r.published };
+  }
+  return { version: r.version, ...(r.published ? { published: r.published } : {}) };
+}
+
+/** A list just fetched for an install: the replay check, and the high-water mark kept (the cache's other fields stay). */
+export function noteRelease(dirs: Dirs, r: ReleaseInfo): void {
+  const c = readCache(dirs) ?? { checkedAt: 0 };
+  writeCache(dirs, { ...c, highest: noteSeen(c.highest, r) });
 }
 
 export interface Availability {
@@ -495,13 +566,14 @@ export async function availability(o: { env: Env; dirs: Dirs; current: string; s
   }
   try {
     const r = await fetchLatest(o.env);
-    const latest: ReleaseInfo = { version: r.version, tag: r.tag, notes: r.notes, notesUrl: r.notesUrl };
-    writeCache(o.dirs, { checkedAt: o.now, latest });
+    const latest: ReleaseInfo = { version: r.version, tag: r.tag, notes: r.notes, notesUrl: r.notesUrl, ...(r.published ? { published: r.published } : {}) };
+    const highest = noteSeen(cached?.highest, r);
+    writeCache(o.dirs, { checkedAt: o.now, latest, highest });
     return { current: o.current, latest, available: judge(o.current, latest, o.force ? undefined : skip), source: "network", checkedAt: o.now };
   } catch (e) {
     const msg = (e as Error).message;
     try {
-      writeCache(o.dirs, { checkedAt: o.now, ...(cached?.latest ? { latest: cached.latest } : {}), error: msg });
+      writeCache(o.dirs, { checkedAt: o.now, ...(cached?.latest ? { latest: cached.latest } : {}), ...(cached?.highest ? { highest: cached.highest } : {}), error: msg });
     } catch {
       // A cache that can't be written costs only another try.
     }
@@ -682,10 +754,50 @@ export interface InstallEnv {
   onProgress?: (done: number, total: number | undefined) => void;
 }
 
+// ---------- the signed list kept for each version ----------
+
+/** Where the signed SHA256SUMS and its signature of a version live, so a kept ggd can be proven later. */
+export const proofDir = (dirs: Dirs, version: string): string => path.join(dirs.state, "proofs", version);
+
+export function saveProof(dirs: Dirs, version: string, sums: Buffer, sig: Buffer): void {
+  const d = privateDir(proofDir(dirs, version));
+  fs.writeFileSync(path.join(d, "SHA256SUMS"), sums, { mode: 0o600 });
+  fs.writeFileSync(path.join(d, "SHA256SUMS.sig"), sig, { mode: 0o600 });
+}
+
+/** Whether `file` is what the signed list kept for `version` says `asset` is: the release key's signature, then the hash. */
+export function proofHolds(dirs: Dirs, trust: Trust, version: string, asset: string, file: string): boolean {
+  try {
+    const d = proofDir(dirs, version);
+    const sums = fs.readFileSync(path.join(d, "SHA256SUMS"));
+    if (!verifySignature(sums, fs.readFileSync(path.join(d, "SHA256SUMS.sig")), trust.keyPem)) return false;
+    return parseSums(sums.toString("utf8")).get(asset) === sha256File(file);
+  } catch {
+    return false;
+  }
+}
+
+/** Before the running ggd is replaced: make sure its own release's signed list is kept, fetching it if need be (best effort). */
+async function keepProofOfCurrent(e: InstallEnv, asset: string): Promise<void> {
+  if (proofHolds(e.dirs, e.env.trust, e.current, asset, e.exePath)) return;
+  const dir = fs.mkdtempSync(path.join(e.env.tmpRoot, "proof-"));
+  try {
+    const at = `${e.env.base}/download/v${e.current}`;
+    const sums = await fetchSmall(e.env, `${at}/SHA256SUMS`, dir, "SHA256SUMS");
+    const sig = await fetchSmall(e.env, `${at}/SHA256SUMS.sig`, dir, "SHA256SUMS.sig");
+    saveProof(e.dirs, e.current, sums, sig);
+    if (!proofHolds(e.dirs, e.env.trust, e.current, asset, e.exePath)) fs.rmSync(proofDir(e.dirs, e.current), { recursive: true, force: true });
+  } catch {
+    // Offline, or an old release: the kept ggd then can't be proven on Linux, and a rollback there says so.
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /**
- * Download this platform's ggd, check it (signature, hash, platform signature, and that it runs and says the version the
- * signed release.json does), keep the running one for rollback, and replace it. Any failure before the swap leaves
- * everything as it was.
+ * Download this platform's ggd straight to the file that will be renamed into place (beside the old one, made new), check
+ * that very file (signature, hash, platform signature, and that it runs and says the version the signed release.json
+ * does), keep the running one for rollback, and replace it. Any failure before the swap leaves everything as it was.
  */
 export async function installRelease(e: InstallEnv, release: Release, o: { rollbackOk?: boolean } = {}): Promise<InstallResult> {
   const names = assetNames({ platform: e.platform, arch: e.arch });
@@ -696,49 +808,76 @@ export async function installRelease(e: InstallEnv, release: Release, o: { rollb
   if (order === 0) throw new Refused(`ggd ${e.current} is already the latest.`);
   const fsx = e.fsx ?? realFsx;
   const windows = e.platform === "win32";
-  const work = fs.mkdtempSync(path.join(privateDir(e.dirs.state), "dl-"));
   const p = windows ? path.win32 : path;
   const stagedNext = p.join(p.dirname(e.exePath), `.ggd.new.${process.pid}${windows ? ".exe" : ""}`);
   try {
-    const file = await fetchAsset(e.env, release, names.ggd, work, e.onProgress);
-    await e.check(file, "binary");
-    if (!windows) fs.chmodSync(file, 0o755);
-    // It must run, and be the version the signed list says it is, before it replaces anything.
-    const says = await e.versionOf(file);
-    if (says !== release.version) throw new Refused(`REFUSED: the downloaded ggd says ${says ?? "nothing (it doesn't run)"}, not ${release.version}. Nothing was changed.`);
-    // Beside the old one, so the final rename is on one volume. A failed copy leaves only this temporary file.
-    fs.copyFileSync(file, stagedNext);
+    await fetchAsset(e.env, release, names.ggd, stagedNext, e.onProgress);
     if (!windows) fs.chmodSync(stagedNext, 0o755);
+    await e.check(stagedNext, "binary");
+    // It must run, and be the version the signed list says it is, before it replaces anything.
+    const says = await e.versionOf(stagedNext);
+    if (says !== release.version) throw new Refused(`REFUSED: the downloaded ggd says ${says ?? "nothing (it doesn't run)"}, not ${release.version}. Nothing was changed.`);
+    await keepProofOfCurrent(e, names.ggd);
     savePrevious(e.dirs, { exe: e.exePath, version: e.current, windows, now: e.now() });
     const r = replaceExecutable(fsx, { target: e.exePath, staged: stagedNext, windows, stamp: String(e.now()) });
+    saveProof(e.dirs, release.version, release.sumsRaw, release.sigRaw);
+    fs.rmSync(path.join(e.dirs.state, "rollback.json"), { force: true });
     return { from: e.current, to: release.version, ...(r.aside ? { aside: r.aside } : {}) };
   } finally {
     fs.rmSync(stagedNext, { force: true });
-    fs.rmSync(work, { recursive: true, force: true });
   }
 }
 
-/** Put the previous version back, and keep the one it replaces, so rolling back twice goes forward again. */
-export async function rollback(e: Omit<InstallEnv, "env" | "check">): Promise<InstallResult> {
+/** Written by --rollback: the apps read it so they don't quietly put their newer bundled ggd back over the rollback. */
+export interface RollbackMarker {
+  from: string;
+  to: string;
+  at: number;
+}
+
+export const readRollbackMarker = (dirs: Dirs): RollbackMarker | undefined => {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(dirs.state, "rollback.json"), "utf8")) as RollbackMarker;
+    return typeof j.from === "string" && typeof j.to === "string" ? j : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Put the previous version back, and keep the one it replaces, so rolling back twice goes forward again. The kept file is
+ * copied beside ggd first and that copy is what is checked and run: the platform signature (Developer ID on a Mac,
+ * Authenticode on Windows) and, everywhere, the signed list kept for that version when there is one (on Linux it must
+ * exist). A hash stored beside the file proves nothing about who wrote it, so it is only a first look.
+ */
+export async function rollback(e: Omit<InstallEnv, "env">, trust: Trust): Promise<InstallResult> {
   const windows = e.platform === "win32";
   const prev = readPrevious(e.dirs);
   const file = previousFile(e.dirs, windows);
   if (!prev || !fs.existsSync(file)) throw new Refused("there is no earlier version kept: nothing to roll back to");
   if (sha256File(file) !== prev.sha256) throw new Refused("REFUSED: the kept earlier ggd has changed since it was saved. Nothing was changed.");
-  const says = await e.versionOf(file);
-  if (says !== prev.version) throw new Refused(`REFUSED: the kept earlier ggd says ${says ?? "nothing (it doesn't run)"}, not ${prev.version}. Nothing was changed.`);
   const fsx = e.fsx ?? realFsx;
   const p = windows ? path.win32 : path;
   const stagedNext = p.join(p.dirname(e.exePath), `.ggd.new.${process.pid}${windows ? ".exe" : ""}`);
+  const names = assetNames({ platform: e.platform, arch: e.arch });
   try {
-    fs.copyFileSync(file, stagedNext);
+    // Created new ("wx"): the file that is checked and run is the file that is renamed into place.
+    fs.copyFileSync(file, stagedNext, fs.constants.COPYFILE_EXCL);
     if (!windows) fs.chmodSync(stagedNext, 0o755);
+    await e.check(stagedNext, "binary");
+    const proven = names !== undefined && proofHolds(e.dirs, trust, prev.version, names.ggd, stagedNext);
+    if (!proven && e.platform === "linux") throw new Refused("REFUSED: there is no signed record of the kept earlier ggd, so it can't be proven to be GlassGames' release. Nothing was changed. Install the version you want with install.sh.");
+    if (!proven && fs.existsSync(proofDir(e.dirs, prev.version))) throw new Refused("REFUSED: the kept earlier ggd doesn't match the signed list kept for it. Nothing was changed.");
+    const says = await e.versionOf(stagedNext);
+    if (says !== prev.version) throw new Refused(`REFUSED: the kept earlier ggd says ${says ?? "nothing (it doesn't run)"}, not ${prev.version}. Nothing was changed.`);
     // Saved first from a copy: the slot we read from is replaced by the version we are leaving.
     const keep = path.join(privateDir(e.dirs.state), `leaving-${process.pid}${windows ? ".exe" : ""}`);
-    fs.copyFileSync(e.exePath, keep);
+    fs.rmSync(keep, { force: true });
+    fs.copyFileSync(e.exePath, keep, fs.constants.COPYFILE_EXCL);
     const r = replaceExecutable(fsx, { target: e.exePath, staged: stagedNext, windows, stamp: String(e.now()) });
     savePrevious(e.dirs, { exe: keep, version: e.current, windows, now: e.now() });
     fs.rmSync(keep, { force: true });
+    fs.writeFileSync(path.join(e.dirs.state, "rollback.json"), JSON.stringify({ from: e.current, to: prev.version, at: e.now() } satisfies RollbackMarker), { mode: 0o600 });
     return { from: e.current, to: prev.version, ...(r.aside ? { aside: r.aside } : {}) };
   } finally {
     fs.rmSync(stagedNext, { force: true });
@@ -779,7 +918,7 @@ export async function stageApp(a: AppEnv, release: Release, current: string): Pr
   privateDir(stage);
   const work = fs.mkdtempSync(path.join(privateDir(a.dirs.state), "dl-"));
   try {
-    const file = await fetchAsset(a.env, release, names.app, work, a.onProgress);
+    const file = await fetchAsset(a.env, release, names.app, path.join(work, names.app), a.onProgress);
     if (a.platform === "win32") {
       await a.check(file, "msi");
       const dest = path.join(stage, names.app);

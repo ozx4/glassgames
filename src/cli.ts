@@ -437,6 +437,20 @@ export async function main(argv: string[]): Promise<number> {
       console.log("Removed the bridge service.");
       return 0;
     } else if (sub === "restart") {
+      // --if-idle (what the apps' updates use): only when nobody is in a studio hosted here, and when that can be told.
+      if ("if-idle" in opt) {
+        const { realUpdateDeps } = await import("./update_cmd.ts");
+        const deps = await realUpdateDeps();
+        try {
+          const who = deps.studio.hosting() ? await deps.studio.connected() : [];
+          if (who === undefined || who.length > 0) {
+            console.log("Left the bridge service as it is: someone may be in the studio (or that can't be told). ggd bridge restart does it anyway.");
+            return 0;
+          }
+        } finally {
+          fs.rmSync(deps.tmpRoot, { recursive: true, force: true });
+        }
+      }
       console.log(svc.restart() === "restarted" ? "Restarted the bridge service." : "The bridge service isn't installed (ggd bridge install).");
       await new Promise((r) => setTimeout(r, 1500));
     } else if (sub !== "status") throw new Error("ggd bridge install|status|restart|uninstall");

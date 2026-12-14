@@ -99,8 +99,8 @@ export async function buildTarget(target: Target, script: string): Promise<strin
 export const SUMMED = /^(ggd-(darwin|linux|win)-(x64|arm64)(\.exe|-setup\.exe|\.dmg|\.msi)?|release\.json)$/;
 
 /** What the updaters read about a release: its version, tag and notes. The tag is what the release is published under. */
-export function releaseJson(version: string, notes: string): string {
-  return `${JSON.stringify({ schema: 1, version, tag: `v${version}`, notes: notes.trim(), notesUrl: `https://github.com/ozx4/glassgames/releases/tag/v${version}` }, null, 2)}\n`;
+export function releaseJson(version: string, notes: string, published?: string): string {
+  return `${JSON.stringify({ schema: 1, version, tag: `v${version}`, notes: notes.trim(), notesUrl: `https://github.com/ozx4/glassgames/releases/tag/v${version}`, ...(published ? { published } : {}) }, null, 2)}\n`;
 }
 
 /** dist/release.json for the version in package.json, with packaging/release-notes/VERSION.md as its notes (none: empty, and a warning). */
@@ -110,7 +110,15 @@ export function writeReleaseJson(): string {
   if (!fs.existsSync(notesFile)) console.warn(`warning: no ${path.relative(ROOT, notesFile)}: the release notes will be empty ("What's new" links to the GitHub release page)`);
   const file = path.join(DIST, "release.json");
   fs.mkdirSync(DIST, { recursive: true });
-  fs.writeFileSync(file, releaseJson(version, fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf8") : ""));
+  // The time stays what the first build of this version wrote (the signing steps run this again), unless GGD_RELEASE_TIME says one.
+  let published = process.env.GGD_RELEASE_TIME;
+  try {
+    const old = JSON.parse(fs.readFileSync(file, "utf8")) as { version?: string; published?: string };
+    if (!published && old.version === version && old.published) published = old.published;
+  } catch {
+    // No earlier one.
+  }
+  fs.writeFileSync(file, releaseJson(version, fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf8") : "", published ?? new Date().toISOString()));
   return file;
 }
 

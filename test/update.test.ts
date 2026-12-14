@@ -15,7 +15,7 @@ import { studioNewerNote } from "../src/setup.ts";
 import { restart } from "../src/bridge_service.ts";
 import {
   APPLE_TEAM, ASIDE, AUTHENTICODE_SCRIPT, assetNames, availability, cachedAvailability, cleanAside, compareVersions, dirsFor, installKind, macCheck, macRequirement, platformCheck, PRODUCTION, readCache, readPrevious, readSettings,
-  RELEASE_KEY_PEM, realExec, realFsx, realNet, realVersionOf, Refused, replaceExecutable, signerMatches, subjectAttributes, verifySignature, WIN_SIGNER, writeSettings, type Exec, type Fsx, type Trust,
+  RELEASE_KEY_PEM, winCheck, realExec, realFsx, realNet, realVersionOf, Refused, replaceExecutable, signerMatches, subjectAttributes, verifySignature, WIN_SIGNER, writeSettings, type Exec, type Fsx, type Trust,
 } from "../src/update.ts";
 import { parsePresence, parseUpdateArgs, updateCommand, type CmdDeps } from "../src/update_cmd.ts";
 
@@ -43,6 +43,7 @@ interface ReleaseOpts {
   /** Changes the signed list's text after the assets are summed (a tampered list). */
   sumsHook?: (text: string) => string;
   notes?: string;
+  published?: string;
   /** Changes the list's text after it was signed: the signature no longer covers it. */
   afterSign?: (text: string) => string;
   /** Changes release.json's text after it was summed. */
@@ -55,7 +56,7 @@ const WIN = "ggd-win-x64.exe";
 function makeRelease(dir: string, o: ReleaseOpts): void {
   fs.mkdirSync(dir, { recursive: true });
   const assets = o.assets ?? { [LINUX]: script(o.version) };
-  const releaseJson = JSON.stringify({ schema: 1, version: o.version, tag: `v${o.version}`, notes: o.notes ?? `Notes for ${o.version}.`, notesUrl: `https://github.com/ozx4/glassgames/releases/tag/v${o.version}` });
+  const releaseJson = JSON.stringify({ schema: 1, version: o.version, tag: `v${o.version}`, notes: o.notes ?? `Notes for ${o.version}.`, ...(o.published ? { published: o.published } : {}), notesUrl: `https://github.com/ozx4/glassgames/releases/tag/v${o.version}` });
   const files: Record<string, string | Buffer> = { ...assets, "release.json": releaseJson };
   let sums = `${Object.entries(files).map(([n, c]) => `${sha(c)}  ${n}`).join("\n")}\n`;
   if (o.sumsHook) sums = o.sumsHook(sums);
@@ -79,9 +80,11 @@ async function serve(root: string): Promise<Server> {
   const server = http.createServer((req, res) => {
     const url = req.url ?? "/";
     hits.push(url);
-    const m = /^\/(?:latest\/download|download\/v[^/]+)\/([^/]+)$/.exec(url);
-    const file = m ? path.join(root, m[1]) : "";
-    if (!m || !fs.existsSync(file)) return void res.writeHead(404).end();
+    const m = /^\/(?:latest\/download|download\/(v[^/]+))\/([^/]+)$/.exec(url);
+    // A release's own folder (root/v0.2.8) when the test made one, else the newest release's files.
+    const own = m?.[1] ? path.join(root, m[1], m[2]) : "";
+    const file = m ? (own && fs.existsSync(own) ? own : path.join(root, m[2])) : "";
+    if (!m || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return void res.writeHead(404).end();
     const body = fs.readFileSync(file);
     if (mode.assets === "cut" && url.startsWith("/download/")) {
       res.writeHead(200, { "content-length": String(body.length) });
@@ -106,10 +109,11 @@ interface Rig {
   calls: string[];
   server: Server;
   say: () => string;
+  reads: number[];
 }
 
 /** A standalone "ggd 0.2.8" in a temp folder, a release folder, a server, and every dependency of the command made safe. */
-async function rig(o: { current?: string; platform?: NodeJS.Platform; hosting?: boolean; connected?: string[] | undefined; interactive?: boolean; answer?: string; exec?: Exec } = {}): Promise<Rig> {
+async function rig(o: { current?: string; platform?: NodeJS.Platform; hosting?: boolean; connected?: string[] | undefined; connectedSeq?: (string[] | undefined)[]; interactive?: boolean; answer?: string; exec?: Exec } = {}): Promise<Rig> {
   const root = tmp();
   const rel = path.join(root, "release");
   const bin = path.join(root, "home", ".local", "bin");
@@ -120,6 +124,7 @@ async function rig(o: { current?: string; platform?: NodeJS.Platform; hosting?: 
   const server = await serve(rel);
   const out: string[] = [];
   const calls: string[] = [];
+  const reads: number[] = [];
   const platform = o.platform ?? "linux";
   const deps: CmdDeps = {
     env: { HOME: path.join(root, "home"), XDG_DATA_HOME: path.join(root, "data"), XDG_CONFIG_HOME: path.join(root, "config") },
@@ -140,14 +145,19 @@ async function rig(o: { current?: string; platform?: NodeJS.Platform; hosting?: 
     versionOf: realVersionOf,
     interactive: o.interactive ?? false,
     ask: async (q) => (calls.push(`ask:${q.slice(0, 40)}`), o.answer ?? "n"),
+    launchDetached: (file, args) => void calls.push(`launch:${file}|${args.join(" ")}`),
     restartBridge: () => (calls.push("bridge-restart"), "restarted"),
     studio: {
       hosting: () => o.hosting === true,
-      connected: async () => ("connected" in o ? o.connected : []),
+      connected: async () => {
+        reads.push(Date.now());
+        if (o.connectedSeq) return o.connectedSeq[Math.min(reads.length - 1, o.connectedSeq.length - 1)];
+        return "connected" in o ? o.connected : [];
+      },
       up: async () => (calls.push("studio-up"), 0),
     },
   };
-  return { root, rel, bin, exe, deps, out, calls, server, say: () => out.join("\n") };
+  return { root, rel, bin, exe, deps, out, calls, server, say: () => out.join("\n"), reads };
 }
 
 const version = (exe: string) => execFileSync(exe, ["--version"], { encoding: "utf8" }).trim();
@@ -475,6 +485,7 @@ test("Windows: Authenticode must be Valid and Drycraf Inc.'s", async () => {
 test("rollback returns to the previous ggd, and again goes forward", async () => {
   const r = await rig();
   try {
+    makeRelease(path.join(r.rel, "v0.2.8"), { version: "0.2.8" });
     makeRelease(r.rel, { version: "0.3.0" });
     assert.equal(await updateCommand(["--yes"], r.deps), 0);
     assert.equal(version(r.exe), "0.3.0");
@@ -503,6 +514,7 @@ test("rollback with nothing kept, or a kept file that was changed, is refused", 
   try {
     assert.equal(await updateCommand(["--rollback"], r.deps), 1);
     assert.match(r.say(), /no earlier version/);
+    makeRelease(path.join(r.rel, "v0.2.8"), { version: "0.2.8" });
     makeRelease(r.rel, { version: "0.3.0" });
     await updateCommand(["--yes"], r.deps);
     r.deps.current = "0.3.0";
@@ -666,7 +678,7 @@ test("settings: on by default for the check, off for installing; written and rea
     const j = JSON.parse(r.out.at(-1)!);
     assert.deepEqual([j.autoCheck, j.autoInstall, j.effective.autoInstall], [false, true, false], "installing needs checking");
     assert.deepEqual(readSettings(r.deps.dirs!), { autoCheck: false, autoInstall: true });
-    assert.deepEqual(parseUpdateArgs(["--check", "--json"]), { check: true, yes: false, json: true, rollback: false, auto: false, ifDue: false });
+    assert.deepEqual(parseUpdateArgs(["--check", "--json"]), { check: true, yes: false, json: true, rollback: false, auto: false, ifDue: false, install: false });
     assert.throws(() => parseUpdateArgs(["--auto-check", "maybe"]), /on or off/);
     assert.throws(() => parseUpdateArgs(["--pubkey", "x"]), /doesn't know/);
   } finally {
@@ -801,12 +813,12 @@ test("Windows app update: the MSI is fetched, hashed and checked for Drycraf Inc
 test("the app's own automatic update (--auto) stages only with the setting on and nobody connected", async () => {
   const msi = Buffer.from("m");
   for (const [on, connected, staged] of [[false, [], false], [true, ["Ana"], false], [true, [], true]] as const) {
-    const r = await rig({ platform: "win32", hosting: true, connected: [...connected], exec: psAnswer("Valid", "CN=Drycraf Inc.") });
+    const r = await rig({ platform: "win32", hosting: true, connected: [...connected], exec: psAnswer("Valid", "CN=Drycraf Inc., O=Drycraf Inc.") });
     try {
       r.deps.env.SystemRoot = "C:\\Windows";
       makeRelease(r.rel, { version: "0.3.0", assets: { [WIN]: "x", "ggd-win-x64.msi": msi } });
       if (on) writeSettings(r.deps.dirs!, { autoCheck: true, autoInstall: true });
-      assert.equal(await updateCommand(["app", "--auto", "--json"], r.deps), 0);
+      assert.equal(await updateCommand(["app", "--auto", "--json"], r.deps), 0, r.say());
       const j = JSON.parse(r.out.at(-1)!);
       assert.equal(j.staged !== null, staged, JSON.stringify(j));
       if (!staged) assert.ok(j.reason);
@@ -918,4 +930,296 @@ test("the bridge service restarts the way each platform restarts it", () => {
   assert.equal(restart({ platform: "darwin", home, exec }), "restarted");
   assert.deepEqual(calls.at(-1)!.slice(0, 3), ["launchctl", "kickstart", "-k"]);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+// ---------- review fixes ----------
+
+import { noteSeen, proofDir, readRollbackMarker } from "../src/update.ts";
+import { parsePresenceReport, PRESENCE_SCRIPT, safeWinPath, upgradeLine } from "../src/update_cmd.ts";
+
+const WINENV = { SystemRoot: "C:\\Windows" };
+
+test("rollback: a planted previous and a planted previous.json are refused, and never run (Linux needs the signed list)", async () => {
+  const r = await rig();
+  try {
+    const sentinel = path.join(r.root, "ran");
+    const dirs = r.deps.dirs!;
+    fs.mkdirSync(path.join(dirs.state, "previous"), { recursive: true });
+    const evil = script("0.2.8", `touch "${sentinel}"\n`);
+    fs.writeFileSync(path.join(dirs.state, "previous", "ggd"), evil, { mode: 0o755 });
+    fs.writeFileSync(path.join(dirs.state, "previous", "previous.json"), JSON.stringify({ version: "0.2.8", sha256: sha(evil), savedAt: 1 }));
+    const before = sha(fs.readFileSync(r.exe));
+    assert.equal(await updateCommand(["--rollback"], r.deps), 1);
+    assert.match(r.say(), /no signed record of the kept earlier ggd/);
+    assert.ok(!fs.existsSync(sentinel), "the planted file was run");
+    untouched(r, before);
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("rollback: a kept file that doesn't match its signed list is refused unrun, even with a matching previous.json", async () => {
+  const r = await rig();
+  try {
+    makeRelease(path.join(r.rel, "v0.2.8"), { version: "0.2.8" });
+    makeRelease(r.rel, { version: "0.3.0" });
+    assert.equal(await updateCommand(["--yes"], r.deps), 0);
+    r.deps.current = "0.3.0";
+    const sentinel = path.join(r.root, "ran");
+    const dirs = r.deps.dirs!;
+    const evil = script("0.2.8", `touch "${sentinel}"\n`);
+    fs.writeFileSync(path.join(dirs.state, "previous", "ggd"), evil, { mode: 0o755 });
+    fs.writeFileSync(path.join(dirs.state, "previous", "previous.json"), JSON.stringify({ version: "0.2.8", sha256: sha(evil), savedAt: 1 }));
+    assert.equal(await updateCommand(["--rollback"], r.deps), 1);
+    assert.match(r.say(), /doesn't match the signed list kept for it|no signed record/);
+    assert.ok(!fs.existsSync(sentinel));
+    assert.equal(version(r.exe), "0.3.0");
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("rollback: on a Mac the kept ggd must pass the Developer ID check before it is run, and the check sees the file that would be installed", async () => {
+  const r = await rig({ platform: "darwin" });
+  try {
+    (r.deps as { arch: "arm64" | "x64" }).arch = "arm64";
+    const sentinel = path.join(r.root, "ran");
+    r.deps.check = macCheck(TRUST, fakeMac(() => false).exec);
+    fs.writeFileSync(r.exe, script("0.2.8", `touch "${sentinel}"\n`), { mode: 0o755 });
+    makeRelease(path.join(r.rel, "v0.2.8"), { version: "0.2.8", assets: { "ggd-darwin-arm64": script("0.2.8", `touch "${sentinel}"\n`) } });
+    makeRelease(r.rel, { version: "0.3.0", assets: { "ggd-darwin-arm64": script("0.3.0") } });
+    assert.equal(await updateCommand(["--yes"], r.deps), 0, r.say());
+    r.deps.current = "0.3.0";
+    fs.rmSync(sentinel, { force: true });
+    const seen: string[] = [];
+    const bad = fakeMac((_c, a) => (seen.push(a.at(-1)!), a.some((x) => x.startsWith("--test-requirement"))));
+    r.deps.check = macCheck(TRUST, bad.exec);
+    assert.equal(await updateCommand(["--rollback"], r.deps), 1);
+    assert.match(r.say(), /isn't signed by Drycraf's Developer ID/);
+    assert.ok(!fs.existsSync(sentinel), "an unverified kept ggd was run");
+    assert.ok(seen.every((f) => path.basename(f).startsWith(".ggd.new.")), `checked ${seen.join(", ")}`);
+    assert.equal(version(r.exe), "0.3.0");
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("rollback leaves a marker the apps read, and a new update clears it", async () => {
+  const r = await rig();
+  try {
+    makeRelease(path.join(r.rel, "v0.2.8"), { version: "0.2.8" });
+    makeRelease(r.rel, { version: "0.3.0" });
+    await updateCommand(["--yes"], r.deps);
+    r.deps.current = "0.3.0";
+    assert.equal(readRollbackMarker(r.deps.dirs!), undefined);
+    assert.equal(await updateCommand(["--rollback"], r.deps), 0, r.say());
+    assert.deepEqual([readRollbackMarker(r.deps.dirs!)?.from, readRollbackMarker(r.deps.dirs!)?.to], ["0.3.0", "0.2.8"]);
+    r.deps.current = "0.2.8";
+    assert.equal(await updateCommand(["--yes"], r.deps), 0, r.say());
+    assert.equal(readRollbackMarker(r.deps.dirs!), undefined);
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("the new ggd is downloaded to the file that is renamed into place, made new: a planted link there is never written through", async () => {
+  const r = await rig();
+  try {
+    makeRelease(r.rel, { version: "0.3.0" });
+    const victim = path.join(r.root, "victim");
+    fs.writeFileSync(victim, "keep me");
+    fs.symlinkSync(victim, path.join(r.bin, `.ggd.new.${process.pid}`));
+    assert.equal(await updateCommand(["--yes"], r.deps), 1);
+    assert.equal(fs.readFileSync(victim, "utf8"), "keep me");
+    assert.equal(version(r.exe), "0.2.8");
+    // What the platform check and the version look were given is that same staged file.
+    const seen: string[] = [];
+    const r2 = await rig();
+    try {
+      makeRelease(r2.rel, { version: "0.3.0" });
+      r2.deps.check = async (f) => void seen.push(f);
+      const orig = r2.deps.versionOf;
+      r2.deps.versionOf = async (f) => (seen.push(f), orig(f));
+      assert.equal(await updateCommand(["--yes"], r2.deps), 0);
+      assert.equal(seen.length, 2);
+      assert.ok(seen.every((f) => path.dirname(f) === r2.bin && path.basename(f).startsWith(".ggd.new.")), seen.join(", "));
+    } finally {
+      cleanup(r2);
+    }
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("a replayed older signed list is refused once a newer one has been seen", async () => {
+  const r = await rig();
+  try {
+    const dirs = r.deps.dirs!;
+    const env = { trust: TRUST, base: r.server.base, net: r.deps.net, tmpRoot: r.deps.tmpRoot };
+    const ask = () => availability({ env, dirs, current: "0.2.8", settings: readSettings(dirs), process: {}, now: r.deps.now(), force: true });
+    makeRelease(r.rel, { version: "0.3.0", published: "2026-12-20T00:00:00Z" });
+    assert.equal((await ask()).latest?.version, "0.3.0");
+    makeRelease(r.rel, { version: "0.2.9", published: "2026-12-01T00:00:00Z" });
+    await assert.rejects(ask(), /older than 0\.3\.0.*replayed/);
+    assert.equal(readCache(dirs)!.highest!.version, "0.3.0");
+    assert.throws(() => noteSeen({ version: "0.3.0", published: "2026-12-20T00:00:00Z" }, { version: "0.3.0", tag: "v0.3.0", notes: "", notesUrl: "", published: "2026-12-10T00:00:00Z" }), /replayed/);
+    // The installing path checks it too.
+    assert.equal(await updateCommand(["--yes"], r.deps), 1);
+    assert.match(r.say(), /replayed/);
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("release.json carries a signed published time, which survives validation", async () => {
+  const { validRelease } = await import("../src/update.ts");
+  assert.equal(validRelease({ version: "0.3.0", tag: "v0.3.0", published: "2026-12-20T10:00:00Z" }).published, "2026-12-20T10:00:00.000Z");
+  assert.equal(validRelease({ version: "0.3.0", tag: "v0.3.0", published: "yesterday" }).published, undefined);
+});
+
+test("signer: an escaped comma can't smuggle an organization, one O is required, and an issuer or thumbprint can be pinned", async () => {
+  assert.equal(signerMatches("CN=Evil\\, O=Drycraf Inc., O=Evil LLC", "Drycraf Inc."), false);
+  assert.deepEqual(subjectAttributes("CN=Evil\\, O=Drycraf Inc., O=Evil LLC"), [["CN", "Evil, O=Drycraf Inc."], ["O", "Evil LLC"]]);
+  assert.equal(signerMatches('CN=Evil, O="Drycraf Inc.", O=Evil LLC', "Drycraf Inc."), false, "two organizations");
+  assert.equal(signerMatches("CN=Drycraf Inc., C=US", "Drycraf Inc."), false, "a common name alone is not the organization");
+  assert.equal(signerMatches('CN=Anything, O="Drycraf, Inc.", C=US', "Drycraf Inc."), true);
+  const answer = (subject: string, issuer: string, thumbprint: string): Exec => async () => ({ code: 0, out: JSON.stringify({ status: "Valid", subject, issuer, thumbprint }), err: "" });
+  const subject = "CN=Drycraf Inc., O=Drycraf Inc.";
+  const pinned: Trust = { ...TRUST, winIssuers: ["Signing Service CA"], winThumbprints: ["AABB"] };
+  const run = (t: Trust, issuer: string, tp: string) => winCheck(t, answer(subject, issuer, tp), WINENV)("C:\\a\\x.exe", "binary");
+  await run(pinned, "CN=Root, O=Signing Service CA", "aabb");
+  await assert.rejects(run(pinned, "CN=Root, O=Other CA", "AABB"), /not a trusted issuer/);
+  await assert.rejects(run(pinned, "CN=Root\\, O=Signing Service CA, O=Other CA", "AABB"), /not a trusted issuer/);
+  await assert.rejects(run(pinned, "CN=Root, O=Signing Service CA", "CCDD"), /isn't one of the trusted ones/);
+});
+
+test("presence: read against the container's clock, so a host clock that is off changes nothing", () => {
+  const cont = 1_900_000_000_000;
+  const report = (clock: number) => `clock:${clock}\npresence:ok\n${JSON.stringify({ name: "Ana", at: cont - 5000 })}\n${JSON.stringify({ name: "Bo", at: cont - 60_000 })}\n`;
+  assert.deepEqual(parsePresenceReport(report(cont)), ["Ana"]);
+  // The host's own Date.now() is minutes away from the container's: the report still reads right (it never looks at it).
+  assert.notEqual(Date.now(), cont);
+  assert.deepEqual(parsePresenceReport(report(cont + 40_000)), [], "the same files are stale by a later container clock");
+  assert.ok(PRESENCE_SCRIPT.includes("date +%s%3N"), "the script reads the container's clock");
+});
+
+test("presence: nothing, no clock, a failed find, or a missing folder with studio processes is 'can't tell'; only plain absence is nobody", () => {
+  const cont = 1_900_000_000_000;
+  assert.equal(parsePresenceReport(""), undefined);
+  assert.equal(parsePresenceReport("presence:ok\n"), undefined, "no clock");
+  assert.equal(parsePresenceReport(`clock:${cont}\n`), undefined, "no folder line");
+  assert.equal(parsePresenceReport(`clock:${cont}\npresence:error\n`), undefined, "find failed");
+  assert.equal(parsePresenceReport(`clock:${cont}\npresence:none\nsessions:2\n`), undefined);
+  assert.equal(parsePresenceReport(`clock:${cont}\npresence:none\nsessions:x\n`), undefined);
+  assert.deepEqual(parsePresenceReport(`clock:${cont}\npresence:none\nsessions:0\n`), []);
+  assert.deepEqual(parsePresenceReport(`clock:${cont}\npresence:ok\n`), [], "a readable folder with nobody fresh in it");
+});
+
+test("a stale read doesn't decide: presence is read again right before the rebuild and before an automatic bridge restart", async () => {
+  // Before the download nobody is there; by the rebuild, Ana is.
+  let r = await rig({ hosting: true, connectedSeq: [[], ["Ana"]] });
+  try {
+    makeRelease(r.rel, { version: "0.3.0" });
+    assert.equal(await updateCommand([], r.deps), 0, r.say());
+    assert.ok(!r.calls.includes("studio-up"), "rebuilt on a stale read");
+    assert.match(r.say(), /still runs the older code \(Ana connected\)/);
+    assert.ok(r.reads.length >= 2);
+  } finally {
+    cleanup(r);
+  }
+  r = await rig({ hosting: true, connectedSeq: [[], ["Ana"]] });
+  try {
+    makeRelease(r.rel, { version: "0.3.0" });
+    writeSettings(r.deps.dirs!, { autoCheck: true, autoInstall: true });
+    assert.equal(await updateCommand(["--auto", "--json"], r.deps), 0, r.say());
+    assert.equal(version(r.exe), "0.3.0");
+    assert.deepEqual(r.calls, [], "an automatic run restarted the bridge or the studio with someone in it");
+    assert.equal(JSON.parse(r.out.at(-1)!).bridge, "deferred");
+  } finally {
+    cleanup(r);
+  }
+  // Can't tell at the last look: the same.
+  r = await rig({ hosting: true, connectedSeq: [[], undefined] });
+  try {
+    makeRelease(r.rel, { version: "0.3.0" });
+    writeSettings(r.deps.dirs!, { autoCheck: true, autoInstall: true });
+    await updateCommand(["--auto", "--json"], r.deps);
+    assert.deepEqual(r.calls, []);
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("the app's --auto update re-checks presence after the download, and holds back if someone has come in", async () => {
+  const r = await rig({ platform: "win32", hosting: true, connectedSeq: [[], ["Ana"]], exec: psAnswer("Valid", "CN=Drycraf Inc., O=Drycraf Inc.") });
+  try {
+    r.deps.env.SystemRoot = "C:\\Windows";
+    makeRelease(r.rel, { version: "0.3.0", assets: { [WIN]: "x", "ggd-win-x64.msi": Buffer.from("m") } });
+    writeSettings(r.deps.dirs!, { autoCheck: true, autoInstall: true });
+    assert.equal(await updateCommand(["app", "--auto", "--install", "--json"], r.deps), 0, r.say());
+    const j = JSON.parse(r.out.at(-1)!);
+    assert.deepEqual([j.staged, j.installing, j.reason], [null, false, "people are connected"]);
+    assert.deepEqual(r.calls.filter((c) => c.startsWith("launch:")), []);
+  } finally {
+    cleanup(r);
+  }
+});
+
+test("Windows --install: ggd verifies the MSI (twice, at the path msiexec opens) and starts the installer itself; the app only quits", async () => {
+  let checks = 0;
+  const r = await rig({ platform: "win32", exec: async (cmd, args, o) => (checks++, psAnswer("Valid", "CN=Drycraf Inc., O=Drycraf Inc.")(cmd, args, o)) });
+  try {
+    r.deps.env.SystemRoot = "C:\\Windows";
+    r.deps.fsx = { ...realFsx, exists: (p) => /GlassGames\.exe$/.test(p) || fs.existsSync(p) };
+    makeRelease(r.rel, { version: "0.3.0", assets: { [WIN]: "x", "ggd-win-x64.msi": Buffer.from("msi bytes") } });
+    assert.equal(await updateCommand(["app", "--install", "--json"], r.deps), 0, r.say());
+    const j = JSON.parse(r.out.at(-1)!);
+    assert.deepEqual([j.installing, j.staged], [true, null]);
+    assert.ok(checks >= 3, `Authenticode was read ${checks} times`);
+    const launch = r.calls.find((c) => c.startsWith("launch:"))!;
+    assert.match(launch, /^launch:C:\\Windows\\System32\\cmd\.exe\|\/d \/c "start "" \/wait "C:\\Windows\\System32\\msiexec\.exe" \/i ".*ggd-win-x64\.msi" \/qn \/norestart & ".*ggd" bridge restart --if-idle & start "" ".*GlassGames\.exe""$/);
+    assert.ok(launch.includes(path.join(r.deps.dirs!.state, "staged")), "run from ggd's own staging folder");
+  } finally {
+    cleanup(r);
+  }
+  // A wrong signer: nothing is started. Not a Windows app (no GlassGames.exe): refused. Not Windows: refused.
+  const bad = await rig({ platform: "win32", exec: psAnswer("Valid", "CN=Evil, O=Evil") });
+  try {
+    bad.deps.env.SystemRoot = "C:\\Windows";
+    makeRelease(bad.rel, { version: "0.3.0", assets: { [WIN]: "x", "ggd-win-x64.msi": Buffer.from("m") } });
+    assert.equal(await updateCommand(["app", "--install", "--json"], bad.deps), 1);
+    assert.deepEqual(bad.calls.filter((c) => c.startsWith("launch:")), []);
+  } finally {
+    cleanup(bad);
+  }
+  const noapp = await rig({ platform: "win32", exec: psAnswer("Valid", "CN=Drycraf Inc., O=Drycraf Inc.") });
+  try {
+    noapp.deps.env.SystemRoot = "C:\\Windows";
+    makeRelease(noapp.rel, { version: "0.3.0", assets: { [WIN]: "x", "ggd-win-x64.msi": Buffer.from("m") } });
+    assert.equal(await updateCommand(["app", "--install", "--json"], noapp.deps), 1);
+    assert.match(noapp.say(), /no GlassGames\.exe beside it/);
+  } finally {
+    cleanup(noapp);
+  }
+  const mac = await rig({ platform: "darwin" });
+  try {
+    assert.equal(await updateCommand(["app", "--install", "--json"], mac.deps), 1);
+    assert.match(mac.say(), /is for Windows/);
+  } finally {
+    cleanup(mac);
+  }
+});
+
+test("the installer line refuses any path with a character cmd would act on", () => {
+  const ok = { cmd: "C:\\Windows\\System32\\cmd.exe", msiexec: "C:\\Windows\\System32\\msiexec.exe", msi: "C:\\u\\staged\\ggd-win-x64.msi", app: "C:\\p\\GlassGames.exe", ggd: "C:\\p\\ggd.exe" };
+  assert.ok(upgradeLine(ok));
+  for (const bad of ["C:\\a&calc.msi", "C:\\a%PATH%.msi", 'C:\\a"b.msi', "C:\\a^b.msi", "C:\\a\\..\\b.msi", "C:\\a|b.msi"]) assert.equal(upgradeLine({ ...ok, msi: bad }), undefined, bad);
+  assert.equal(upgradeLine({ ...ok, msi: "C:\\a\\b.exe" }), undefined);
+  assert.equal(upgradeLine({ ...ok, cmd: "cmd.exe" }), undefined);
+  assert.ok(safeWinPath("C:\\x\\y"));
+});
+
+test("ggd bridge restart --if-idle is part of the app installers' line and exists in the CLI", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "cli.ts"), "utf8");
+  assert.ok(src.includes('"if-idle" in opt'));
 });

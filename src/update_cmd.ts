@@ -7,8 +7,9 @@
 //
 // Options are read here, not by cli.ts's parser, which would take `--check` for a flag that has a value.
 import path from "node:path";
+import { winTool } from "./winsys.ts";
 import {
-  APPLE_TEAM, assetNames, availability, cachedAvailability, cleanAside, compareVersions, dirsFor, effectiveSettings, fetchLatest, installKind, installRelease, platformCheck, readPrevious, readSettings, realFsx, Refused, rollback, stageApp,
+  APPLE_TEAM, assetNames, availability, noteRelease, cachedAvailability, cleanAside, compareVersions, dirsFor, effectiveSettings, fetchLatest, installKind, installRelease, platformCheck, readPrevious, readSettings, realFsx, Refused, rollback, stageApp,
   writeSettings, writeSkip, type Arch, type Availability, type Dirs, type Env, type Exec, type Fsx, type InstallKind, type Net, type PlatformCheck, type Settings, type Trust, type VersionOf,
 } from "./update.ts";
 
@@ -47,6 +48,8 @@ export interface CmdDeps {
   interactive: boolean;
   ask: (question: string) => Promise<string>;
   studio: StudioHost;
+  /** Starts a program on its own, outliving this process (the Windows installer line); tests record it. */
+  launchDetached?: (file: string, args: string[]) => void;
   /** Restart the bridge service so it runs the new file. */
   restartBridge: () => "restarted" | "not installed";
 }
@@ -61,6 +64,7 @@ interface Args {
   ifDue: boolean;
   autoCheck?: boolean;
   autoInstall?: boolean;
+  install: boolean;
 }
 
 const onOff = (v: string | undefined, flag: string): boolean => {
@@ -70,7 +74,7 @@ const onOff = (v: string | undefined, flag: string): boolean => {
 };
 
 export function parseUpdateArgs(argv: string[]): Args {
-  const a: Args = { check: false, yes: false, json: false, rollback: false, auto: false, ifDue: false };
+  const a: Args = { check: false, yes: false, json: false, rollback: false, auto: false, ifDue: false, install: false };
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
     if (x === "app" || x === "settings") a.sub = x;
@@ -80,6 +84,7 @@ export function parseUpdateArgs(argv: string[]): Args {
     else if (x === "--rollback") a.rollback = true;
     else if (x === "--auto") a.auto = true;
     else if (x === "--if-due") a.ifDue = true;
+    else if (x === "--install") a.install = true;
     else if (x === "--auto-check") a.autoCheck = onOff(argv[++i], x);
     else if (x === "--auto-install") a.autoInstall = onOff(argv[++i], x);
     else if (x.startsWith("--auto-check=")) a.autoCheck = onOff(x.split("=")[1], "--auto-check");
@@ -89,14 +94,14 @@ export function parseUpdateArgs(argv: string[]): Args {
   return a;
 }
 
-/** The names in the studio's presence files (the container's /data/presence), keeping the ones seen in the last 20 seconds. */
+/** The names in the studio's presence files, keeping the ones seen in the last 20 seconds by `now` (the studio's own clock). */
 export function parsePresence(text: string, now: number): string[] {
   const names = new Set<string>();
   for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
+    if (!line.trim().startsWith("{")) continue;
     try {
       const p = JSON.parse(line) as { name?: unknown; login?: unknown; at?: unknown };
-      if (typeof p.at !== "number" || now - p.at > 20_000) continue;
+      if (typeof p.at !== "number" || Math.abs(now - p.at) > 20_000) continue;
       const n = typeof p.name === "string" && p.name ? p.name : typeof p.login === "string" ? p.login : "someone";
       names.add(n.replace(/[^\w .@+-]/g, "").slice(0, 30) || "someone");
     } catch {
@@ -105,6 +110,24 @@ export function parsePresence(text: string, now: number): string[] {
   }
   return [...names].sort();
 }
+
+/**
+ * What the container's presence script prints (PRESENCE_SCRIPT): its own clock first, then either the presence files or a
+ * count of the studio user's processes. Anyone not plainly absent is "can't tell" (undefined): no output, no clock, a failed
+ * `find`, or no presence folder while studio processes run. Only a readable folder (nobody fresh in it) or no folder and no
+ * studio processes counts as nobody.
+ */
+export function parsePresenceReport(text: string): string[] | undefined {
+  const clock = /^clock:(\d{12,})$/m.exec(text)?.[1];
+  if (!clock) return undefined;
+  if (/^presence:ok$/m.test(text)) return parsePresence(text, Number(clock));
+  if (/^presence:none$/m.test(text)) return /^sessions:0$/m.test(text) ? [] : undefined;
+  return undefined;
+}
+
+/** Run inside the container in one `docker exec`, so the clock and the files are read together. */
+export const PRESENCE_SCRIPT =
+  "echo clock:$(date +%s%3N); if [ -d /data/presence ]; then if list=$(find /data/presence -name '[0-9]*.json' -mmin -2 2>/dev/null); then echo presence:ok; for f in $list; do cat \"$f\"; echo; done; else echo presence:error; fi; else echo presence:none; n=0; for p in /proc/[0-9]*; do [ \"$(stat -c %U \"$p\" 2>/dev/null)\" = studio ] && n=$((n+1)); done; echo sessions:$n; fi";
 
 const people = (names: string[]): string => (names.length === 0 ? "nobody" : names.length <= 4 ? names.join(", ") : `${names.slice(0, 4).join(", ")} and ${names.length - 4} more`);
 
@@ -166,6 +189,7 @@ export async function updateCommand(argv: string[], d: CmdDeps): Promise<number>
     }
     say(`Updating ggd ${d.current} to ${latest.version}...`);
     const release = await fetchLatest(env);
+    noteRelease(dirs, release);
     if (release.version !== latest.version) throw new Refused(`the release changed while checking (${latest.version}, then ${release.version}): run ggd update again`);
     let lastStep = -1;
     const result = await installRelease(
@@ -182,7 +206,7 @@ export async function updateCommand(argv: string[], d: CmdDeps): Promise<number>
     writeSkip(dirs, undefined);
     say(`ok  signature, checksum and ${d.platform === "darwin" ? `Developer ID (${APPLE_TEAM}) and notarization` : d.platform === "win32" ? "Authenticode" : "version"} checked`);
     say(`ok  ggd is now ${result.to} (the previous ${result.from} is kept: ggd update --rollback)`);
-    const after = await afterInstall(a, d, connected, say);
+    const after = await afterInstall(a, d, say);
     json({ ...base, updated: true, from: result.from, to: result.to, ...after });
     return after.studioFailed ? 1 : 0;
   } catch (e) {
@@ -201,8 +225,27 @@ function describe(f: Availability, kind: InstallKind): string {
   return `GlassGames ${f.latest.version} is available (you have ${f.current}): ${how}.${f.latest.notes ? `\n\nWhat's new:\n${f.latest.notes.trim().slice(0, 1500)}` : `\nWhat's new: ${f.latest.notesUrl}`}`;
 }
 
-/** After the file is replaced: the bridge service runs the new one, and a studio hosted here is rebuilt by it, with the people's leave. */
-async function afterInstall(a: Args, d: CmdDeps, connected: string[] | undefined, say: (l: string) => void): Promise<{ bridge: string; studio: string; studioFailed?: boolean }> {
+/** Who is in the studio hosted here right now (read again at each decision, never carried from before a download). */
+async function inStudio(d: CmdDeps): Promise<string[] | undefined> {
+  return d.studio.hosting() ? d.studio.connected() : [];
+}
+
+const whoText = (c: string[] | undefined): string => (c === undefined ? "who is connected can't be told" : `${people(c)} connected`);
+
+/**
+ * After the file is replaced: the bridge service runs the new one, and a studio hosted here is rebuilt by it, with the
+ * people's leave. Presence is read again at each step. An automatic run touches neither the bridge nor the studio unless the
+ * studio is plainly empty at that moment.
+ */
+async function afterInstall(a: Args, d: CmdDeps, say: (l: string) => void): Promise<{ bridge: string; studio: string; studioFailed?: boolean }> {
+  const hosting = d.studio.hosting();
+  if (a.auto && hosting) {
+    const now = await d.studio.connected();
+    if (now === undefined || now.length > 0) {
+      say(`ggd is updated; the bridge and the studio are left as they are for now (${whoText(now)}): ggd bridge restart, then ggd host up, when it suits.`);
+      return { bridge: "deferred", studio: "deferred" };
+    }
+  }
   let bridge = "not installed";
   try {
     bridge = d.restartBridge();
@@ -210,22 +253,28 @@ async function afterInstall(a: Args, d: CmdDeps, connected: string[] | undefined
     bridge = `couldn't restart (${(e as Error).message}): run ggd bridge install`;
   }
   say(bridge === "restarted" ? "ok  the bridge service runs the new ggd" : `bridge service: ${bridge}`);
-  if (!d.studio.hosting()) return { bridge, studio: "not hosted here" };
-  const who = connected === undefined ? "who is connected can't be told" : `${people(connected)} connected`;
-  const go = async (): Promise<boolean> => {
-    if (connected !== undefined && connected.length === 0) return true;
-    if (a.yes) {
+  if (!hosting) return { bridge, studio: "not hosted here" };
+  const go = async (): Promise<{ yes: boolean; who: string }> => {
+    // Read now, right before the rebuild: a download can take minutes, and people come and go.
+    const connected = await d.studio.connected();
+    const who = whoText(connected);
+    if (connected !== undefined && connected.length === 0) return { yes: true, who };
+    if (a.yes && !a.auto) {
       say(`Rebuilding the shared studio now (--yes): ${connected === undefined ? "it can't be told who is connected, so anyone in it" : people(connected)} will be dropped briefly and can reconnect when it is back.`);
-      return true;
+      return { yes: true, who };
     }
     if (d.interactive && !a.json && !a.auto) {
       const r = await d.ask(`The studio on this computer runs the older code. Rebuilding it drops everyone in it for a minute or so (${who}). Rebuild it now? [y/N] `);
-      return /^y/i.test(r.trim());
+      if (!/^y/i.test(r.trim())) return { yes: false, who };
+      // The answer may have taken a while too.
+      const again = await d.studio.connected();
+      return { yes: again !== undefined && again.length === 0 ? true : /^y/i.test(r.trim()), who: whoText(again) };
     }
-    return false;
+    return { yes: false, who };
   };
-  if (!(await go())) {
-    say(`The studio still runs the older code (${who}). When it suits: ggd host up (or ggd update --yes next time).`);
+  const g = await go();
+  if (!g.yes) {
+    say(`The studio still runs the older code (${g.who}). When it suits: ggd host up (or ggd update --yes next time).`);
     return { bridge, studio: "older code kept (people connected or not asked)" };
   }
   say("Rebuilding the shared studio (ggd host up; its volumes stay)...");
@@ -241,40 +290,74 @@ async function rollbackCommand(a: Args, d: CmdDeps, dirs: Dirs, kind: InstallKin
   if (kind !== "standalone") throw new Refused(kind === "app" ? "This ggd is part of the GlassGames app: reinstall the version you want from its disk image or installer." : "This ggd runs from a source checkout: use git.");
   const prev = readPrevious(dirs);
   if (!prev) throw new Refused("There is no earlier version kept: nothing to roll back to.");
-  const hosting = d.studio.hosting();
-  const connected = hosting ? await d.studio.connected() : [];
   say(`Rolling ggd ${d.current} back to ${prev.version}...`);
-  const r = await rollback({ dirs, platform: d.platform, arch: d.arch, exePath: d.exePath, current: d.current, versionOf: d.versionOf, ...(d.fsx ? { fsx: d.fsx } : {}), now: d.now });
+  const r = await rollback({ dirs, platform: d.platform, arch: d.arch, exePath: d.exePath, current: d.current, check: d.check ?? platformCheck(d.trust, d.platform, d.exec, d.env), versionOf: d.versionOf, ...(d.fsx ? { fsx: d.fsx } : {}), now: d.now }, d.trust);
   // The automatic check won't offer the version just left again; ggd update still installs it when asked.
   writeSkip(dirs, r.from);
   say(`ok  ggd is now ${r.to} (the ${r.from} is kept: ggd update --rollback goes forward again)`);
-  const after = await afterInstall(a, d, connected, say);
+  const after = await afterInstall(a, d, say);
   json({ rolledBack: true, from: r.from, to: r.to, ...after });
   return after.studioFailed ? 1 : 0;
 }
 
+/** A path that can sit inside the one cmd.exe line below without meaning anything else to cmd. */
+export const safeWinPath = (p: string): boolean => p.length > 3 && p.length < 260 && (/^[A-Za-z]:\\[^\\]/.test(p) || (process.platform !== "win32" && p.startsWith("/"))) && !p.includes("..") && !/["&|<>^%!\r\n\0]/.test(p);
+
+/**
+ * The one command that upgrades and reopens: msiexec quietly through `start /wait` (cmd doesn't wait for a program with a
+ * window of its own), the bridge service again if no one is in a studio hosted here, then the app. Run detached, so it
+ * outlives this process and the app that asked. Undefined for any path that isn't plainly safe.
+ */
+export function upgradeLine(o: { cmd: string; msiexec: string; msi: string; app: string; ggd: string }): { file: string; args: string[] } | undefined {
+  if (![o.cmd, o.msiexec, o.msi, o.app, o.ggd].every(safeWinPath) || !/\.msi$/i.test(o.msi)) return undefined;
+  return { file: o.cmd, args: ["/d", "/c", `"start "" /wait "${o.msiexec}" /i "${o.msi}" /qn /norestart & "${o.ggd}" bridge restart --if-idle & start "" "${o.app}""`] };
+}
+
 async function appCommand(a: Args, d: CmdDeps, dirs: Dirs, env: Env, settings: Settings, say: (l: string) => void, json: (o: Record<string, unknown>) => void): Promise<number> {
   if (!assetNames({ platform: d.platform, arch: d.arch })?.app) throw new Refused(`There is no GlassGames app for ${d.platform}.`);
+  if (a.install && d.platform !== "win32") throw new Refused("ggd update app --install is for Windows; the Mac app replaces itself.");
   const release = await fetchLatest(env);
+  noteRelease(dirs, release);
   if (compareVersions(release.version, d.current) !== 1) {
     json({ available: false, current: d.current, latest: release.version, staged: null });
     say(`GlassGames ${d.current} is up to date (latest ${release.version}).`);
     return 0;
   }
+  const held = (why: string): number => {
+    json({ available: true, current: d.current, latest: release.version, staged: null, installing: false, reason: why, notes: release.notes, notesUrl: release.notesUrl });
+    say(`GlassGames ${release.version} is available; not installing automatically (${why}).`);
+    return 0;
+  };
+  // Nobody in a studio hosted here: asked of the studio now, and again after the download, right before anything is replaced.
+  const idle = async (): Promise<string | undefined> => {
+    const connected = await inStudio(d);
+    return connected === undefined ? "can't tell who is connected" : connected.length > 0 ? "people are connected" : undefined;
+  };
   if (a.auto) {
-    // The app's own automatic install: only with the setting on and nobody in a studio hosted here.
-    const hosting = d.studio.hosting();
-    const connected = hosting ? await d.studio.connected() : [];
-    const why = !effectiveSettings(settings, d.env).autoInstall ? "auto-install is off" : connected === undefined ? "can't tell who is connected" : connected.length > 0 ? "people are connected" : undefined;
-    if (why) {
-      json({ available: true, current: d.current, latest: release.version, staged: null, reason: why, notes: release.notes, notesUrl: release.notesUrl });
-      say(`GlassGames ${release.version} is available; not installing automatically (${why}).`);
-      return 0;
-    }
+    const why = !effectiveSettings(settings, d.env).autoInstall ? "auto-install is off" : await idle();
+    if (why) return held(why);
   }
   say(`Fetching GlassGames ${release.version}...`);
-  const staged = await stageApp({ env, dirs, platform: d.platform, arch: d.arch, check: d.check ?? platformCheck(d.trust, d.platform, d.exec, d.env), exec: d.exec, now: d.now }, release, d.current);
+  const check = d.check ?? platformCheck(d.trust, d.platform, d.exec, d.env);
+  const staged = await stageApp({ env, dirs, platform: d.platform, arch: d.arch, check, exec: d.exec, now: d.now }, release, d.current);
   say(`ok  ${staged.kind === "mac-app" ? "GlassGames.app" : "the installer"} ${staged.version} is verified and staged at ${staged.path}`);
+  if (a.auto) {
+    const why = await idle();
+    if (why) return held(why);
+  }
+  if (a.install) {
+    // Verified again at the path msiexec will open, then handed to msiexec in the same breath: the app never runs an installer itself.
+    const P = process.platform === "win32" ? path.win32 : path;
+    const appExe = P.join(P.dirname(d.exePath), "GlassGames.exe");
+    if (!(d.fsx ?? realFsx).exists(appExe)) throw new Refused("ggd isn't part of an installed GlassGames app (no GlassGames.exe beside it), so there is nothing to upgrade in place. Nothing was changed.");
+    const line = upgradeLine({ cmd: winTool("cmd.exe", d.env), msiexec: winTool("msiexec.exe", d.env), msi: staged.path, app: appExe, ggd: d.exePath });
+    if (!line) throw new Refused("REFUSED: a path here has characters the installer line can't carry safely. Nothing was changed.");
+    await check(staged.path, "msi");
+    (d.launchDetached ?? (() => { throw new Error("no way to start the installer here"); }))(line.file, line.args);
+    say(`The installer is running; GlassGames ${staged.version} opens when it is done.`);
+    json({ available: true, current: d.current, latest: release.version, kind: staged.kind, version: staged.version, staged: null, installing: true, notes: release.notes, notesUrl: release.notesUrl });
+    return 0;
+  }
   json({ available: true, current: d.current, latest: release.version, kind: staged.kind, version: staged.version, staged: staged.path, notes: release.notes, notesUrl: release.notesUrl });
   return 0;
 }
@@ -331,12 +414,15 @@ export async function realUpdateDeps(): Promise<CmdDeps> {
     versionOf: realVersionOf,
     interactive: !!process.stdin.isTTY && !!process.stdout.isTTY,
     ask: hd.ask,
+    launchDetached: (file, args) => {
+      import("node:child_process").then(({ spawn }) => spawn(file, args, { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true }).unref());
+    },
     restartBridge: () => svc.restart(),
     studio: {
       hosting: () => !!readState(hostDir()).run,
       connected: async () => {
-        const r = await hd.run("docker", ["exec", hostCore.CONTAINER, "sh", "-c", "for f in $(find /data/presence -name '[0-9]*.json' -mmin -2 2>/dev/null); do cat \"$f\"; echo; done"], { timeoutMs: 20_000 });
-        return r.ok ? parsePresence(r.out, Date.now()) : undefined;
+        const r = await hd.run("docker", ["exec", hostCore.CONTAINER, "sh", "-c", PRESENCE_SCRIPT], { timeoutMs: 20_000 });
+        return r.ok ? parsePresenceReport(r.out) : undefined;
       },
       // The NEW ggd (the file at this path now) does the rebuild: only it carries the new studio code.
       up: () => new Promise<number>((resolve) => {

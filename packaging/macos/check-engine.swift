@@ -49,6 +49,11 @@ struct CheckEngine {
         check(EngineAfterBuy.decide(EngineStatus(installed: true, version: "0.1.0", mcp: false)) == .register, "installed, not connected: register")
         check(EngineAfterBuy.decide(EngineStatus(installed: true, version: "0.1.0", updateAvailable: true, mcp: true)) == .nothing, "installed and connected: nothing (an update waits for its button)")
 
+        // A progress line before the JSON (older ggd's `games add --json`) must not make an answer unreadable.
+        let progress = RunResult(code: 0, out: "Cloned example/moon into /g/moon\nStarted a new local workspace: {x}\n{\"ok\":true,\"game\":{\"id\":\"moon\"}}\n", err: "")
+        check((try? Manage.object(progress))?["ok"] as? Bool == true && ((try? Manage.object(progress))?["game"] as? [String: Any])?["id"] as? String == "moon", "Manage.object reads the last { line, with progress text before it")
+        check(AppUpdate.decode(AppUpdate.Settings.self, RunResult(code: 0, out: "Checking {now}\n{\"autoCheck\":true,\"autoInstall\":false}", err: ""))?.autoCheck == true, "ggd update's answer is read the same way")
+
         // A hung ggd can't leave the engine row "working" for ever: an engine call is stopped after its limit.
         let tm0 = Date()
         let slow = await Runner.run("/bin/sleep", ["30"], timeout: 0.5, grace: 0.5)

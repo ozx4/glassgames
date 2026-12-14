@@ -72,9 +72,14 @@ enum BillingLink {
 /// begins with `{`, parsed whole. Never the last `{` character: the answers nest objects (`mcpConfig`), and a parse from
 /// the innermost one fails ("ggd didn't answer." after Claude Code had in fact been connected, found live 2026-12-14).
 enum GgdReply {
+    /// The answer's line: the last stdout line that begins with `{`.
+    static func line(_ out: String) -> String? {
+        out.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last(where: { $0.hasPrefix("{") })
+    }
+
     static func object(_ out: String) -> [String: Any]? {
-        guard let line = out.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).last(where: { $0.hasPrefix("{") }) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+        guard let l = line(out) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(l.utf8))) as? [String: Any]
     }
 }
 

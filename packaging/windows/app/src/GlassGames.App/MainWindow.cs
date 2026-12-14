@@ -36,6 +36,7 @@ internal sealed class MainWindow : Window
     public MainWindow()
     {
         Title = "GlassGames";
+        if (Path.Combine(AppContext.BaseDirectory, "Assets", "GlassGames.ico") is var icon && File.Exists(icon)) AppWindow.SetIcon(icon);
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _purchase = new PurchaseHost(_upgrade);
         _foot = new EngineFoot(_upgrade);

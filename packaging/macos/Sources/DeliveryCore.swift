@@ -68,6 +68,16 @@ enum BillingLink {
     }
 }
 
+/// ggd's `--json` answer: one JSON object on one line of stdout (progress goes to stderr). It is the last stdout line that
+/// begins with `{`, parsed whole. Never the last `{` character: the answers nest objects (`mcpConfig`), and a parse from
+/// the innermost one fails ("ggd didn't answer." after Claude Code had in fact been connected, found live 2026-12-14).
+enum GgdReply {
+    static func object(_ out: String) -> [String: Any]? {
+        guard let line = out.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }).last(where: { $0.hasPrefix("{") }) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+    }
+}
+
 /// What `ggd engine status --json` and `install --json` say, as the app reads it.
 struct EngineStatus: Equatable {
     var installed = false
@@ -75,11 +85,48 @@ struct EngineStatus: Equatable {
     var latest: String?
     var updateAvailable = false
     var mcp = false
+    var path: String?
 
     static func parse(_ out: String) -> EngineStatus? {
-        guard let start = out.firstIndex(of: "{"), let o = try? JSONSerialization.jsonObject(with: Data(out[start...].utf8)) as? [String: Any] else { return nil }
+        guard let o = GgdReply.object(out) else { return nil }
         return EngineStatus(installed: o["installed"] as? Bool ?? false, version: o["version"] as? String, latest: o["latest"] as? String,
-                            updateAvailable: o["updateAvailable"] as? Bool ?? false, mcp: o["mcp"] as? Bool ?? false)
+                            updateAvailable: o["updateAvailable"] as? Bool ?? false, mcp: o["mcp"] as? Bool ?? false, path: o["path"] as? String)
+    }
+}
+
+/// The answer of `ggd engine install|update|register --json`.
+struct EngineReply: Equatable {
+    var ok: Bool
+    var message: String?
+    /// "registered", "no-agent", "failed", "declined" or "not-asked" (absent when ggd didn't touch the agent).
+    var mcp: String?
+    /// The server's MCP settings as pretty JSON, to copy into an agent ggd couldn't find (`mcpConfig`).
+    var mcpConfig: String?
+
+    static func parse(_ out: String) -> EngineReply? {
+        guard let o = GgdReply.object(out) else { return nil }
+        var config: String?
+        if let c = o["mcpConfig"], JSONSerialization.isValidJSONObject(c), let d = try? JSONSerialization.data(withJSONObject: c, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) {
+            config = String(data: d, encoding: .utf8)
+        }
+        return EngineReply(ok: o["ok"] as? Bool == true, message: o["message"] as? String, mcp: o["mcp"] as? String, mcpConfig: config)
+    }
+
+    /// Claude Code isn't on this computer: not a failure, the Coding agent row says so and shows `mcpConfig`.
+    var agentMissing: Bool { mcp == "no-agent" }
+    /// The line for a failed connection (`claude mcp add` failed), when there is one.
+    var agentFailure: String? { mcp == "failed" ? (message ?? "Couldn't connect Claude Code.") : nil }
+}
+
+/// What a newly saved license does to the engine (docs/studio-manager.md, "Buying installs it"). Only a license newly saved
+/// here asks; launch, reload and a membership's renewal never do, so an engine someone removed stays removed.
+enum EngineAfterBuy: Equatable {
+    case install, register, nothing
+
+    /// `status` is `ggd engine status --json`, nil when ggd didn't answer (then the install, which says why it can't, is tried).
+    static func decide(_ status: EngineStatus?) -> EngineAfterBuy {
+        guard let s = status, s.installed else { return .install }
+        return s.mcp ? .nothing : .register
     }
 }
 
@@ -113,21 +160,24 @@ enum EngineInstall {
         return EngineStatus.parse(r.out)
     }
 
-    /// install or update. Returns the failure text, or nil on success.
-    static func run(_ verb: String, line: @escaping @MainActor (String) -> Void) async -> String? {
+    /// install or update (`mcp`: also connect Claude Code, as a purchase does). Returns ggd's answer, and the failure text, or nil on success.
+    static func run(_ verb: String, mcp: Bool = false, line: @escaping @MainActor (String) -> Void) async -> (failure: String?, reply: EngineReply?) {
         let d = devArgs()
-        let r = await Runner.run(Engine.ggd, ["engine", verb, "--yes", "--json"] + d.args, line: line, env: d.env)
-        guard let start = r.out.lastIndex(of: "{"), let o = try? JSONSerialization.jsonObject(with: Data(r.out[start...].utf8)) as? [String: Any] else {
-            return "ggd didn't answer (\(r.err.split(separator: "\n").last.map(String.init) ?? "code \(r.code)"))."
-        }
-        if o["ok"] as? Bool == true { return nil }
-        return (o["message"] as? String) ?? "The engine wasn't installed."
+        let r = await Runner.run(Engine.ggd, ["engine", verb, "--yes"] + (mcp ? ["--mcp"] : []) + ["--json"] + d.args, line: line, env: d.env)
+        return outcome(r.out, err: r.err, code: r.code)
     }
 
-    static func register() async -> String? {
+    static func outcome(_ out: String, err: String, code: Int32) -> (failure: String?, reply: EngineReply?) {
+        guard let reply = EngineReply.parse(out) else {
+            return ("ggd didn't answer (\(err.split(separator: "\n").last.map(String.init) ?? "code \(code)")).", nil)
+        }
+        return (reply.ok ? nil : (reply.message ?? "The engine wasn't installed."), reply)
+    }
+
+    /// `ggd engine register --yes`: connects Claude Code. With no Claude Code it answers ok:false with `mcp:"no-agent"`.
+    static func register() async -> (failure: String?, reply: EngineReply?) {
         let r = await Runner.run(Engine.ggd, ["engine", "register", "--yes", "--json"])
-        guard let start = r.out.lastIndex(of: "{"), let o = try? JSONSerialization.jsonObject(with: Data(r.out[start...].utf8)) as? [String: Any] else { return "ggd didn't answer." }
-        return o["ok"] as? Bool == true ? nil : (o["message"] as? String) ?? "Couldn't connect your agent."
+        guard let reply = EngineReply.parse(r.out) else { return ("ggd didn't answer.", nil) }
+        return (reply.ok || reply.agentMissing ? nil : (reply.message ?? "Couldn't connect your agent."), reply)
     }
 }
-

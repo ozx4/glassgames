@@ -2,12 +2,13 @@ import AppKit
 import SwiftUI
 import WebKit
 
-// The License card's views and the model's billing and install actions; the rules are in DeliveryCore.swift.
+// The Engine tab's billing and install actions and the Engine row; the rules are in DeliveryCore.swift.
 
 extension UpgradeModel {
     /// The Manage billing button's visibility: a membership always; an engine license only when the store has a customer for it.
     func refreshBilling() async {
-        guard !fake, let l = BillingLink.license() else { billingAvailable = false; return }
+        if fake { return }
+        guard let l = BillingLink.license() else { billingAvailable = false; return }
         billingAvailable = member != nil || ended != nil ? true : await BillingLink.available(license: l)
     }
 
@@ -19,7 +20,6 @@ extension UpgradeModel {
         do {
             let url = try await BillingLink.portalURL(license: l)
             portal = url
-            badgePopover = false
             openBillingPanel()
         } catch let f as BillingLink.Failure {
             billingError = f.message
@@ -30,40 +30,75 @@ extension UpgradeModel {
 
     func refreshEngine() async {
         guard !fake else { return }
-        if let s = await EngineInstall.status() { engineStatus = s }
+        if let s = await EngineInstall.status() {
+            engineStatus = s
+            if s.mcp { agentConfig = nil; agentFailure = nil }
+        }
     }
 
+    /// The Install the engine and Update buttons: the person's press, which is also the yes to connecting Claude Code.
     func installEngine(update: Bool) async {
         if case .working = installState { return }
         installState = .working(percent: nil, line: update ? "Updating…" : "Starting…")
-        let failure = await EngineInstall.run(update ? "update" : "install") { [weak self] line in
+        await runInstall(update ? "update" : "install", mcp: true)
+    }
+
+    private func runInstall(_ verb: String, mcp: Bool) async {
+        let r = await EngineInstall.run(verb, mcp: mcp) { [weak self] line in
             if let p = EngineInstall.percent(line) { self?.installState = .working(percent: p, line: "Downloading \(p)%") }
         }
+        applyAgent(r.reply)
         await refreshEngine()
-        installState = failure.map { .failed($0) } ?? .idle
+        installState = r.failure.map { .failed($0) } ?? .idle
+    }
+
+    /// What ggd said about the agent: Claude Code missing (with the settings to add by hand), or a failed connection.
+    private func applyAgent(_ reply: EngineReply?) {
+        guard let reply else { return }
+        agentConfig = reply.agentMissing ? reply.mcpConfig : nil
+        agentFailure = reply.agentFailure
     }
 
     func connectAgent() async {
-        if let f = await EngineInstall.register() { installState = .failed(f) }
+        agentFailure = nil
+        let r = await EngineInstall.register()
+        applyAgent(r.reply)
+        if let f = r.failure { agentFailure = f }
         await refreshEngine()
+    }
+
+    /// A license was just saved here: install the engine and connect Claude Code, or just connect it, or nothing.
+    func installAfterBuy() async {
+        guard !fake else { return }
+        if case .working = installState { return }
+        installState = .working(percent: nil, line: "Starting…")
+        let status = await EngineInstall.status()
+        if let status { engineStatus = status }
+        switch EngineAfterBuy.decide(status) {
+        case .install: await runInstall("install", mcp: true)
+        case .register: await connectAgent(); installState = .idle
+        case .nothing: installState = .idle
+        }
     }
 }
 
-/// "Install the engine" with its progress, and the installed version with Update; used in the key card and the badge's popover.
+/// The Engine row: "Install the engine" with its progress, or the installed version with its path and Update, and the failure in one line.
 struct EngineInstallRow: View {
     @Environment(UpgradeModel.self) private var um
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let s = um.engineStatus, s.installed {
-                HStack(spacing: 8) {
+            if case .working = um.installState {
+                EmptyView()
+            } else if let s = um.engineStatus, s.installed {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(GG.sage)
-                    Text("Engine \(s.version ?? "") is installed").font(.system(size: 12.5)).foregroundStyle(GG.ink)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Engine \(s.version ?? "") is installed").font(.system(size: 12.5)).foregroundStyle(GG.ink)
+                        if let path = s.path { Text(path).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(GG.ink3).lineLimit(1).truncationMode(.middle) }
+                    }
                 }
                 if s.updateAvailable, let latest = s.latest { action("Update to \(latest)", update: true) }
-                if !s.mcp {
-                    Button("Connect it to Claude Code") { Task { await um.connectAgent() } }.buttonStyle(QuietKey())
-                }
             } else {
                 action("Install the engine", update: false)
             }

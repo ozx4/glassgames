@@ -30,6 +30,25 @@ struct CheckEngine {
         check(EngineInstall.percent("Downloading 40%") == 40 && EngineInstall.percent("Download verified") == nil, "ggd's progress line is read")
         check(EngineStatus.parse("{\"installed\":true,\"version\":\"0.1.0\",\"latest\":\"0.2.0\",\"updateAvailable\":true,\"mcp\":false}") == EngineStatus(installed: true, version: "0.1.0", latest: "0.2.0", updateAvailable: true, mcp: false), "ggd engine status --json is read")
 
+        // ggd's answers nest objects: the whole last `{` line is parsed, never the text from the last `{` character (that was
+        // "ggd didn't answer." after Claude Code had in fact been connected, found live 2026-12-14).
+        let registered = "{\"ok\":true,\"action\":\"installed\",\"version\":\"0.1.0\",\"path\":\"/x/ggengine\",\"mcp\":\"registered\",\"mcpConfig\":{\"mcpServers\":{\"ggengine\":{\"command\":\"/x/bin/ggengine\",\"args\":[\"mcp\"]}}},\"message\":\"Registered the ggengine MCP server with Claude Code.\"}"
+        let old = registered.lastIndex(of: "{").flatMap { try? JSONSerialization.jsonObject(with: Data(registered[$0...].utf8)) }
+        check(old == nil, "(the old reading: from the last { character, which fails on this reply)")
+        let rep = EngineReply.parse("Downloading 40%\n" + registered + "\n")
+        check(rep?.ok == true && rep?.mcp == "registered" && rep?.mcpConfig?.contains("\"command\" : \"/x/bin/ggengine\"") == true && rep?.message == "Registered the ggengine MCP server with Claude Code.", "a reply with a nested mcpConfig is read whole, with its mcp field and config")
+        check(EngineInstall.outcome(registered, err: "", code: 0).failure == nil, "register and install count that reply as success, not 'ggd didn't answer'")
+        check(EngineInstall.outcome("", err: "boom\nDownloading 3%", code: 1).failure == "ggd didn't answer (Downloading 3%)." && EngineInstall.outcome("not json", err: "", code: 2).failure == "ggd didn't answer (code 2).", "no JSON line is still 'ggd didn't answer'")
+        check(EngineInstall.outcome("{\"ok\":false,\"action\":\"refused\",\"message\":\"REFUSED: nope\"}", err: "", code: 1).failure == "REFUSED: nope", "a refusal's words are the failure")
+        check(EngineStatus.parse("{\"installed\":true,\"version\":\"0.1.0\",\"path\":\"/x/e\",\"mcp\":true,\"detail\":{\"a\":{\"b\":1}}}") == EngineStatus(installed: true, version: "0.1.0", latest: nil, updateAvailable: false, mcp: true, path: "/x/e"), "the status is read whole when it nests objects too")
+        check(EngineReply.parse("{\"ok\":false,\"action\":\"declined\",\"mcp\":\"no-agent\",\"mcpConfig\":{\"mcpServers\":{}},\"message\":\"Claude Code wasn't found; add this server to your agent's MCP settings:\"}")?.agentMissing == true && EngineReply.parse("{\"ok\":true,\"mcp\":\"failed\",\"message\":\"claude mcp add failed: x\"}")?.agentFailure == "claude mcp add failed: x", "no Claude Code and a failed add are told apart")
+
+        // Buying installs it: a new license installs (and connects) what isn't there, connects what is installed but not connected,
+        // and leaves a finished engine alone.
+        check(EngineAfterBuy.decide(nil) == .install && EngineAfterBuy.decide(EngineStatus(installed: false)) == .install, "not installed (or ggd silent): install")
+        check(EngineAfterBuy.decide(EngineStatus(installed: true, version: "0.1.0", mcp: false)) == .register, "installed, not connected: register")
+        check(EngineAfterBuy.decide(EngineStatus(installed: true, version: "0.1.0", updateAvailable: true, mcp: true)) == .nothing, "installed and connected: nothing (an update waits for its button)")
+
         // The host's line and the PowerShell one carry the same flags; a bare name is a studio's name.
         let unix = JoinLine.parse("curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join GlassGames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbC123")
         check(unix == JoinLine(host: "glassgames", repo: "example/my-game", invite: "https://login.tailscale.com/admin/invite/AbC123"), "the host's line: studio, repo and invite")

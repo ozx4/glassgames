@@ -49,3 +49,21 @@ test("the brief's language section: pros, cons and FOSS for each language, to be
   assert.match(brief, /In that same message, show them the whole menu, not only what this computer has: every row/);
   assert.match(brief, /Never leave an option out because it isn't installed/);
 });
+
+test("every file ggd reads with readAsset is embedded in a packaged ggd", () => {
+  // Found live: `ggd games help` failed in the packaged app (ENOENT games_cmd.ts) because its readAsset key was not embedded.
+  const keys = new Set<string>();
+  const walk = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".ts")) for (const m of fs.readFileSync(p, "utf8").matchAll(/readAsset\(\s*["'`]([^"'`$]+)["'`]\s*\)/g)) keys.add(m[1]);
+    }
+  };
+  walk(path.join(ROOT, "src"));
+  assert.ok(keys.size > 0, "found readAsset calls");
+  for (const k of keys) {
+    assert.ok((ASSET_FILES as readonly string[]).includes(k), `${k} is read with readAsset, so ASSET_FILES must embed it`);
+    assert.ok(fs.existsSync(path.join(ROOT, k)), `${k} exists`);
+  }
+});

@@ -33,6 +33,13 @@ ggd engine forget  --kind engine|membership [--json]   # remove that saved licen
 - **Where**: `~/.glassgames/engine/` (versions, a stable `bin/ggengine`), and `ggengine` is linked into `~/.local/bin` on macOS
   and Linux or added to the user PATH on Windows. `remove` takes the engine's own files, its link and the MCP registration away. The folder is shared with the hosted
   studio's container runtime (`vm/`, `docker-config/`), which `remove` never touches; the folder itself goes only when it is empty.
+- **C# games**: after install, update (and an up-to-date install), ggd runs the engine's own `ggengine setup`, which copies the
+  bundle's NuGet packages (`GlassGames.Engine`, `GlassGames.Engine.MonoGame`) into `~/.glassgames/engine/nuget` and registers that
+  folder as the user-level NuGet source `glassgames-engine`. A game's plain `<PackageReference Include="GlassGames.Engine" .../>` then
+  restores on any computer with the engine installed, with no NuGet.config in the repo. The answer's `dotnet` field says how it went
+  (`{ok, feed?, changed?, message}`); a failure there is a warning, never a failed install. `remove` runs `ggengine setup --remove`
+  first, while the binary is still there; if it can't, the feed stays (restores keep working) and the message says how to remove
+  the source by hand.
 - `status` says the installed version, whether the license is valid, expired or invalid (the store decides), and whether
   an update is available. With `--json` it also carries what a License row shows, read from the saved license's payload (unverified,
   display only): `purchase` (the purchase or member id), `plan`, `issuedAt` and `expires`, each when the license has it. `update` is the same verified path and never goes backward.

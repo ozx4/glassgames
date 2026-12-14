@@ -57,7 +57,7 @@ export const STARTER_GUIDES = ["README.md", "languages-and-engines.md", "platfor
 export const LICENSE_FILES = ["colima-LICENSE.txt", "lima-LICENSE.txt", "docker-cli-LICENSE.txt", "docker-cli-NOTICE.txt", "podman-LICENSE.txt", "wsl-LICENSE.txt", "gh-LICENSE.txt", "node-LICENSE.txt", "codex-LICENSE.txt", "tailscale-LICENSE.txt"] as const;
 
 /** The files a packaged build embeds (the build script reads this list). */
-export const ASSET_FILES = ["src/cli.ts", "assets/emblem/mark-sage.png", "web/app.js", "web/index.html", "web/style.css", ...STARTER_GUIDES.map((g) => `assets/starter/guides/${g}`), ...LICENSE_FILES.map((f) => `assets/licenses/${f}`)] as const;
+export const ASSET_FILES = ["src/cli.ts", "src/games_cmd.ts", "assets/emblem/mark-sage.png", "web/app.js", "web/index.html", "web/style.css", ...STARTER_GUIDES.map((g) => `assets/starter/guides/${g}`), ...LICENSE_FILES.map((f) => `assets/licenses/${f}`)] as const;
 
 /** Set by the build (esbuild define); undefined when running from source. */
 declare const __GGD_VERSION__: string | undefined;

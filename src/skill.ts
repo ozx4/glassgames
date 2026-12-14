@@ -43,10 +43,11 @@ skips what is done, so it is always safe to run again after the person did somet
   for an administrator password (Docker, Tailscale on Linux) is installed only in a terminal where the person can type
   it, and \`ggd deps\` shows the exact command first.
 - Never run an OUTWARD step without the person's explicit yes in this conversation. Outward means it reaches outside
-  this computer or changes another tool's configuration: GitHub collaborator invites, Tailscale policy writes,
-  adding the MCP server to Claude Code. Each has its own flag (below); without the flag setup doesn't do it. Say what
-  it will do and ask first. \`--invite-github\` invites everyone on the studio's list who isn't invited yet, so first
-  read that list to the person ("invite alex-dev with push access, sam-art with read access?") and get a yes for it.
+  this computer or changes another tool's configuration: Tailscale policy writes, adding the MCP
+  server to Claude Code. Each has its own flag (below); without the flag setup doesn't do it. Say what it will do and ask
+  first. The MCP server is optional: setup completes without it, and the Studio Manager offers it later.
+- Setup never invites anyone and sends nothing about people: no GitHub access, no Tailscale share. Invites are made later,
+  from the Studio Manager's Invites page or by you, on what the person tells you (see "Bringing people in" below).
 - Never edit the person's Tailscale policy by hand-written API calls, ~/.claude files or launchd files: setup does it.
 - Setup's \`service\` and \`host-up\` steps change this computer: they install the background service and start
   Docker, the studio's container and its Tailscale machine. Tell the person before the run that reaches them. Don't run
@@ -60,16 +61,20 @@ Notes: setup prints the tailnet policy lines for the people it was given. With a
 into the policy (adding only what is missing, never removing anything, validated by Tailscale first) and shows a diff;
 it writes only with \`--apply-tailscale-policy\`. A policy with comments (Tailscale's default file has them) keeps every byte: the lines are inserted as text, each after a
 \`// GlassGames shared studio\` comment, and checked before anything is sent. If setup can't do that safely it prints the
-lines and the person adds them in the admin console (the page link is in "urls"), then \`--done tailscale-policy\`. Bringing a co-dev in is one
-command: \`ggd host invite ROLE --github GHUSER [--email ADDR] [--tailscale-api-key-file PATH]\` makes a single-use Tailscale
-share invite for the studio's machine (and, with \`--github\`, the GitHub repo invite: push for a dev, pull for a viewer) and
-prints the one line to send them, with \`--invite URL\` in it. The key file is a Tailscale USER API key (an OAuth client's
-token can't make device invites); ggd keeps its path, never the key. Running the command is the person's consent to
-that invite, so ask first. Once they accept, ggd adds their exact Tailscale login with the role (when you or the service
-next look: \`ggd host status\`, \`ggd host invite list\`), which restarts the container and ends every session in the
-studio. \`ggd host invite revoke ID\` takes one back. The admin console's Share is the fallback (then \`--done tailscale-share\`).
-Without invites, setup prints the one line to send each co-dev (the installer one-liner with \`--join HOST --repo owner/name\`). Wait for the studio with
-\`ggd host status --json\` ("ok").
+lines and the person adds them in the admin console (the page link is in "urls"), then \`--done tailscale-policy\`.
+Wait for the studio with \`ggd host status --json\` ("ok"). Setup ends with a short summary: the studio is ready (its name and address).
+
+## Bringing people in (after setup, never during it)
+
+Only on what the person tells you. \`ggd host invite ROLE [--github GHUSER] [--hours N]\` (or the MCP tool make_invite)
+makes an invite code for one person or machine; they type it and ask to join, and nothing happens until the person approves:
+\`ggd host requests\`, then \`ggd host approve ID [--role R] [--github GHUSER]\` (the MCP tools join_requests, approve_join with the
+check value the person reads you, deny_join). GitHub access is never sent from the MCP tools (a prompt-injected agent could hand out push access): for a game on
+GitHub, ask the person to run it THEMSELVES, \`ggd host invite ROLE --github GHUSER\` or \`ggd host approve ID --github GHUSER\`
+(\`--game ID\` picks the game, the first by default), which sends the collaborator invite, push for a dev and pull for a viewer,
+never lowering access they already have. The Studio Manager does the same after its own confirmation. Never run those with \`--github\` yourself. \`--tailscale-api-key-file PATH\` adds a share link for someone
+on another tailnet (a Tailscale USER API key file; ggd keeps its path, never the key). \`ggd host invite list\` and
+\`revoke ID\` list and take back. The Studio Manager's Invites and Join requests pages do the same with buttons.
 
 ## Joining: the steps
 
@@ -83,7 +88,7 @@ Tailscale. Only \`https://login.tailscale.com/admin/invite/...\` links are accep
 ## Every flag
 
 ${FLAGS.map((f) => `- \`${f.flag}\`: ${f.text}`).join("\n")}
-- \`--invite-github\` | \`--apply-tailscale-policy\` | \`--add-claude-mcp\`: the outward steps, one flag each (add \`--no-agent\` if the plugin is installed).
+- \`--apply-tailscale-policy\` | \`--add-claude-mcp\`: the outward steps, one flag each (\`--no-agent\` leaves the optional coding-agent step for later, or if the plugin is installed).
 - \`--no-open\`: don't open links in a browser. \`--hostname NAME\`, \`--tags tag:NAME\`, \`--auth-key-file PATH\`: the studio's machine.
 - \`--asset-command "CMD {repo}"\`: the command that prints the game's art manifest (optional).
 

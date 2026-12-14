@@ -407,14 +407,13 @@ public sealed class SetupModel
         {
             case Side.Host:
             {
-                // Only the game, and whether the agent is added: the rest of setup has its defaults.
+                // Only the game: the rest of setup has its defaults. Adding the MCP server to Claude Code changes the person's own
+                // Claude config, so it is never passed here: it is optional, and its card in the Studio Manager asks.
                 var f = new List<string> { "--host", "--no-open" };
                 if (AllowWsl) f.Add("--allow-wsl");
                 if (A.GameKind == "local") f.AddRange(["--new-workspace", "--name", LocalFolder]);
                 else if (A.GameKind == "github" && CreatingRepo) { f.AddRange(["--new-github", NewRepoFull]); if (A.NewRepoPublic == true) f.Add("--public"); }
                 else if (A.GameKind == "github") f.AddRange(["--github", A.Github.Trim()]);
-                var claude = Engine.Tools.ClaudeInstalled || (Fake && Tools.Any(t => t.Id == "claude" && t.Found));
-                f.Add(claude ? "--add-claude-mcp" : "--no-agent");
                 return f;
             }
             case Side.Join:
@@ -501,14 +500,14 @@ public sealed class SetupModel
             if (Running is not null && EnginePhase is { } phase && (Current is null or "host-up")) return phase;
             if (ApprovalPending) return "Waiting for you to approve the studio in your browser";
             if (Failure is not null) return "Setup stopped";
-            var id = Current ?? Report?.Steps.FirstOrDefault(s => s.Status == "needed")?.Id;
+            var id = Current ?? Report?.Steps.FirstOrDefault(s => s.Status == "needed" && !s.Optional)?.Id;
             return id switch
             {
                 "repo" => "Getting your game ready",
                 "tasks" or "config" or "service" => "Getting the studio ready",
                 "people" or "devices" => "Setting who can join",
                 "host-up" => "Starting your studio",
-                "agent" => "Connecting Claude Code",
+                "agent" => "Finishing up",
                 "finish" => "Checking everything",
                 "tailscale" => "Checking Tailscale",
                 "host-reachable" => "Finding the studio on your tailnet",
@@ -527,8 +526,11 @@ public sealed class SetupModel
     {
         get
         {
-            if (Report?.Steps is not { Count: > 0 } steps) return Installing ? 0.05 : 0;
-            return (double)steps.Count(s => s.Status is "done" or "skipped") / steps.Count;
+            if (Report?.Steps is not { Count: > 0 } all) return Installing ? 0.05 : 0;
+            if (Report.Complete) return 1;
+            // The optional coding-agent step isn't part of the way to done.
+            var steps = all.Where(s => !s.Optional).ToList();
+            return (double)steps.Count(s => s.Status is "done" or "skipped") / Math.Max(steps.Count, 1);
         }
     }
 
@@ -652,6 +654,40 @@ public sealed class SetupModel
         RunEnded();
         // This run finished setup: on to the end, and with "Open when installed" the workspace opens.
         if (!wasComplete && Report?.Complete == true) Finished();
+        Notify();
+    }
+
+    // MARK: The coding agent (optional)
+
+    /// <summary>Why the last Add to Claude Code didn't take, in the step's own words.</summary>
+    public string? AgentNote { get; private set; }
+
+    /// <summary>
+    /// The Studio Manager's "Connect your coding agent" card shows while the agent step is open: Claude Code is here, and
+    /// the person hasn't connected it or said not now.
+    /// </summary>
+    public bool AgentCardOpen => A.Side == Side.Host && Report?.Step("agent")?.Status == "needed";
+
+    /// <summary>Adds the glassgames MCP server to Claude Code (--only agent --add-claude-mcp): the person's click is the yes.</summary>
+    public Task ConnectAgentAsync() => AnswerAgentAsync(["--add-claude-mcp"], "done");
+
+    /// <summary>Not now: the card is dismissed (--no-agent records it); the same flag adds it later.</summary>
+    public Task DismissAgentAsync() => AnswerAgentAsync(["--no-agent"], "skipped");
+
+    private async Task AnswerAgentAsync(IReadOnlyList<string> flags, string now)
+    {
+        AgentNote = null;
+        if (Fake && Report is { } r)
+        {
+            Report = r with { Steps = [.. r.Steps.Select(s => s.Id == "agent" ? s with { Status = now } : s)] };
+            Notify();
+            return;
+        }
+        await PerformAsync("agent", flags);
+        if (Failure is not null) await RefreshAsync();
+        // Still open after the person said yes: say what the step said (claude mcp add's own failure line).
+        if (AgentCardOpen && now == "done")
+            AgentNote = Log.LastOrDefault(l => l.StartsWith("claude mcp add failed", StringComparison.Ordinal) || l.StartsWith("Not added", StringComparison.Ordinal)) ?? "Claude Code didn't take it. Details has the log.";
         Notify();
     }
 

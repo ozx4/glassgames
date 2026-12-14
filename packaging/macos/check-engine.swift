@@ -100,7 +100,8 @@ struct CheckEngine {
         do {
             let r = try await Engine.status(["--host", "--no-open", "--no-agent", "--repo", game.path, "--github", "example/my-game"])
             check(r.mode == "host" && r.steps.first?.id == "repo", "host: setup status reads (\(r.steps.count) steps, first \(r.steps.first?.id ?? "-"): \(r.steps.first?.status ?? "-"))")
-            check(r.steps.contains { $0.id == "github-invites" && $0.outward }, "host: the GitHub invites step is marked as reaching outside")
+            check(!r.steps.contains { $0.id == "github-invites" || $0.id == "tailscale-share" }, "host: setup has no invite steps")
+            check(r.steps.first { $0.id == "agent" }.map { $0.outward && ($0.isOptional || $0.status == "skipped") } == true, "host: the coding-agent step reaches outside and is optional (or skipped)")
         } catch { check(false, "host status: \(error.localizedDescription)") }
         do {
             let r = try await Engine.status(["--join", "glassgames", "--repo", "example/my-game", "--dir", tmp.appendingPathComponent("clone").path, "--invite", "https://login.tailscale.com/admin/invite/AbC123"])
@@ -115,6 +116,44 @@ struct CheckEngine {
             let state = tmp.appendingPathComponent("config/glassgames/setup.json")
             check(FileManager.default.fileExists(atPath: state.path), "ggd kept its progress in the throwaway folder")
         } catch { check(false, "run: \(error.localizedDescription)") }
+
+        // The card's headline comes from the step that holds setup, never from the log's last line.
+        do {
+            typealias St = SetupReport.Step
+            func step(_ id: String, _ status: String, _ detail: String, cmd: String? = nil, optional: Bool? = nil) -> St { St(id: id, title: "T-\(id)", status: status, detail: detail, command: cmd, outward: false, optional: optional) }
+            func report(_ steps: [St], complete: Bool = false) -> SetupReport { SetupReport(mode: "host", complete: complete, steps: steps, urls: [], next: nil) }
+            let stuck = report([step("repo", "done", "ok"), step("host-up", "needed", "the studio's engine didn't start (colima exit 1)", cmd: "ggd setup --host --yes --only host-up"), step("agent", "needed", "optional", optional: true), step("finish", "blocked", "2 steps above still open")])
+            let s1 = SetupStop.of(stuck)
+            check(s1?.stepID == "host-up" && s1?.headline == "The studio's engine didn't start (colima exit 1)" && s1?.command == "ggd setup --host --yes --only host-up", "the stop is the first needed step: its detail (capitalized) and command")
+            check(SetupStop.headline(report: stuck, failure: "They also need access to drycraf/dragongame on GitHub") == "The studio's engine didn't start (colima exit 1)", "the headline is the step's, not the log's last line")
+            let onlyAgent = report([step("repo", "done", "ok"), step("agent", "needed", "optional: Claude Code doesn't have the glassgames MCP server yet", optional: true), step("finish", "needed", "check the studio is ready")])
+            check(SetupStop.of(onlyAgent)?.stepID == "finish" && SetupStop.of(onlyAgent)?.stepID != "agent", "the optional coding-agent step never holds setup (the finish step is next)")
+            check(SetupStop.of(report([step("agent", "needed", "optional", optional: true)], complete: true)) == nil, "a complete setup has no stop, with the agent step still open")
+            let blocked = report([step("config", "blocked", "needs the game's repo first"), step("repo", "needed", "the game's repo isn't chosen yet"), step("finish", "blocked", "2 steps above still open")])
+            check(SetupStop.of(blocked)?.stepID == "repo", "a needed step is the root of the blocked ones after it")
+            check(SetupStop.of(report([step("config", "blocked", "needs hub.json first"), step("finish", "blocked", "1 step above still open")]))?.stepID == "config", "with nothing needed, the first blocked step")
+            let join = report([step("tailscale", "needed", "Tailscale isn't signed in"), step("finish", "blocked", "1 step above still open")])
+            check(SetupStop.of(join)?.button == "Open Tailscale", "a step the person does names its button")
+            check(SetupStop.headline(report: nil, failure: "ggd was copied but doesn't run.") == "ggd was copied but doesn't run.", "with no report, the error's own words")
+            check(SetupStop.headline(report: report([step("agent", "needed", "optional", optional: true)], complete: true), failure: "boom") == "boom", "nothing holding setup: the error's words")
+        }
+        // The report, with noise around it on stdout, still reads; the optional flag comes from ggd.
+        do {
+            let json = #"{"mode":"host","complete":true,"steps":[{"id":"agent","title":"A","status":"needed","detail":"x {braces}","outward":true,"optional":true}],"urls":[]}"#
+            let r = Engine.lastObject(in: "noise {not json}\n\(json)\ntrailing } text").flatMap { try? JSONDecoder().decode(SetupReport.self, from: Data($0.utf8)) }
+            check(r?.complete == true && r?.steps.first?.isOptional == true, "a report is found among stray lines, braces in strings and all")
+            check(Engine.lastObject(in: "no json here") == nil, "no report in plain text")
+            check(Engine.lastObject(in: "stray { brace in noise\n\(json)\n") != nil, "a stray open brace in noise doesn't hide the report")
+            let a = #"{"mode":"host","complete":false,"steps":[],"urls":[]}"#, b = #"{"mode":"host","complete":true,"steps":[],"urls":[]}"#
+            check(Engine.lastObject(in: "\(a)\nnoise\n\(b)\n").flatMap { try? JSONDecoder().decode(SetupReport.self, from: Data($0.utf8)) }?.complete == true, "with two reports, the last one is the answer")
+            check(Engine.lastObject(in: String(repeating: "{ ", count: 20_000)) == nil, "unbalanced braces read in one pass")
+        }
+        // GitHub access for a person: GitHub's username rule, push for a dev and pull for a viewer.
+        check(Manage.GitHubAccess.validUser("sam-dev") && Manage.GitHubAccess.validUser("a") && !Manage.GitHubAccess.validUser("-sam") && !Manage.GitHubAccess.validUser("sam dev") && !Manage.GitHubAccess.validUser("sam--dev") && !Manage.GitHubAccess.validUser("sam-") && !Manage.GitHubAccess.validUser("") && !Manage.GitHubAccess.validUser(String(repeating: "a", count: 40)), "a GitHub username is checked as GitHub's own rule")
+        check(Manage.GitHubAccess.flags(user: "sam-dev", game: "beta") == ["--github", "sam-dev", "--game", "beta"] && Manage.GitHubAccess.flags(user: nil, game: "beta").isEmpty && Manage.GitHubAccess.flags(user: "sam-dev", game: nil) == ["--github", "sam-dev"], "the app passes the game whose repo the alert names")
+        check(Manage.GitHubAccess.permission("dev") == "push" && Manage.GitHubAccess.permission("viewer") == "pull", "dev gets push, viewer gets pull")
+        check(Manage.GitHubAccess.confirmation(user: "sam-dev", repo: "example/my-game", role: "viewer").contains("pull access") && Manage.GitHubAccess.confirmation(user: "sam-dev", repo: "example/my-game", role: "dev").contains("push access"), "the confirmation names the permission")
+        check(Manage.GitHubAccess.note(sent: .init(user: "sam-dev", repo: "example/my-game", permission: "push"), note: nil)?.hasPrefix("Invited sam-dev to example/my-game") == true && Manage.GitHubAccess.note(sent: nil, note: "GitHub refused") == "GitHub refused", "what happened to the GitHub invite is said plainly")
 
         // A failure says why, in a sentence.
         do {

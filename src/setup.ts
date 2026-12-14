@@ -6,9 +6,11 @@
 //
 // In a terminal it asks. With --yes (or no terminal) it asks nothing: every answer is a flag, and anything that reaches
 // outside this computer runs only with its own flag:
-//   --invite-github              GitHub collaborator invites (gh api -X PUT repos/O/R/collaborators/USER)
 //   --apply-tailscale-policy     writes the tailnet policy (with --tailscale-api-key-file PATH), after validating it
 //   --add-claude-mcp             claude mcp add glassgames -- <ggd> mcp
+// Setup never invites anyone: no GitHub access, no Tailscale share, nothing sent about people. Invites come from the Studio
+// Manager's Invites page, or from the person's coding agent (ggd host invite, the MCP make_invite tool). --invite-github
+// and --github-users are deprecated no-ops that say so. The coding-agent step is optional: setup completes without it.
 // Secrets are only ever files (--tailscale-api-key-file, --auth-key-file), never an argument value, never printed.
 // Every program it runs (git, gh, tailscale, claude, ssh, the clipboard, open) goes through deps.run, the Tailscale API
 // through deps.fetch, `ggd host` through deps.host, and the service through deps.service: tests fake all of them.
@@ -21,7 +23,6 @@ import { ensure as ensureService, LINGER_HINT, probe, type Probe } from "./bridg
 import { loadConfig, parseConfig, TS_NAME, type Role } from "./config.ts";
 import { devices as hostDevices, type HostOptions, people as hostPeople, realDeps as realHostDeps, status as hostStatus, up as hostUp } from "./host.ts";
 import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, policySources, SIGN_IN, validLogin } from "./host_core.ts";
-import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
 import { firstLine, openCommand, type Run as HostRun } from "./host_run.ts";
 import { restrictToUser } from "./private.ts";
@@ -34,7 +35,7 @@ import { starterConfig } from "./init.ts";
 import { HUB_ROOT, defaultConfig, packaged, selfArgv, version } from "./self.ts";
 import { compareVersions } from "./update.ts";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
-import { complete, invitees, plan, quote as shellArg, STEPS, type Answers, type Facts, type Mode, type Step } from "./setup_steps.ts";
+import { complete, plan, quote as shellArg, STEPS, type Answers, type Facts, type Mode, type Step } from "./setup_steps.ts";
 import { HujsonError, mergePolicyText, parseHujsonPolicy } from "./setup_hujson.ts";
 import { diffLines, getPolicy, keyFileWarning, mergePolicy, parseStrictPolicy, POLICY_PAGE, readKeyFile, setPolicy, validatePolicy, type Added, type Api, type Fetch } from "./setup_tailscale.ts";
 import { isRemote, loadSettings, parseRemote, saveSettings, settingsPath } from "./workspace/saved.ts";
@@ -238,15 +239,11 @@ const expand = (p: string, home: string, cwd: string): string => path.resolve(cw
  */
 const urlsIn = (text: string): string[] => [...new Set(text.match(/https:\/\/[^\s"'<>)]+/g) ?? [])].filter((u) => SIGN_IN.test(u));
 
-function githubUsersOf(spec: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of spec.split(",").map((p) => p.trim()).filter(Boolean)) {
-    const [login, user] = part.split("=");
-    if (!login || !user || !GH_USER.test(user)) throw new Error(`--github-users: "${part}" should be login=githubname`);
-    out[validLogin(login)] = user;
-  }
-  return out;
-}
+/** Steps host setup used to have, for the invites it no longer sends. */
+const RETIRED_STEPS = ["github-invites", "tailscale-share"];
+
+/** Where invites live now, said to whoever still passes a retired flag or step. */
+export const INVITES_NOW = "Setup sends no invites. Invite people from the Studio Manager's Invites page, or ask your coding agent (ggd host invite ROLE [--github GHUSER], or the make_invite tool).";
 
 const serializePeople = (p: Record<string, Role>): string => Object.entries(p).map(([l, r]) => `${l}=${r}`).join(",");
 
@@ -344,7 +341,8 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   }
   if (o.assetCommand !== undefined) a.assetCommand = o.assetCommand;
   if (o.people !== undefined) a.people = o.people === "none" ? {} : parsePeople(o.people);
-  if (o.githubUsers !== undefined) a.githubUsers = { ...a.githubUsers, ...githubUsersOf(o.githubUsers) };
+  // Deprecated no-ops (host setup sends no invites): said once, so an old script or agent learns where invites live.
+  if (o.inviteGithub || o.githubUsers !== undefined) say(`Ignored ${[o.inviteGithub ? "--invite-github" : "", o.githubUsers !== undefined ? "--github-users" : ""].filter(Boolean).join(" and ")} (deprecated): ${INVITES_NOW}`);
   if (o.hostname !== undefined) {
     if (!TS_NAME.test(o.hostname)) throw new Error("--hostname is a machine name: lowercase letters, digits and dashes");
     a.hostname = o.hostname;
@@ -371,12 +369,18 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   }
   if (o.dir !== undefined) a.dir = expand(o.dir, d.home, d.cwd);
   for (const id of (o.done ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    if (RETIRED_STEPS.includes(id)) {
+      say(`Ignored --done ${id}: that step is gone. ${INVITES_NOW}`);
+      continue;
+    }
     if (!STEPS.some((s) => s.id === id && s.mode === mode)) throw new Error(`--done: no step "${id}" (ggd setup status lists them)`);
     st.marks[id] = "done";
   }
   // A claim asked for now overrides an earlier no (left out): the step runs again and claims.
   if (o.claimDevices && !(o.done ?? "").split(",").map((s) => s.trim()).includes("devices")) st.marks.devices = "wanted";
   if (o.noAgent) st.marks.agent = "skipped";
+  // Adding it later (the Studio Manager's card) overrides an earlier "not now".
+  else if (o.addClaudeMcp && st.marks.agent === "skipped") delete st.marks.agent;
   if (o.only !== undefined && !STEPS.some((s) => s.id === o.only && s.mode === mode)) throw new Error(`--only: no step "${o.only}" (ggd setup status lists them)`);
   st.mode = mode;
   const configFile = path.resolve(o.config ?? d.env.GLASSGAMES_CONFIG ?? defaultConfig(d.env));
@@ -611,7 +615,6 @@ async function observe(c: Ctx): Promise<Facts> {
       }
     }
     f.authKey = !!c.o.authKeyFile || fs.existsSync(hostFiles(hostDir(d.env, d.home)).authKey);
-    f.invited = Object.entries(c.st.marks).filter(([k, v]) => k.startsWith("invited:") && v === "done").map(([k]) => k.slice(8));
     return f;
   }
   const ts = await tailscale(c, ["status", "--json"]);
@@ -651,7 +654,9 @@ async function observe(c: Ctx): Promise<Facts> {
 async function report(c: Ctx, f: Facts, statusOnly: boolean): Promise<number> {
   const steps = plan(f);
   const done = complete(steps);
-  const next = steps.find((s) => s.status === "needed") ?? steps.find((s) => s.status === "blocked");
+  // What to run next: a required step. Never the optional coding-agent step: it changes the person's own Claude config, so an
+  // agent following `next` must not reach it; only the person's own click or flag does.
+  const next = steps.find((s) => s.status === "needed" && !s.optional) ?? steps.find((s) => s.status === "blocked" && !s.optional);
   if (c.o.json) {
     // A host's report carries the line for co-devs (what the finish step prints), once the game is known: the Mac app
     // shows it without rebuilding it.
@@ -813,41 +818,23 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or the container engine): ggd host status says what is left, and running setup again carries on.");
       return;
     }
-    case "github-invites":
-      return githubInvites(c);
     case "tailscale-policy":
       return tailscalePolicy(c);
-    case "tailscale-share": {
-      const host = hostName(c);
-      say(`Bring each co-dev in with an invite link, which also learns their exact Tailscale login: ggd host invite ROLE${a.github ? " --github GHUSER" : ""} [--email ADDR] [--tailscale-api-key-file PATH]. It prints the one line to send them.`);
-      say(`Or share the machine "${host}" by hand: Tailscale admin console > Machines > ${host} > Share (their email), or the "Share" action in the Tailscale app. They accept from the email Tailscale sends, and you add their login with ggd host people add.`);
-      if (c.interactive && (await confirm(c, "Have you shared it with everyone?"))) st.marks["tailscale-share"] = "done";
-      else say("When it is done: ggd setup --done tailscale-share");
-      return;
-    }
     case "agent":
       return agentStep(c);
     case "finish": {
       const rc = await d.host.status({ config: c.configFile }, { out: say });
-      const hs = readState(hostDir(d.env, d.home));
-      const name = hostName(c);
-      const line = coDevLine(c);
-      say("");
-      say("Send each co-dev this line (it installs GlassGames and walks them through joining):");
-      say(`  ${line}`);
-      const none = Object.keys(hs.people).length ? "" : " (none sent yet: add people first)";
-      if (!tagsOf(c).length) {
-        // An ordinary studio on the tailnet: the line is all; a GitHub game also needs the person on its repo.
-        if (a.github) say(`They also need access to ${a.github} on GitHub (ggd setup --invite-github, or invite them there).`);
-      } else if (a.github) say(`They need the Tailscale share and the GitHub invite${none}. An invite link does both: ggd host invite ROLE --github GHUSER prints the line with it.`);
-      else say(`They need the Tailscale share${none}; the game comes to them through the studio, with no GitHub. An invite link brings the share: ggd host invite ROLE prints the line with it.`);
-      for (const i of hs.invites ?? []) say(`Pending invite: ${i.role}${i.email ? ` for ${i.email}` : ""}${i.github ? ` (GitHub ${i.github})` : ""}, sent ${i.created.slice(0, 10)} (ggd host invite list; revoke ID)`);
+      if (rc === 0) {
+        st.marks.finish = "done";
+        const name = hostName(c);
+        say("");
+        say(`Your studio is ready: ${name} (ssh studio@${name}).`);
+        say("Invite people from the Studio Manager's Invites page, or ask your coding agent.");
+      } else say("The studio isn't healthy yet (above): run setup again once it is.");
       if (needsStandUp(a.repo)) {
         say("");
         say(`The game is empty, and your coding agent stands it up with you: open the studio (ggd open) and start your agent beside it, or run it in ${a.repo}. It starts from AGENTS.md.`);
       }
-      if (rc === 0) st.marks.finish = "done";
-      else say("The studio isn't healthy yet (above): run setup again once it is.");
       return;
     }
   }
@@ -1168,42 +1155,6 @@ function tagsOf(c: Ctx): string[] {
   return fromFlag ?? hs.tags ?? cfgTags ?? [];
 }
 
-// GitHub: one collaborator invite per person, each with its own yes.
-async function githubInvites(c: Ctx): Promise<void> {
-  const { o, d, a, st, say } = c;
-  const who = everyone(c);
-  for (const login of invitees(who)) {
-    if (st.marks[`invited:${login}`] === "done") continue;
-    let user = a.githubUsers?.[login] ?? (login.endsWith("@github") ? login.slice(0, -7) : undefined);
-    if (!user && c.interactive) {
-      const t = await d.ask(`GitHub username for ${login} (empty to skip): `);
-      if (t) {
-        if (!GH_USER.test(t)) {
-          say(`"${t.slice(0, 40)}" isn't a GitHub username.`);
-          continue;
-        }
-        user = t;
-        (a.githubUsers ??= {})[login] = t;
-      }
-    }
-    if (!user || !GH_USER.test(user)) {
-      say(`${login}: no GitHub username known (--github-users ${login}=NAME).`);
-      continue;
-    }
-    const permission = githubPermission(who[login]) ?? "push";
-    const approved = c.interactive ? await confirm(c, `Invite ${user} (${login}) to ${a.github} on GitHub with ${permission} access?`) : o.inviteGithub === true;
-    if (!approved) {
-      say(c.interactive ? `Skipped ${user}.` : `${user}: not invited (outward: pass --invite-github to send it).`);
-      continue;
-    }
-    const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", a.github!, user, permission);
-    if (r.ok) {
-      st.marks[`invited:${login}`] = "done";
-      say(`Invited ${user} to ${a.github} (${permission}). GitHub emails them; they accept it there.`);
-    } else say(`${user}: GitHub refused the invite (${firstLine(r.err) || "failed"}).`);
-  }
-}
-
 async function copyToClipboard(c: Ctx, text: string): Promise<boolean> {
   const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : c.d.platform === "win32" ? [[winTool("clip.exe", c.d.env), []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
   for (const [bin, args] of tools) if ((await c.d.run(bin, args, { input: text, timeoutMs: 5000 })).ok) return true;
@@ -1284,10 +1235,10 @@ async function tailscalePolicy(c: Ctx): Promise<void> {
 async function agentStep(c: Ctx): Promise<void> {
   const { o, d, say } = c;
   say(`For the plugin (the setup command, the MCP server and the guide) in Claude Code: /plugin marketplace add ${PLUGIN_MARKETPLACE}   then   /plugin install glassgames@glassgames`);
-  say("(With the plugin installed you don't need the next step: pass --no-agent.)");
+  say("(With the plugin installed you don't need the next step; to leave it for later, pass --no-agent.)");
   const argv = ["mcp", "add", "--scope", "user", "glassgames", "--", d.ggd, "mcp"];
   const approved = c.interactive ? await confirm(c, `Run: claude ${argv.join(" ")} ?`) : o.addClaudeMcp === true;
-  if (!approved) return say(c.interactive ? "Not added." : "Not added (outward: pass --add-claude-mcp).");
+  if (!approved) return say(c.interactive ? "Not added." : "Not added: this step is optional, and changes your own Claude config, so it waits for your yes (--add-claude-mcp, or the Studio Manager's \"Connect your coding agent\" card).");
   const r = await d.run("claude", argv, { timeoutMs: 30_000 });
   say(r.ok ? "Added the glassgames MCP server to Claude Code." : `claude mcp add failed (${firstLine(r.err) || "error"}).`);
 }

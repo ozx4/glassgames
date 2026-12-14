@@ -66,6 +66,7 @@ Packaging checks, when you change them:
 - **Git.** Branch off `main`, an imperative commit subject ("Fix the claim key for viewers") with one or two sentences
   on why, and a DCO sign-off (`git commit -s`). Merge with a merge commit, never a squash, and never force-push a shared
   branch. Don't skip hooks.
+- **GitHub access is never sent by an agent.** The MCP host tools (`make_invite`, `approve_join`) take no GitHub argument; only the CLI the person types (`ggd host invite|approve --github`) or the Studio Manager's confirmation sends a collaborator invite. A tool that could would let a prompt-injected agent give anyone push access.
 - **Secrets and privacy.** Never commit a key, token, invite code, license key or private address, and never print one.
   Keys go in files the person makes (mode 600) and code takes the path. This repo is public: keep personal names,
   machine names and private network addresses out of code, tests, docs and commit messages.

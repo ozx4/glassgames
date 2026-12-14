@@ -188,9 +188,11 @@ enum Snapshot {
     @MainActor private static func seedRun(_ m: SetupModel, _ side: Side, defaultState: String) {
         let state = Env.process["GG_STATE"] ?? defaultState
         typealias S = SetupReport.Step
-        func s(_ id: String, _ title: String, _ status: String, _ detail: String, outward: Bool = false) -> S {
-            S(id: id, title: title, status: status, detail: detail, command: nil, outward: outward)
+        func s(_ id: String, _ title: String, _ status: String, _ detail: String, outward: Bool = false, optional: Bool = false, command: String? = nil) -> S {
+            S(id: id, title: title, status: status, detail: detail, command: command, outward: outward, optional: optional ? true : nil)
         }
+        // GG_AGENT=1: Claude Code is here and the coding-agent step is still open (the Studio Manager's card).
+        let agentOpen = Env.process["GG_AGENT"] == "1"
         let fresh = state == "fresh" || state == "busy"
         var steps: [S]
         let gameDetail = m.a.gameKind == "github" ? "~/GlassGames/my-game (GitHub example/my-game)" : "~/GlassGames/my-game (local)"
@@ -203,10 +205,8 @@ enum Snapshot {
                 s("people", "Choose who may join", "done", "ada@example.com=owner"),
                 s("tailscale-policy", "Add the tailnet policy lines (a tagged studio only)", "skipped", "not needed: the studio is an ordinary machine on your tailnet"),
                 s("host-up", "Start the shared studio (ggd host up)", fresh ? "needed" : (state == "complete" ? "done" : "needed"), fresh ? "not running" : (state == "complete" ? "glassgames is up on your tailnet" : "waiting for you to approve the studio in your browser")),
-                s("github-invites", "Invite each person to the game repo on GitHub", "done", "nobody to invite"),
-                s("tailscale-share", "Share the studio's machine with each person", "done", "nobody to share with"),
-                s("agent", "Add the GlassGames MCP server to Claude Code", fresh ? "needed" : "done", "Claude Code has the glassgames MCP server"),
-                s("finish", "Check the studio and get the line to send each co-dev", state == "complete" ? "done" : "needed", state == "complete" ? "the studio is healthy" : "after the rest"),
+                s("agent", "Connect your coding agent (the GlassGames MCP server in Claude Code)", fresh || agentOpen ? "needed" : "done", fresh || agentOpen ? "optional: Claude Code doesn't have the glassgames MCP server yet" : "Claude Code has the glassgames MCP server", outward: true, optional: true, command: "ggd setup --host --yes --only agent --add-claude-mcp"),
+                s("finish", "Check the studio is ready", state == "complete" ? "done" : "needed", state == "complete" ? "check the studio is ready" : "after the rest"),
             ]
         } else {
             steps = [
@@ -214,10 +214,14 @@ enum Snapshot {
                 s("host-reachable", "The studio's machine is visible on your tailnet", state == "complete" ? "done" : "needed", state == "complete" ? "glassgames answers" : "glassgames isn't on your tailnet yet: accept the invite"),
                 s("clone", "Clone the game's repo", fresh ? "needed" : "done", fresh ? "not cloned yet" : "~/Developer/my-game"),
                 s("workspace", "Save the workspace settings for the shared studio", fresh ? "needed" : "done", fresh ? "not saved yet" : "saved"),
-                s("agent", "Add the GlassGames MCP server to Claude Code", "skipped", "the plugin has its own", outward: true),
+                s("agent", "Connect your coding agent (the GlassGames MCP server in Claude Code)", "skipped", "the plugin has its own", outward: true, optional: true),
                 s("ssh-check", "Check the studio answers over SSH", state == "complete" ? "done" : "blocked", state == "complete" ? "studio@glassgames answers" : "needs the studio's machine first"),
                 s("finish", "Open the workspace", state == "complete" ? "done" : "needed", "after the rest"),
             ]
+        }
+        // GG_STATE=blocked: setup stopped on a required step (not on the optional coding agent, and not on the log's last line).
+        if state == "blocked" || state == "failed" {
+            steps = steps.map { $0.id == "host-up" ? s("host-up", $0.title, "needed", "the studio's engine didn't start (colima exit 1): ggd host up says more", command: "ggd setup --host --yes --only host-up") : $0 }
         }
         m.report = SetupReport(mode: side.rawValue, complete: state == "complete", steps: steps, urls: state == "waiting" && side == .join ? ["https://login.tailscale.com/admin/invite/AbCdEf123"] : [], next: nil, standUp: Env.process["GG_STANDUP"] == "1" ? true : nil)
         if state == "busy" {
@@ -237,7 +241,8 @@ enum Snapshot {
             m.waitingForTools = true
         }
         if state == "failed" {
-            m.failure = "host-up failed: the studio's engine didn't start (colima exit 1): ggd host up says more"
+            // The log's last line is the finish step's note, not the problem: the card must not show it.
+            m.failure = "Invite people from the Studio Manager's Invites page, or ask your coding agent."
         }
         if state == "waiting" && side == .host {
             m.showLog = true

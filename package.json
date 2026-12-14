@@ -1,6 +1,6 @@
 {
   "name": "glassgames",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "A game-dev collaboration hub on a Tailscale network: sprite, animation and scene viewers fed by the game's own art code",
   "type": "module",
   "private": true,

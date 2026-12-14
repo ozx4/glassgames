@@ -29,7 +29,7 @@ and phases, without overwriting anything you set. Give the studio your own art w
 your game's repo that prints its art) and the art tabs show the art as the game's own code draws it.
 
 GlassGames is published by Drycraf, Inc. under the Apache-2.0 license. Site: glassgames.dev. Command: `ggd`.
-Status: an early release, 0.2.10.
+Status: an early release, 0.2.11.
 
 <p align="center">
   <img src="docs/media/studio-workspace.png" width="100%" alt="The GlassGames workspace: a coding agent on the left making the grunts flinch when hit, the shared studio on the right showing that task held by its owner with an estimate, and the team's activity and ideas below">

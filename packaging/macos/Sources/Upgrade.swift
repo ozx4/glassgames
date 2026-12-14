@@ -287,6 +287,7 @@ final class UpgradeModel {
         do {
             guard let key = EngineLicense.publicKey() else { throw EngineLicense.Failure.noKey }
             if t.hasPrefix(Membership.prefix) {
+                let fresh = LicenseNews.isNew(saved: EngineLicense.stored(at: Membership.file), incoming: t)
                 guard let p = Membership.verify(t, key: key) else {
                     if Membership.read(t, key: key) != nil { throw Failure.over }
                     throw EngineLicense.Failure.invalid
@@ -296,13 +297,14 @@ final class UpgradeModel {
                 ended = nil
                 stopping = false
                 celebrate(.init(plan: Plan(rawValue: p.plan) ?? .annual, key: t, memberPlan: p.plan == "annual" ? "Annual" : "Monthly", ends: p.ends), quietly: quietly)
-                boughtHere()
+                if fresh { boughtHere() }
             } else {
+                let fresh = LicenseNews.isNew(saved: EngineLicense.stored(), incoming: t)
                 let p = try EngineLicense.verify(t)
                 try EngineLicense.save(t)
                 engine = p
                 celebrate(.init(plan: .engine, key: t), quietly: quietly)
-                boughtHere()
+                if fresh { boughtHere() }
             }
             return true
         } catch let f as EngineLicense.Failure {

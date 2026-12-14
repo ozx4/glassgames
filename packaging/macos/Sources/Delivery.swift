@@ -59,7 +59,13 @@ extension UpgradeModel {
         agentFailure = reply.agentFailure
     }
 
+    /// An engine run (install, update, connect) is in flight: another press waits.
+    var engineBusy: Bool { if case .working = installState { return true } else { return false } }
+
     func connectAgent() async {
+        if engineBusy { return }
+        installState = .working(percent: nil, line: "Connecting to Claude Code…")
+        defer { if case .working = installState { installState = .idle } }
         agentFailure = nil
         let r = await EngineInstall.register()
         applyAgent(r.reply)
@@ -76,7 +82,7 @@ extension UpgradeModel {
         if let status { engineStatus = status }
         switch EngineAfterBuy.decide(status) {
         case .install: await runInstall("install", mcp: true)
-        case .register: await connectAgent(); installState = .idle
+        case .register: installState = .idle; await connectAgent()
         case .nothing: installState = .idle
         }
     }

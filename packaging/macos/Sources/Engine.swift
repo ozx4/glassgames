@@ -135,11 +135,15 @@ struct RunResult {
     let code: Int32
     let out: String
     let err: String
+    /// The run was stopped because it took longer than its `timeout`.
+    var timedOut = false
 }
 
 enum Runner {
-    /// Runs a program to its end, handing each line it prints on stderr to `line` (on the main actor) as it comes.
-    static func run(_ exe: String, _ args: [String], cwd: URL? = nil, line: (@MainActor (String) -> Void)? = nil, env: [String: String] = [:]) async -> RunResult {
+    /// Runs a program to its end, handing each line it prints on stderr to `line` (on the main actor) as it comes. With a
+    /// `timeout` a child still running after that many seconds gets SIGTERM, then SIGKILL `grace` seconds later, and the result
+    /// says `timedOut`. Only the engine's calls set one; setup's steps can legitimately be long.
+    static func run(_ exe: String, _ args: [String], cwd: URL? = nil, line: (@MainActor (String) -> Void)? = nil, env: [String: String] = [:], timeout: TimeInterval? = nil, grace: TimeInterval = 5) async -> RunResult {
         await withCheckedContinuation { (k: CheckedContinuation<RunResult, Never>) in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exe)
@@ -189,11 +193,26 @@ enum Runner {
                 k.resume(returning: RunResult(code: 127, out: "", err: error.localizedDescription))
                 return
             }
+            var timedOut = false
+            var timer: DispatchWorkItem?
+            if let timeout {
+                let item = DispatchWorkItem {
+                    guard p.isRunning else { return }
+                    lock.lock(); timedOut = true; lock.unlock()
+                    p.terminate()
+                    DispatchQueue.global().asyncAfter(deadline: .now() + grace) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+                }
+                timer = item
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: item)
+            }
             DispatchQueue.global().async {
                 p.waitUntilExit()
-                group.wait()
-                lock.lock(); let o = outData, e = errData; lock.unlock()
-                k.resume(returning: RunResult(code: p.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self)))
+                timer?.cancel()
+                lock.lock(); let late = timedOut; lock.unlock()
+                // A grandchild that kept the pipes open must not hold a timed-out run for ever.
+                if late { _ = group.wait(timeout: .now() + 2) } else { group.wait() }
+                lock.lock(); let o = outData, e = errData, t = timedOut; lock.unlock()
+                k.resume(returning: RunResult(code: p.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self), timedOut: t))
             }
         }
     }

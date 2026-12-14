@@ -109,7 +109,7 @@ test("PNG round trip and a JPEG decode", () => {
 
 test("detection: a MonoGame game that draws its art in code", () => {
   const r = tmp();
-  put(r, "README.md", "# dragongame\n\nA 3D dragon game made with a thing, in C# with MonoGame. Play it with `./run.sh`.\n\nMore text.");
+  put(r, "README.md", "# boxgame\n\nA 3D box game made with a thing, in C# with MonoGame. Play it with `./run.sh`.\n\nMore text.");
   put(r, "run.sh", "#!/bin/sh\ndotnet run");
   put(r, "test.sh", "#!/bin/sh\ndotnet test");
   put(r, "Game/Game.csproj", '<Project><PropertyGroup><OutputType>WinExe</OutputType></PropertyGroup><ItemGroup><PackageReference Include="MonoGame.Framework.DesktopGL"/></ItemGroup></Project>');
@@ -123,7 +123,7 @@ test("detection: a MonoGame game that draws its art in code", () => {
   assert.equal(info.test, "./test.sh");
   assert.equal(info.demo, "./run.sh --autopilot");
   assert.equal(info.codeDrawn, true);
-  assert.equal(info.description, "A 3D dragon game made with a thing, in C# with MonoGame. Play it with ./run.sh.");
+  assert.equal(info.description, "A 3D box game made with a thing, in C# with MonoGame. Play it with ./run.sh.");
   assert.equal(readmeSummary("# T\n\nOne. Two.").description, "One. Two.");
 });
 

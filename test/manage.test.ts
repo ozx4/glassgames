@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { act, addArgs, afterUnlock, engineLines, footLine, HOST_SECTIONS, JOINED_SECTIONS, loadData, manageKey, manageScreen, nextGameValue, nextSetting, parseAnswer, parseManageKeys, promptShown, spawnAnswer, type Data, type EngineStatus, type GameEdit, type ManageDeps, type ManageState } from "../src/manage.ts";
+import { act, addArgs, afterUnlock, engineLines, footLine, HOST_SECTIONS, JOINED_SECTIONS, loadData, manageKey, manageScreen, nextGameValue, nextSetting, parseAnswer, parseManageKeys, promptShown, spawnAnswer, timeoutFor, waited, type Data, type EngineStatus, type GameEdit, type ManageDeps, type ManageState } from "../src/manage.ts";
 import { settingsCommand } from "../src/workspace/saved.ts";
 
 const NOW = 1_765_800_000;
@@ -362,4 +362,40 @@ test("a membership that ended shows only the License row, with renew and remove;
   const r = await act(deps, { kind: "engine-register" });
   assert.equal(r.engine?.failure, undefined);
   assert.deepEqual(r.engine?.mcpConfig, cfg);
+});
+
+test("spawnAnswer: a child that doesn't finish is stopped (SIGTERM, then SIGKILL) and called out; an abort stops it too", async () => {
+  const sleeper = 'process.on("SIGTERM",()=>{});setInterval(()=>{},1000);console.log("started")';
+  const t0 = Date.now();
+  const r = await spawnAnswer([process.execPath, "-e", sleeper], { timeoutMs: 300, killAfterMs: 300 });
+  assert.equal(r.timedOut, 300);
+  assert.ok(Date.now() - t0 < 5_000, "it didn't wait for the child");
+  const deps: ManageDeps = { ...extras, host: async () => ({}), settings: () => ({}), hosting: () => true, ggd: async () => r };
+  assert.match((await act(deps, { kind: "engine-install", update: false })).message, /ggd didn't finish in 0 seconds, so it was stopped|ggd didn't finish in/);
+  assert.equal(waited(15 * 60_000), "15 minutes");
+  assert.equal(waited(60_000), "60 seconds");
+  assert.equal(timeoutFor(["engine", "install", "--json"]), 15 * 60_000);
+  assert.equal(timeoutFor(["engine", "update"]), 15 * 60_000);
+  for (const a of [["engine", "status"], ["engine", "register"], ["engine", "unlock"], ["engine", "forget"]]) assert.equal(timeoutFor(a), 60_000);
+  const ctl = new AbortController();
+  setTimeout(() => ctl.abort(), 100);
+  const a = await spawnAnswer([process.execPath, "-e", sleeper], { signal: ctl.signal, killAfterMs: 300 });
+  assert.notEqual(a.code, 0);
+});
+
+test("an install answer of ok:true with mcp:failed shows ggd's message on the Coding agent row", async () => {
+  const msg = "claude mcp add failed: spawn error";
+  const deps: ManageDeps = { ...extras, host: async () => ({}), settings: () => ({}), hosting: () => true, ggd: async () => ({ code: 0, stdout: `${JSON.stringify({ ok: true, action: "installed", mcp: "failed", message: msg })}\n`, stderr: "" }) };
+  const r = await act(deps, { kind: "engine-install", update: false });
+  assert.equal(r.engine?.agentFailure, msg);
+  const installed = eng({ ...BOUGHT, installed: true, version: "0.1.0", mcp: false });
+  assert.match(engineLines(installed, r.engine!, NOW, "https://glassgames.dev").join("\n"), /Connect it to Claude Code {2}\(c\)\n  claude mcp add failed/);
+});
+
+test("pasting the key that is already saved installs nothing", async () => {
+  const calls: string[][] = [];
+  const deps: ManageDeps = { ...extras, host: async () => ({}), settings: () => ({}), hosting: () => true, ggd: async (args) => (calls.push(args), { code: 0, stdout: `${JSON.stringify({ ok: true, action: "unlocked", kind: "engine", changed: false, message: "GlassGames Engine unlocked." })}\n`, stderr: "" }) };
+  const r = await act(deps, { kind: "engine-unlock", key: "gge1.eyJ2IjoxfQ.c2ln" });
+  assert.deepEqual(calls.map((c) => c[1]), ["unlock", "status"]);
+  assert.match(r.message, /already saved here, so nothing was installed/);
 });

@@ -698,3 +698,47 @@ test("forget removes only the named kind's saved license", () => {
   assert.equal(fs.existsSync(path.join(dir, "membership-license")), false);
   assert.ok(fs.existsSync(path.join(dir, "engine-license")));
 });
+
+test("unlock saves the refreshed text of an expired membership, says whether the key is new, and leaves no temp file", async () => {
+  const fx = fixture({ expiredMembership: true });
+  const old = MEMBER(NOW_SEC - 10);
+  const fresh = MEMBER(NOW_SEC + 5000);
+  const inner = fx.e.fetch;
+  fx.e.fetch = async (url, init) => {
+    if (new URL(url).pathname === "/api/membership/refresh") return new Response(JSON.stringify({ license: fresh }), { status: 200 });
+    // the store accepts only the refreshed license
+    if ((init?.headers as Record<string, string> | undefined)?.Authorization === `License ${old}`) return new Response("{}", { status: 403 });
+    return inner(url, init);
+  };
+  fx.set({ expiredMembership: false });
+  fx.e.stdin = async () => old;
+  const r = await unlockLicense(fx.e, { cfg: CFG, licenseFile: "-" });
+  assert.equal(r.ok, true, r.message);
+  const file = path.join(fx.home, ".config", "glassgames", "membership-license");
+  assert.equal(fs.readFileSync(file, "utf8").trim(), fresh);
+  assert.equal(r.changed, true);
+  fx.e.stdin = async () => fresh;
+  assert.equal((await unlockLicense(fx.e, { cfg: CFG, licenseFile: "-" })).changed, false, "the same key again");
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((n) => n.endsWith(".tmp")), []);
+  // a save that fails leaves no temp file
+  const g = fixture();
+  g.e.stdin = async () => GOOD;
+  const dir = path.join(g.home, ".config", "glassgames");
+  fs.mkdirSync(path.join(dir, "engine-license"), { recursive: true });
+  assert.equal((await unlockLicense(g.e, { cfg: CFG, licenseFile: "-" })).ok, false);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith(".tmp")), []);
+});
+
+test("remove says the engine isn't installed when only the container's folder is there, and names the files it takes", async () => {
+  const fx = fixture();
+  const l = layout(fx.e.env, fx.home);
+  fs.mkdirSync(path.join(l.root, "vm"), { recursive: true });
+  const r = await removeEngine(fx.e, true);
+  assert.equal(r.message, "The engine isn't installed.");
+  assert.ok(fs.existsSync(path.join(l.root, "vm")));
+  saveLicense(fx);
+  await installEngine(fx.e, opts());
+  fx.say.length = 0;
+  await removeEngine(fx.e, true);
+  assert.ok(fx.say.some((x) => x.includes(`the GlassGames Engine's files in ${l.root}`)));
+});

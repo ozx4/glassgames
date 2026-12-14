@@ -37,8 +37,21 @@ cp "$work/art/mark.png" "$app/Contents/Resources/mark.png"
 cp "$here/Resources/fonts/"* "$app/Contents/Resources/fonts/"
 
 echo "== the app ($target)"
+# The key the app checks Game Engine licenses with (base64url of the raw 32 bytes): GG_LICENSE_KEY at build time, baked in.
+# A release gets the store's real key; a test build may get the local store's development key. Without one, no license
+# unlocks (and a development run may name a key with GG_LICENSE_PUBKEY instead).
+src="$here/Sources"
+if [ -n "${GG_LICENSE_KEY:-}" ]; then
+  case "$GG_LICENSE_KEY" in *[!A-Za-z0-9_-]*) echo "error: GG_LICENSE_KEY is base64url of a 32-byte key" >&2; exit 2 ;; esac
+  [ "${#GG_LICENSE_KEY}" = 43 ] || { echo "error: GG_LICENSE_KEY is base64url of a 32-byte key (43 characters)" >&2; exit 2; }
+  mkdir -p "$work/src" && cp "$here"/Sources/*.swift "$work/src/"
+  grep -q 'static let productionKey = ""' "$work/src/Engine.swift" || { echo "error: no productionKey line to set in Engine.swift" >&2; exit 2; }
+  sed -i '' "s|static let productionKey = \"\"|static let productionKey = \"$GG_LICENSE_KEY\"|" "$work/src/Engine.swift"
+  src="$work/src"
+  echo "== license key baked in"
+fi
 swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit \
-  "$here"/Sources/*.swift -o "$app/Contents/MacOS/GlassGames"
+  "$src"/*.swift -o "$app/Contents/MacOS/GlassGames"
 
 echo "== ggd ($ggd)"
 cp "$ggd" "$app/Contents/Helpers/ggd"

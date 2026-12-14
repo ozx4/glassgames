@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Role } from "./config.ts";
 import type { RunSettings } from "./host_core.ts";
+import { restrictToUser, type AclOptions } from "./private.ts";
 import { cleanCodes, cleanRequests, type CodeInvite, type JoinRequest } from "./host_join.ts";
 
 export interface HostState {
@@ -67,27 +68,42 @@ export function hostDir(env: NodeJS.ProcessEnv = process.env, home = os.homedir(
 export const files = (dir: string) => ({ state: path.join(dir, "state.json"), hubJson: path.join(dir, "hub.json"), authKey: path.join(dir, "ts-authkey"), mirror: path.join(dir, "mirror.json") });
 
 /** The folder, made 0700 (and made so if it was looser). */
-export function ensureDir(dir: string): void {
+export function ensureDir(dir: string, acl: AclOptions = {}): void {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  fs.chmodSync(dir, 0o700);
+  if ((acl.platform ?? process.platform) === "win32") restrictToUser(dir, { ...acl, dir: true });
+  else fs.chmodSync(dir, 0o700);
 }
 
 /**
  * Write a file, 0600, whole or not at all: a new file (mode set before its bytes) renamed into place. The container
  * reads its config and key only when it starts, and a start finds the file by its path, so replacing it is safe.
  */
-export function writePrivate(file: string, data: string | Buffer): void {
+export function writePrivate(file: string, data: string | Buffer, acl: AclOptions = {}): void {
   const tmp = `${file}.${process.pid}.tmp`;
+  const win = (acl.platform ?? process.platform) === "win32";
+  const bytes = typeof data === "string" ? Buffer.from(data) : data;
   try {
     const fd = fs.openSync(tmp, "w", 0o600);
     try {
-      fs.fchmodSync(fd, 0o600);
-      fs.writeSync(fd, typeof data === "string" ? Buffer.from(data) : data);
+      // Windows has no mode bits: the file is locked to the user (icacls) before any secret is in it.
+      if (win) restrictToUser(tmp, acl);
+      else fs.fchmodSync(fd, 0o600);
+      fs.writeSync(fd, bytes);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmp, file);
+    try {
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      // Windows can't replace a file something holds open (the container's bind mount of hub.json): write it in
+      // place instead. The file already there carries the user-only ACL, which a write doesn't change.
+      const code = (e as NodeJS.ErrnoException).code;
+      if (!win || !(code === "EPERM" || code === "EBUSY" || code === "EACCES") || !fs.existsSync(file)) throw e;
+      fs.writeFileSync(file, bytes);
+      restrictToUser(file, acl);
+      fs.rmSync(tmp, { force: true });
+    }
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;

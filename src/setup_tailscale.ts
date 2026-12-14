@@ -156,7 +156,10 @@ export function readKeyFile(file: string): string {
 }
 
 /** The mode bits of a key file looser than the owner's: a warning to show, or undefined. */
-export function keyFileWarning(file: string): string | undefined {
+export function keyFileWarning(file: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  // Windows has no mode bits to read (every file reports 0666), so there is nothing true to say; ggd's own copies of a
+  // key (host state) are locked to the user's account with icacls (private.ts).
+  if (platform === "win32") return undefined;
   try {
     return fs.statSync(path.resolve(file)).mode & 0o077 ? `${file} can be read by other users: chmod 600 it` : undefined;
   } catch {

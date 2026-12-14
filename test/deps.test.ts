@@ -406,13 +406,12 @@ test("the one elevated script is shared: Tailscale's job is the same text as WSL
   for (const bad of ["../x", "a b", "x'; calc; '", "A", "", "x_y"]) assert.throws(() => elevatedScript({ ...base, logPrefix: bad }), /not a log name/, bad);
 });
 
-test("Tailscale's elevated job parses in PowerShell's own parser as the same statements as WSL's", async () => {
-  const { execFileSync } = await import("node:child_process");
+test("Tailscale's elevated job parses in PowerShell's own parser as the same statements as WSL's", { skip: PWSH_SKIP }, async () => {
   const dir = tmp();
   const parse = (name: string, script: string) => {
     const f = path.join(dir, name);
     fs.writeFileSync(f, script);
-    return JSON.parse(execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", `$t=$null;$e=$null;$ast=[System.Management.Automation.Language.Parser]::ParseFile('${f}',[ref]$t,[ref]$e);$cmds=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst]},$true) | ForEach-Object { $_.GetCommandName() };@{count=$ast.EndBlock.Statements.Count;errors=$e.Count;commands=@($cmds)} | ConvertTo-Json -Compress`], { encoding: "utf8" }));
+    return JSON.parse(pwsh(`$t=$null;$e=$null;$ast=[System.Management.Automation.Language.Parser]::ParseFile('${f}',[ref]$t,[ref]$e);$cmds=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst]},$true) | ForEach-Object { $_.GetCommandName() };@{count=$ast.EndBlock.Statements.Count;errors=$e.Count;commands=@($cmds)} | ConvertTo-Json -Compress`));
   };
   const job = { sha256: TS_SHA, msiexec: "C:\\Windows\\System32\\msiexec.exe", dism: "C:\\Windows\\System32\\dism.exe", enableVmp: false };
   const wsl = parse("wsl.ps1", elevatedScript({ ...job, msi: "C:\\x\\wsl.msi" }));
@@ -613,6 +612,7 @@ test("Hermes' installer is pinned: its script at one commit, checked against a S
 // ---------- the nits ----------
 
 import { realSetupRun } from "../src/setup_run.ts";
+import { PWSH_SKIP, pwsh } from "./fixtures/pwsh.ts";
 
 test("an inherited-terminal program still has a deadline: a program that outlives timeoutMs is ended and the answer says so", async () => {
   const t0 = Date.now();

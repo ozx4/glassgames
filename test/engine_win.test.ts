@@ -16,6 +16,7 @@ import { makeRun, type Run, type RunResult } from "../src/host_run.ts";
 import { tick } from "../src/host_supervisor.ts";
 import type { HostState } from "../src/host_state.ts";
 import { assetFor, TOOLS } from "../src/tools.ts";
+import { PWSH_SKIP, pwsh } from "./fixtures/pwsh.ts";
 
 const tmp = (): string => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ggd-win-")));
 const ok = (out = ""): RunResult => ({ ok: true, out, err: "" });
@@ -117,13 +118,12 @@ const NASTY = [
   "C:\\Users\\a`b\\wsl.msi", "C:\\Users\\a;b\\wsl.msi", "C:\\Users\\a'; calc; '\\wsl.msi", "C:\\Users\\a\"b\\wsl.msi", "C:\\Users\\$(calc)\\wsl.msi",
 ];
 
-test("the generated scripts parse as the same single statement list for nasty paths: spaces, quotes of every kind, $, backtick and ; are data, never code (PowerShell's own parser)", async () => {
-  const { execFileSync } = await import("node:child_process");
+test("the generated scripts parse as the same single statement list for nasty paths: spaces, quotes of every kind, $, backtick and ; are data, never code (PowerShell's own parser)", { skip: PWSH_SKIP }, async () => {
   const dir = tmp();
   const check = (name: string, script: string): { count: number; commands: string[]; errors: number } => {
     const f = path.join(dir, name);
     fs.writeFileSync(f, script);
-    const out = execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", `$t=$null;$e=$null;$ast=[System.Management.Automation.Language.Parser]::ParseFile('${f}',[ref]$t,[ref]$e);$cmds=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst]},$true)|ForEach-Object{$_.GetCommandName()};ConvertTo-Json -Compress @{count=$ast.EndBlock.Statements.Count;errors=@($e).Count;commands=@($cmds)}`], { encoding: "utf8" });
+    const out = pwsh(`$t=$null;$e=$null;$ast=[System.Management.Automation.Language.Parser]::ParseFile('${f}',[ref]$t,[ref]$e);$cmds=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst]},$true)|ForEach-Object{$_.GetCommandName()};ConvertTo-Json -Compress @{count=$ast.EndBlock.Statements.Count;errors=@($e).Count;commands=@($cmds)}`);
     return JSON.parse(out);
   };
   const base = check("base.ps1", elevatedScript({ ...JOB, msi: "C:\\x\\wsl.msi", enableVmp: true }));

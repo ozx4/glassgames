@@ -7,13 +7,18 @@
 // restarts the container (the log line says so).
 import fs from "node:fs";
 import { CONTAINER, decide, parseInspect, runArgs, type Observed } from "./host_core.ts";
-import { firstLine, realRun, type Run } from "./host_run.ts";
+import os from "node:os";
+import { bindSources } from "./engine.ts";
+import { makeEngineManager, type EngineManager } from "./engine_manage.ts";
+import { firstLine, makeRun, type Run } from "./host_run.ts";
 import { inviteTick } from "./host_invite.ts";
-import { hostDir, readState, type HostState } from "./host_state.ts";
+import { hostDir, readState, recordedEngine, type HostState } from "./host_state.ts";
 import { realFetch, type Fetch } from "./setup_tailscale.ts";
 
 export interface SupervisorDeps {
   run: Run;
+  /** The container engine (src/engine.ts): GlassGames' own is started here when it isn't running (after a restart, a `colima stop`). */
+  engine?: EngineManager;
   state: () => HostState;
   log: (line: string) => void;
   /** What is at a path: tests fake it. */
@@ -24,7 +29,7 @@ export interface SupervisorDeps {
 
 /** Gather what the decision needs; Docker is asked only while the host is meant to be up. */
 async function observe(d: SupervisorDeps, s: HostState): Promise<Observed> {
-  const base: Observed = { enabled: s.enabled, hasRun: !!s.run, dockerUp: false, container: "missing", imageThere: false };
+  const base: Observed = { engineManaged: d.engine?.engine().managed === true, enabled: s.enabled, hasRun: !!s.run, dockerUp: false, container: "missing", imageThere: false };
   if (!s.enabled) return base;
   base.dockerUp = (await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 15_000 })).ok;
   if (!base.dockerUp) return base;
@@ -35,11 +40,28 @@ async function observe(d: SupervisorDeps, s: HostState): Promise<Observed> {
 }
 
 /** One check. Returns the line it logged, if any (for tests). */
-export async function tick(d: SupervisorDeps): Promise<string | undefined> {
+export async function tick(d: SupervisorDeps, again = true): Promise<string | undefined> {
   const s = d.state();
   const todo = decide(await observe(d, s));
   // `ggd host down` may have landed while Docker was being asked: act only if the host is still meant to be up.
   if (todo.action !== "none" && !d.state().enabled) return undefined;
+  if (todo.action === "engine") {
+    if (todo.note !== d.memo?.note) d.log(`host: ${todo.note}`);
+    if (d.memo) d.memo.note = undefined;
+    let result: string;
+    try {
+      // The folders the container binds, from the saved settings: the VM is started sharing them.
+      await d.engine!.start(s.run ? bindSources(s.run) : [], (l) => d.log(`host: engine: ${l}`));
+      result = "engine started";
+    } catch (e) {
+      result = `engine start failed: ${firstLine((e as Error).message)}`;
+    }
+    d.log(`host: ${result}`);
+    // A Podman machine doesn't bring containers back when it starts (its restart service is off): start the container in
+    // this same check, so a sign-in costs one tick, not two. Colima's VM restarts its containers itself, as before.
+    if (again && result === "engine started" && d.engine!.engine().kind === "podman") return (await tick(d, false)) ?? result;
+    return result;
+  }
   if (todo.action === "none") {
     if (todo.note !== d.memo?.note) {
       if (todo.note) d.log(`host: ${todo.note}`);
@@ -78,6 +100,9 @@ async function create(d: SupervisorDeps, s: HostState): Promise<string> {
   const dirs = [r0.mirrorRoot, ...(r0.socketDir ? [r0.socketDir] : [])].filter((f) => kind(f) !== "dir");
   const need = [...files, ...dirs];
   if (need.length) return `can't make it: ${need.join(", ")} is missing; run ggd host up`;
+  // A managed engine's VM shows a folder it wasn't given as an empty one: never make the container on that.
+  const unseen = (await d.engine?.missingInside([r0.mirrorRoot, r0.hubJson, r0.tokenFile, ...(r0.authKeyFile ? [r0.authKeyFile] : [])])) ?? [];
+  if (unseen.length) return `can't make it: the engine can't see ${unseen.join(", ")}; run ggd host up`;
   const r = await d.run("docker", args, { timeoutMs: 120_000 });
   return r.ok ? "made again" : `make failed: ${firstLine(r.err)}`;
 }
@@ -86,8 +111,11 @@ async function create(d: SupervisorDeps, s: HostState): Promise<string> {
 export function startSupervisor(o: { intervalMs?: number; run?: Run; log?: (l: string) => void; dir?: string; fetch?: Fetch; config?: string; now?: () => number } = {}): NodeJS.Timeout {
   const dir = o.dir ?? hostDir();
   const log = o.log ?? ((l: string) => console.log(l));
-  const run = o.run ?? realRun;
-  const d: SupervisorDeps = { run, state: () => readState(dir), log };
+  // The engine is read from the host state on every call: `ggd host up` may have recorded another one since.
+  let engine!: EngineManager;
+  const run = o.run ?? makeRun(() => engine.engine());
+  engine = makeEngineManager({ platform: process.platform, home: os.homedir(), env: process.env, run, recorded: () => recordedEngine(dir) });
+  const d: SupervisorDeps = { run, ...(o.run ? {} : { engine }), state: () => readState(dir), log };
   // An accepted invite goes through the same code `ggd host people add` uses (loaded when first needed: host.ts reaches the bridge).
   const invites = { memo: {} as { at?: number; note?: string } };
   const lookAtInvites = (): Promise<void> =>

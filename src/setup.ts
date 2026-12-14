@@ -6,9 +6,11 @@
 //
 // In a terminal it asks. With --yes (or no terminal) it asks nothing: every answer is a flag, and anything that reaches
 // outside this computer runs only with its own flag:
-//   --invite-github              GitHub collaborator invites (gh api -X PUT repos/O/R/collaborators/USER)
 //   --apply-tailscale-policy     writes the tailnet policy (with --tailscale-api-key-file PATH), after validating it
 //   --add-claude-mcp             claude mcp add glassgames -- <ggd> mcp
+// Setup never invites anyone: no GitHub access, no Tailscale share, nothing sent about people. Invites come from the Studio
+// Manager's Invites page, or from the person's coding agent (ggd host invite, the MCP make_invite tool). --invite-github
+// and --github-users are deprecated no-ops that say so. The coding-agent step is optional: setup completes without it.
 // Secrets are only ever files (--tailscale-api-key-file, --auth-key-file), never an argument value, never printed.
 // Every program it runs (git, gh, tailscale, claude, ssh, the clipboard, open) goes through deps.run, the Tailscale API
 // through deps.fetch, `ggd host` through deps.host, and the service through deps.service: tests fake all of them.
@@ -19,21 +21,26 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { ensure as ensureService, LINGER_HINT, probe, type Probe } from "./bridge_service.ts";
 import { loadConfig, parseConfig, TS_NAME, type Role } from "./config.ts";
-import { devices as hostDevices, type HostOptions, realDeps as realHostDeps, status as hostStatus, up as hostUp } from "./host.ts";
+import { devices as hostDevices, type HostOptions, people as hostPeople, realDeps as realHostDeps, status as hostStatus, up as hostUp } from "./host.ts";
 import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, policySources, SIGN_IN, validLogin } from "./host_core.ts";
-import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
-import { firstLine } from "./host_run.ts";
+import { firstLine, openCommand, type Run as HostRun } from "./host_run.ts";
+import { restrictToUser } from "./private.ts";
+import { winTool } from "./winsys.ts";
 import { CONTAINER, gameOf, parseInspect } from "./host_core.ts";
 import { makeShared } from "./shared_repo.ts";
-import { files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
+import { needsStandUp, starterFiles } from "./stage.ts";
+import { bridgePort, files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
 import { starterConfig } from "./init.ts";
-import { HUB_ROOT, defaultConfig, packaged, selfArgv } from "./self.ts";
+import { HUB_ROOT, defaultConfig, packaged, selfArgv, version } from "./self.ts";
+import { compareVersions } from "./update.ts";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
-import { complete, invitees, plan, quote as shellArg, STEPS, type Answers, type Facts, type Mode, type Step } from "./setup_steps.ts";
+import { complete, plan, quote as shellArg, STEPS, type Answers, type Facts, type Mode, type Step } from "./setup_steps.ts";
 import { HujsonError, mergePolicyText, parseHujsonPolicy } from "./setup_hujson.ts";
 import { diffLines, getPolicy, keyFileWarning, mergePolicy, parseStrictPolicy, POLICY_PAGE, readKeyFile, setPolicy, validatePolicy, type Added, type Api, type Fetch } from "./setup_tailscale.ts";
 import { isRemote, loadSettings, parseRemote, saveSettings, settingsPath } from "./workspace/saved.ts";
+import { DEPS, installDep, realDepsEnv, type DepId, type DepsEnv } from "./deps.ts";
+import { codeId, inviteApi, openInvite, parseCode, TOKEN } from "./host_join.ts";
 
 export { INSTALL_URL };
 export const PLUGIN_MARKETPLACE = "ozx4/glassgames";
@@ -41,7 +48,13 @@ export const PLUGIN_MARKETPLACE = "ozx4/glassgames";
 export interface SetupOptions {
   host?: boolean;
   join?: string;
+  /** An invite code (XXXX-XXXX-XXXX-XXXX): the studio, the repo and a share link come from it (ggd join CODE). */
+  code?: string;
+  /** With a code: knock and stop, instead of waiting for the host to answer. */
+  noWait?: boolean;
   yes?: boolean;
+  /** The person said yes to installing what setup needs and the computer lacks (the GitHub CLI, Tailscale, git's tools, Docker Engine). `--yes` alone never installs software. */
+  installMissing?: boolean;
   json?: boolean;
   only?: string;
   done?: string;
@@ -56,6 +69,10 @@ export interface SetupOptions {
   hostname?: string;
   tags?: string;
   authKeyFile?: string;
+  /** `--engine colima|docker`: the container engine for a new host (src/engine.ts). */
+  engine?: string;
+  /** `--allow-wsl`: this Windows PC may have WSL installed (one admin prompt) for hosting. */
+  allowWsl?: boolean;
   noOpen?: boolean;
   inviteGithub?: boolean;
   applyTailscalePolicy?: boolean;
@@ -71,6 +88,10 @@ export interface SetupOptions {
   newWorkspace?: boolean;
   /** Host: the new local workspace's name (its folder under ~/GlassGames). */
   name?: string;
+  /** Host: a new game on GitHub: OWNER/NAME is created (gh repo create) from a game started in ~/GlassGames/NAME. */
+  newGithub?: string;
+  /** With newGithub: the new repo is public (private otherwise). */
+  public?: boolean;
   /**
    * Open the studio once setup is complete, without asking (`ggd open`, and the installers' "Open when installed"):
    * the workspace in Rex, else the studio in this terminal. A run that finds everything done opens it at once.
@@ -90,6 +111,8 @@ export interface SetupDeps {
   cwd: string;
   platform: NodeJS.Platform;
   fetch: Fetch;
+  /** Waits between knocks while the host decides (a test passes one that returns at once). */
+  sleep?: (ms: number) => Promise<void>;
   /** setup.json. */
   stateFile: string;
   /** The workspace's settings file. */
@@ -97,6 +120,8 @@ export interface SetupDeps {
   /** The program an MCP client runs as `<ggd> mcp`. */
   ggd: string;
   service: { ensure: (t: { config: string; game?: string }) => Promise<"unchanged" | "installed">; probe: () => Promise<Probe> };
+  /** What `ggd deps` is given (tests replace the downloads and the vendors' installers). */
+  deps?: Partial<DepsEnv>;
   /** The hash of the code this ggd would build the studio from (host mode compares it with the running studio's). */
   contextHash: () => string;
   /** `ggd host up` and `ggd host status`, given the lines to print. */
@@ -105,6 +130,8 @@ export interface SetupDeps {
     status: (o: HostOptions, io: { out: (l: string) => void }) => Promise<number>;
     /** `ggd host devices SUB ...` */
     devices: (args: string[], o: HostOptions, io: { out: (l: string) => void }) => Promise<number>;
+    /** `ggd host people SUB ...` */
+    people: (args: string[], o: HostOptions, io: { out: (l: string) => void }) => Promise<number>;
   };
 }
 
@@ -113,10 +140,20 @@ export const stateFilePath = (env: NodeJS.ProcessEnv = process.env, home = os.ho
   return path.join(base, "glassgames", "setup.json");
 };
 
+/** A Run for setup in which `docker` goes to the host's engine-aware Run and every other program to the setup one. */
+export function routeDocker(host: () => HostRun, other: SetupRun): SetupRun {
+  return (cmd, args, o) => (cmd === "docker" ? host()(cmd, args, o) : other(cmd, args, o));
+}
+
 export function realDeps(): SetupDeps {
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  // docker goes through the host's engine-aware Run (the studio's own engine or the recorded Docker context), never the
+  // PATH's docker in whatever context the person has selected: setup asks the same engine the studio runs on.
+  let hostRun: HostRun | undefined;
+  const run = routeDocker(() => (hostRun ??= realHostDeps().run), realSetupRun);
+  const port = (): number => bridgePort(process.env, hostDir());
   return {
-    run: realSetupRun,
+    run,
     out: (l) => console.log(l),
     err: (l) => console.error(l),
     tty,
@@ -136,12 +173,13 @@ export function realDeps(): SetupDeps {
     stateFile: stateFilePath(),
     settingsFile: settingsPath(),
     ggd: packaged ? process.execPath : path.join(HUB_ROOT, "bin", "ggd"),
-    service: { ensure: (t) => ensureService({ ...t, port: 8791 }), probe: () => probe({ port: 8791 }) },
+    service: { ensure: (t) => ensureService({ ...t, port: port() }), probe: () => probe({ port: port() }) },
     contextHash: () => realHostDeps().context.hash(),
     host: {
       up: (o, io) => hostUp(o, { ...realHostDeps(), out: io.out, tty: io.tty }),
       status: (o, io) => hostStatus(o, { ...realHostDeps(), out: io.out }),
       devices: (args, o, io) => hostDevices(args[0] ?? "list", args.slice(1), o, { ...realHostDeps(), out: io.out }),
+      people: (args, o, io) => hostPeople(args[0] ?? "list", args.slice(1), o, { ...realHostDeps(), out: io.out }),
     },
   };
 }
@@ -166,6 +204,8 @@ function loadState(file: string): State {
 
 function saveState(file: string, s: State): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // The state holds a join code's token: on Windows the folder is the user's alone (no mode bits there).
+  if (process.platform === "win32") restrictToUser(path.dirname(file), { dir: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writePrivate(tmp, `${JSON.stringify(s, null, 2)}\n`);
   fs.renameSync(tmp, file);
@@ -199,15 +239,11 @@ const expand = (p: string, home: string, cwd: string): string => path.resolve(cw
  */
 const urlsIn = (text: string): string[] => [...new Set(text.match(/https:\/\/[^\s"'<>)]+/g) ?? [])].filter((u) => SIGN_IN.test(u));
 
-function githubUsersOf(spec: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of spec.split(",").map((p) => p.trim()).filter(Boolean)) {
-    const [login, user] = part.split("=");
-    if (!login || !user || !GH_USER.test(user)) throw new Error(`--github-users: "${part}" should be login=githubname`);
-    out[validLogin(login)] = user;
-  }
-  return out;
-}
+/** Steps host setup used to have, for the invites it no longer sends. */
+const RETIRED_STEPS = ["github-invites", "tailscale-share"];
+
+/** Where invites live now, said to whoever still passes a retired flag or step. */
+export const INVITES_NOW = "Setup sends no invites. Invite people from the Studio Manager's Invites page, or ask your coding agent (ggd host invite ROLE [--github GHUSER], or the make_invite tool).";
 
 const serializePeople = (p: Record<string, Role>): string => Object.entries(p).map(([l, r]) => `${l}=${r}`).join(",");
 
@@ -220,21 +256,42 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   const st = loadState(d.stateFile);
   const urls: string[] = [];
   const noteUrls = (text: string): void => void urls.push(...urlsIn(text).filter((u) => !urls.includes(u)));
+  // An invite code: where the studio is, the repo and (for another tailnet) a share link, opened here with the code.
+  if (o.code !== undefined) {
+    if (o.host) throw new Error("an invite code is for joining a studio, not hosting one");
+    const code = parseCode(o.code);
+    if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
+    const box = await inviteApi(d.fetch).get(codeId(code));
+    if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
+    const p = openInvite(code, box.box);
+    // The studio's full name on its tailnet when the code says it: ssh then trusts the name the host gave, not a short one.
+    o = { ...o, join: p.tailnet ? `${p.studio}.${p.tailnet}` : p.studio, ...(o.repo === undefined && p.repo ? { repo: p.repo } : {}), ...(o.invite === undefined && p.share ? { invite: p.share } : {}) };
+    st.answers.joinToken = p.token;
+    say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);
+  }
 
-  // The mode: a flag, else the last run's, else ask. Hosting needs a Mac or Linux computer (the bridge runs as a launchd
-  // or systemd service there), so Windows always joins: a PC saved as a host (found when the Windows installer's
-  // "Open when installed" carried on hosting into "the bridge service is for a Mac or Linux", 2026-12-11) joins instead.
+  // The mode: a flag, else the last run's, else ask. Hosting needs a Mac, Linux or Windows computer (the bridge runs as
+  // a launchd agent, a systemd unit or a scheduled task there); on any other, a computer saved as a host (found when the
+  // Windows installer's "Open when installed" carried on hosting into "the bridge service is for a Mac or Linux",
+  // 2026-12-11, before Windows could host) joins instead.
   if (o.host && o.join !== undefined) throw new Error("--host or --join HOST, not both");
-  const canHost = d.platform === "darwin" || d.platform === "linux";
-  if (o.host && !canHost) throw new Error("hosting a studio needs a Mac or Linux computer (its background service runs there): from this one, join a studio with ggd setup --join HOST");
+  const canHost = d.platform === "darwin" || d.platform === "linux" || d.platform === "win32";
+  if (o.host && !canHost) throw new Error("hosting a studio needs a Mac, Linux or Windows computer (its background service runs there): from this one, join a studio with ggd setup --join HOST");
   let mode: Mode | undefined = o.host ? "host" : o.join !== undefined ? "join" : st.mode;
   if (!canHost && mode === "host") {
-    if (sub !== "status") say("This computer was set up to host a studio, which needs a Mac or Linux computer: it joins one instead.");
+    if (sub !== "status") say("This computer was set up to host a studio, which needs a Mac, Linux or Windows computer: it joins one instead.");
     // A status run saves nothing, so it never reaches the switch below: it reports the join with nothing done yet.
     else (st.answers = {}), (st.marks = {});
     mode = "join";
   } else if (!canHost && !mode && sub !== "status") {
-    say("This computer joins a studio (hosting one needs a Mac or Linux computer).");
+    say("This computer joins a studio (hosting one needs a Mac, Linux or Windows computer).");
+    mode = "join";
+  }
+  // A Windows PC nobody has said a side for and nobody is at (a script, a service): it joins, as every Windows PC did
+  // before it could host. At a terminal (the installer's "Open when installed" runs `ggd open` in an interactive
+  // PowerShell) it asks host or join below, like a Mac, and never hosts unless the person chooses.
+  if (!mode && d.platform === "win32" && !interactive && sub !== "status") {
+    say("No side chosen, so this computer joins a studio (to host one: ggd setup --host).");
     mode = "join";
   }
   if (!mode && sub !== "status") {
@@ -245,7 +302,7 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     else throw new Error("answer host or join (or run ggd setup --host / --join HOST)");
   }
   if (!mode) {
-    const text = canHost ? "No side chosen yet: ggd setup --host (host a studio) or ggd setup --join HOST (join one)." : "Not set up yet: ggd setup --join HOST (join a studio; hosting one needs a Mac or Linux computer).";
+    const text = canHost ? "No side chosen yet: ggd setup --host (host a studio) or ggd setup --join HOST (join one)." : "Not set up yet: ggd setup --join HOST (join a studio; hosting one needs a Mac, Linux or Windows computer).";
     if (o.json) d.out(JSON.stringify({ mode: null, complete: false, steps: [], urls: [], next: canHost ? "ggd setup --host   or   ggd setup --join HOST" : "ggd setup --join HOST" }, null, 2));
     else d.out(text);
     return 1;
@@ -271,13 +328,21 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     if (!REPO_SPEC.test(o.github) || SKIP_DOTS(o.github)) throw new Error("--github is owner/name");
     a.github = o.github;
   }
+  if (o.newGithub !== undefined) {
+    if (mode !== "host") throw new Error("--new-github is for hosting a studio (--host)");
+    if (!REPO_SPEC.test(o.newGithub) || SKIP_DOTS(o.newGithub)) throw new Error("--new-github is owner/name");
+    if (o.github !== undefined && o.github.toLowerCase() !== o.newGithub.toLowerCase()) throw new Error("--github brings a repo you have and --new-github makes one: give one of them");
+    a.github = o.newGithub;
+  }
+  if (o.public && o.newGithub === undefined) throw new Error("--public goes with --new-github (the new repo is private without it)");
   if (o.tasks !== undefined) {
     if (o.tasks !== "list" && o.tasks !== "glasswitness") throw new Error("--tasks is list or glasswitness");
     a.tasks = o.tasks;
   }
   if (o.assetCommand !== undefined) a.assetCommand = o.assetCommand;
   if (o.people !== undefined) a.people = o.people === "none" ? {} : parsePeople(o.people);
-  if (o.githubUsers !== undefined) a.githubUsers = { ...a.githubUsers, ...githubUsersOf(o.githubUsers) };
+  // Deprecated no-ops (host setup sends no invites): said once, so an old script or agent learns where invites live.
+  if (o.inviteGithub || o.githubUsers !== undefined) say(`Ignored ${[o.inviteGithub ? "--invite-github" : "", o.githubUsers !== undefined ? "--github-users" : ""].filter(Boolean).join(" and ")} (deprecated): ${INVITES_NOW}`);
   if (o.hostname !== undefined) {
     if (!TS_NAME.test(o.hostname)) throw new Error("--hostname is a machine name: lowercase letters, digits and dashes");
     a.hostname = o.hostname;
@@ -304,12 +369,18 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   }
   if (o.dir !== undefined) a.dir = expand(o.dir, d.home, d.cwd);
   for (const id of (o.done ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    if (RETIRED_STEPS.includes(id)) {
+      say(`Ignored --done ${id}: that step is gone. ${INVITES_NOW}`);
+      continue;
+    }
     if (!STEPS.some((s) => s.id === id && s.mode === mode)) throw new Error(`--done: no step "${id}" (ggd setup status lists them)`);
     st.marks[id] = "done";
   }
   // A claim asked for now overrides an earlier no (left out): the step runs again and claims.
-  if (o.claimDevices && !(o.done ?? "").split(",").map((s) => s.trim()).includes("devices")) delete st.marks.devices;
+  if (o.claimDevices && !(o.done ?? "").split(",").map((s) => s.trim()).includes("devices")) st.marks.devices = "wanted";
   if (o.noAgent) st.marks.agent = "skipped";
+  // Adding it later (the Studio Manager's card) overrides an earlier "not now".
+  else if (o.addClaudeMcp && st.marks.agent === "skipped") delete st.marks.agent;
   if (o.only !== undefined && !STEPS.some((s) => s.id === o.only && s.mode === mode)) throw new Error(`--only: no step "${o.only}" (ggd setup status lists them)`);
   st.mode = mode;
   const configFile = path.resolve(o.config ?? d.env.GLASSGAMES_CONFIG ?? defaultConfig(d.env));
@@ -318,6 +389,7 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   const ctx = { o, d, st, a, mode, say, interactive, urls, noteUrls, configFile };
 
   if (sub === "status") return report(ctx, await observe(ctx), true);
+  await provideMissing(ctx);
 
   // Run what is needed, one step at a time, looking again after each.
   const tried = new Set<string>();
@@ -369,6 +441,9 @@ async function openStudio(c: Ctx): Promise<number> {
   return (await c.d.run(c.d.ggd, args, { inherit: true })).ok ? 0 : 1;
 }
 
+/** What starting or fetching a game's folder needs (`ggd games add` makes one without a whole setup). */
+export type GameCtx = Pick<Ctx, "d" | "say">;
+
 interface Ctx {
   o: SetupOptions;
   d: SetupDeps;
@@ -393,24 +468,74 @@ const studioRemote = (c: Ctx): string => `studio@${c.hostDns ?? c.a.host}`;
 
 /** What the studio's door says (with exit code 2) to a session with no terminal, once it has let the person in. */
 const STUDIO_ANSWERED = /^The studio needs a terminal\./m;
+/** The line after it, which names the GlassGames the studio runs (src/studio/app.ts); an older studio says none. */
+const STUDIO_VERSION = /^GlassGames studio (\S+)$/m;
+
+/** One line for a joiner whose ggd is older than the studio's (nothing when it isn't, or the studio didn't say). */
+export function studioNewerNote(doorText: string, mine: string): string | undefined {
+  const theirs = STUDIO_VERSION.exec(doorText)?.[1];
+  if (!theirs || compareVersions(theirs, mine) !== 1) return undefined;
+  return `The studio runs GlassGames ${theirs} and this ggd is ${mine}: run ggd update (or open the GlassGames app and use its Update button) so they match.`;
+}
 /** What it says (exit code 1) to someone whose Tailscale login isn't on its list; it comes first, so a banner
  * carrying both lines doesn't count as reached. */
 const NOT_LISTED = /^You're not on this hub's list\./m;
 /** ssh's own chatter (a host key learned the first time), which isn't the reason anything failed. */
 const sshNoise = (err: string): string => err.split(/\r?\n/).filter((l) => !/^Warning: Permanently added /.test(l)).join("\n");
 
+// ---------- what this computer lacks that GlassGames can put in place ----------
+
+/** `ggd deps` for this run: the real downloads and installers, with this run's programs, output and environment. */
+const depsEnv = (c: Ctx): DepsEnv => ({ ...realDepsEnv(c.say), platform: c.d.platform, home: c.d.home, env: c.d.env, run: c.d.run, tty: c.d.tty, ...(c.d.tty ? { ask: c.d.ask } : {}), ...c.d.deps });
+
+/** gh is only wanted for a game on GitHub: one to bring, one to make, or a repo to clone. */
+const needsGh = (c: Ctx): boolean => !!c.a.github || !!c.o.newGithub || (!!c.a.cloneRepo && !c.a.cloneRepo.startsWith("studio:"));
+
+/**
+ * Put in place what is missing and setup needs, once per run, and only with the person's yes: `--yes`, or a yes in a
+ * terminal (the question names what will run). Without either it says what to do and goes on; the steps that need the
+ * missing program then say so. A program that needs the person at an OS prompt (Apple's dialog, an administrator
+ * password) is started and left in their hands; run setup again when it is done.
+ */
+async function provideMissing(c: Ctx): Promise<void> {
+  const { d, say } = c;
+  const e = depsEnv(c);
+  const want: DepId[] = [];
+  const missing = async (cmd: string, args: string[]): Promise<boolean> => (await d.run(cmd, args, { timeoutMs: 10_000 })).missing === true;
+  if (d.platform === "darwin" ? (await d.run("/usr/bin/xcode-select", ["-p"], { timeoutMs: 10_000 })).ok === false : await missing("git", ["--version"])) {
+    if (d.platform === "darwin" || d.platform === "linux") want.push("git");
+  }
+  if ((await tailscale(c, ["version"])).missing) want.push("tailscale");
+  if (needsGh(c) && (await missing(d.env.GH_BIN ?? "gh", ["--version"]))) want.push("gh");
+  if (c.mode === "host" && d.platform === "linux" && (await missing("docker", ["--version"]))) want.push("docker");
+  for (const id of want) {
+    const dep = DEPS[id];
+    const plan = dep.plan({ platform: d.platform, arch: e.arch, exists: e.exists });
+    let yes = c.o.installMissing === true;
+    if (!yes && c.interactive) yes = await confirm(c, `${dep.name} isn't installed. ${plan.summary[0].toUpperCase()}${plan.summary.slice(1)}. Go ahead?`, true);
+    if (!yes) {
+      say(`${dep.name} isn't installed. ggd setup --install-missing installs it once the person says yes (or ggd deps install ${id}): ${plan.summary}.`);
+      continue;
+    }
+    const r = await installDep(id, e, { consent: true });
+    say(r.message);
+  }
+}
+
 // ---------- looking at the computer ----------
 
-async function isGit(c: Ctx, dir: string): Promise<boolean> {
+async function isGit(c: GameCtx, dir: string): Promise<boolean> {
   if (!fs.existsSync(dir)) return false;
   const r = await c.d.run("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], { timeoutMs: 10_000 });
   return r.ok && r.out.trim() === "true";
 }
 
 const TAILSCALE_MAC_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+/** The Windows client's CLI, where its installer puts it (it is on the PATH too, once a new terminal is opened). */
+const tailscaleWin = (env: NodeJS.ProcessEnv): string => path.win32.join(env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe");
 
 async function tailscale(c: Ctx, args: string[], timeoutMs = 15_000): Promise<{ ok: boolean; out: string; err: string; missing: boolean }> {
-  const bins = [c.d.env.TAILSCALE_BIN, "tailscale", ...(c.d.platform === "darwin" ? [TAILSCALE_MAC_APP] : [])].filter((b): b is string => !!b);
+  const bins = [c.d.env.TAILSCALE_BIN, "tailscale", ...(c.d.platform === "darwin" ? [TAILSCALE_MAC_APP] : c.d.platform === "win32" ? [tailscaleWin(c.d.env)] : [])].filter((b): b is string => !!b);
   for (const bin of bins) {
     const r = await c.d.run(bin, args, { timeoutMs });
     if (!r.missing) return { ok: r.ok, out: r.out, err: r.err, missing: false };
@@ -420,7 +545,7 @@ async function tailscale(c: Ctx, args: string[], timeoutMs = 15_000): Promise<{ 
 
 async function observe(c: Ctx): Promise<Facts> {
   const { d, a, mode } = c;
-  const f: Facts = { mode, answers: a, marks: c.st.marks };
+  const f: Facts = { mode, answers: a, marks: c.st.marks, platform: d.platform };
   const claude = await d.run("claude", ["--version"], { timeoutMs: 10_000 });
   f.claude = claude.ok;
   f.mcpAdded = claude.ok && (await d.run("claude", ["mcp", "get", "glassgames"], { timeoutMs: 15_000 })).ok;
@@ -473,6 +598,13 @@ async function observe(c: Ctx): Promise<Facts> {
       f.selfTagPeers = me.peersWithTags(f.selfTags);
       if (me.login) f.selfLogin = me.login;
     }
+    // This computer can't say whose it is: the running studio's machine can (it belongs to whoever approved its sign-in).
+    // Looked at only while the studio's people are undecided: nobody yet, and nobody chosen.
+    if (!f.selfLogin && f.hostEnabled && !Object.keys(f.hostPeople ?? {}).length && c.a.people === undefined && c.st.marks.people !== "done") {
+      const s = await studioOwnerOf(c);
+      if (s.owner) f.studioOwner = s.owner;
+      if (s.otherTailnet) f.studioOtherTailnet = s.otherTailnet;
+    }
     f.devices = devicesOf(c);
     if (cfgOk) {
       try {
@@ -483,7 +615,6 @@ async function observe(c: Ctx): Promise<Facts> {
       }
     }
     f.authKey = !!c.o.authKeyFile || fs.existsSync(hostFiles(hostDir(d.env, d.home)).authKey);
-    f.invited = Object.entries(c.st.marks).filter(([k, v]) => k.startsWith("invited:") && v === "done").map(([k]) => k.slice(8));
     return f;
   }
   const ts = await tailscale(c, ["status", "--json"]);
@@ -523,12 +654,16 @@ async function observe(c: Ctx): Promise<Facts> {
 async function report(c: Ctx, f: Facts, statusOnly: boolean): Promise<number> {
   const steps = plan(f);
   const done = complete(steps);
-  const next = steps.find((s) => s.status === "needed") ?? steps.find((s) => s.status === "blocked");
+  // What to run next: a required step. Never the optional coding-agent step: it changes the person's own Claude config, so an
+  // agent following `next` must not reach it; only the person's own click or flag does.
+  const next = steps.find((s) => s.status === "needed" && !s.optional) ?? steps.find((s) => s.status === "blocked" && !s.optional);
   if (c.o.json) {
     // A host's report carries the line for co-devs (what the finish step prints), once the game is known: the Mac app
     // shows it without rebuilding it.
     const line = c.mode === "host" && c.a.repo ? coDevLine(c) : undefined;
-    c.d.out(JSON.stringify({ mode: c.mode, complete: done, steps, urls: c.urls, ...(next?.command ? { next: next.command } : {}), ...(line ? { joinLine: line } : {}) }, null, 2));
+    // standUp: the game isn't stood up yet, so the person's agent starts from its brief (the Mac app opens it).
+    const standUp = needsStandUp(c.mode === "host" ? c.a.repo : c.a.dir);
+    c.d.out(JSON.stringify({ mode: c.mode, complete: done, steps, urls: c.urls, ...(next?.command ? { next: next.command } : {}), ...(line ? { joinLine: line } : {}), ...(standUp ? { standUp: true } : {}) }, null, 2));
     return done ? 0 : 1;
   }
   c.d.out("");
@@ -559,6 +694,8 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       let dir = a.repo;
       let made = false;
       if (!dir && o.newWorkspace) (dir = await newWorkspace(c, o.name)), (made = true);
+      // A new repo on GitHub: the game starts in ~/GlassGames/NAME and goes up to it (again: the game made last time).
+      if (!dir && o.newGithub) dir = await createGame(c, o.newGithub, o.public === true);
       // A GitHub repo and no checkout named: clone it under ~/GlassGames (again: the clone made last time).
       if (!dir && a.github) dir = await cloneGame(c, a.github);
       if (!dir) {
@@ -567,9 +704,13 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
         }
         if (!dir && c.interactive) {
           // One question: a name starts a local game; owner/name is a GitHub repo, cloned here.
-          const t = (await d.ask("Name your game (a local game), or give its GitHub repo as owner/name: ")).trim();
-          if (REPO_SPEC.test(t) && !SKIP_DOTS(t) && t.includes("/")) (a.github = t), (dir = await cloneGame(c, t));
-          else (dir = await newWorkspace(c, t || undefined)), (made = true);
+          const t = (await d.ask("Name your game (a local game), or give its GitHub repo as owner/name (one you have, or a new one): ")).trim();
+          if (REPO_SPEC.test(t) && !SKIP_DOTS(t) && t.includes("/")) {
+            a.github = t;
+            // A repo GitHub doesn't have: made, after a yes (it reaches outside: a new repo on their account).
+            if ((await missingOnGitHub(c, t)) && (await confirm(c, `${t} isn't on GitHub. Create it (private) and start the game in it?`, true))) dir = await createGame(c, t, false);
+            else dir = await cloneGame(c, t);
+          } else (dir = await newWorkspace(c, t || undefined)), (made = true);
         }
       }
       if (!dir) return say("Name the game: --new-workspace --name NAME for a local game, or --github OWNER/NAME for one on GitHub (or --repo PATH for a checkout you have).");
@@ -600,6 +741,7 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       }
       writeHubJson(c.configFile, a);
       say(`Wrote ${c.configFile}`);
+      await (await import("./import/hook.ts")).importForSetup(c.configFile, d.run, say);
       return;
     }
     case "service": {
@@ -614,10 +756,20 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       // Whoever runs setup on the host owns the studio: their login, when this computer is signed in to the tailnet as them.
       const me = (await thisComputer(c))?.login;
       if (a.people === undefined && me) a.people = { [me]: "owner" };
-      else if (a.people === undefined && c.interactive) {
-        // This computer's login isn't known (it is tagged, or Tailscale isn't signed in here): ask whose studio it is.
-        const t = (await d.ask("Your Tailscale login, as the studio's owner (like you@example.com): ")).trim();
-        if (t) a.people = { [validLogin(t)]: "owner" as Role };
+      else if (a.people === undefined) {
+        // This computer can't say whose it is (tagged, or no Tailscale here): whoever approved the studio's sign-in owns
+        // it. The studio is up by now, so it takes them at once. They go in the studio's own list only, never in these
+        // answers (ggd host up merges those back in), and the step is kept as chosen: a later run never adds them back.
+        const { owner } = await studioOwnerOf(c);
+        if (owner) {
+          try {
+            await d.host.people(["add", owner, "owner"], { config: c.configFile }, { out: () => {} });
+          } catch (e) {
+            return say(`Couldn't add ${owner} as the studio's owner (${firstLine((e as Error).message) || "failed"}): ggd host people add ${owner} owner`);
+          }
+          st.marks.people = "done";
+          say(`${owner} approved the studio's sign-in, so they own it. Not them? ggd host people remove ${owner}. Add co-devs any time: ggd host people add LOGIN ROLE`);
+        }
       }
       if (a.people && me && a.people[me] === "owner" && Object.keys(a.people).length === 1) say(`You (${me}) are the studio's owner. Add co-devs any time: ggd host people add LOGIN ROLE`);
       if (a.people && !Object.keys(a.people).length) st.marks.people = "done";
@@ -662,42 +814,28 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
     case "host-up": {
       const people = serializePeople(a.people ?? {});
       const devices = Object.entries(a.devices ?? {}).map(([t, l]) => `${t}=${l}`).join(",");
-      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), noOpen: o.noOpen === true || !c.interactive };
+      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), ...(o.engine ? { engine: o.engine } : {}), ...(o.allowWsl ? { allowWsl: true } : {}), noOpen: o.noOpen === true || !c.interactive };
       const rc = await d.host.up(ho, { out: (l) => (say(l), c.noteUrls(l)), tty: c.interactive });
-      if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or Docker): ggd host status says what is left, and running setup again carries on.");
+      if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or the container engine): ggd host status says what is left, and running setup again carries on.");
       return;
     }
-    case "github-invites":
-      return githubInvites(c);
     case "tailscale-policy":
       return tailscalePolicy(c);
-    case "tailscale-share": {
-      const host = hostName(c);
-      say(`Bring each co-dev in with an invite link, which also learns their exact Tailscale login: ggd host invite ROLE${a.github ? " --github GHUSER" : ""} [--email ADDR] [--tailscale-api-key-file PATH]. It prints the one line to send them.`);
-      say(`Or share the machine "${host}" by hand: Tailscale admin console > Machines > ${host} > Share (their email), or the "Share" action in the Tailscale app. They accept from the email Tailscale sends, and you add their login with ggd host people add.`);
-      if (c.interactive && (await confirm(c, "Have you shared it with everyone?"))) st.marks["tailscale-share"] = "done";
-      else say("When it is done: ggd setup --done tailscale-share");
-      return;
-    }
     case "agent":
       return agentStep(c);
     case "finish": {
       const rc = await d.host.status({ config: c.configFile }, { out: say });
-      const hs = readState(hostDir(d.env, d.home));
-      const name = hostName(c);
-      const line = coDevLine(c);
-      say("");
-      say("Send each co-dev this line (it installs GlassGames and walks them through joining):");
-      say(`  ${line}`);
-      const none = Object.keys(hs.people).length ? "" : " (none sent yet: add people first)";
-      if (!tagsOf(c).length) {
-        // An ordinary studio on the tailnet: the line is all; a GitHub game also needs the person on its repo.
-        if (a.github) say(`They also need access to ${a.github} on GitHub (ggd setup --invite-github, or invite them there).`);
-      } else if (a.github) say(`They need the Tailscale share and the GitHub invite${none}. An invite link does both: ggd host invite ROLE --github GHUSER prints the line with it.`);
-      else say(`They need the Tailscale share${none}; the game comes to them through the studio, with no GitHub. An invite link brings the share: ggd host invite ROLE prints the line with it.`);
-      for (const i of hs.invites ?? []) say(`Pending invite: ${i.role}${i.email ? ` for ${i.email}` : ""}${i.github ? ` (GitHub ${i.github})` : ""}, sent ${i.created.slice(0, 10)} (ggd host invite list; revoke ID)`);
-      if (rc === 0) st.marks.finish = "done";
-      else say("The studio isn't healthy yet (above): run setup again once it is.");
+      if (rc === 0) {
+        st.marks.finish = "done";
+        const name = hostName(c);
+        say("");
+        say(`Your studio is ready: ${name} (ssh studio@${name}).`);
+        say("Invite people from the Studio Manager's Invites page, or ask your coding agent.");
+      } else say("The studio isn't healthy yet (above): run setup again once it is.");
+      if (needsStandUp(a.repo)) {
+        say("");
+        say(`The game is empty, and your coding agent stands it up with you: open the studio (ggd open) and start your agent beside it, or run it in ${a.repo}. It starts from AGENTS.md.`);
+      }
       return;
     }
   }
@@ -724,7 +862,7 @@ export function gameFolderName(typed: string): string {
   return typed.trim().replace(/[^\w.-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "").slice(0, 60);
 }
 
-async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
+export async function newWorkspace(c: GameCtx, wanted?: string): Promise<string> {
   const { d, say } = c;
   const named = wanted !== undefined ? gameFolderName(wanted) : "";
   if (wanted !== undefined && wanted.trim() && !named) throw new Error(`"${wanted.trim().slice(0, 60)}" isn't a usable name for a game's folder: use letters, digits, dots and dashes`);
@@ -740,6 +878,17 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
     }
     throw new Error(`${dir} is already there and isn't a game folder: pick another name`);
   }
+  await stageGame(c, dir, name);
+  say(`Started a new local workspace: ${dir}`);
+  return dir;
+}
+
+/**
+ * A new game's folder: a git repo with the starter files (src/stage.ts: a README, .gitignore, and the brief the person's
+ * agent stands the game up from) and a first commit, since the shared studio mirrors a repo's commits.
+ */
+async function stageGame(c: GameCtx, dir: string, name: string): Promise<void> {
+  const { d } = c;
   fs.mkdirSync(dir, { recursive: true });
   const git = async (args: string[]) => {
     const r = await d.run("git", ["-C", dir, ...args], { timeoutMs: 30_000 });
@@ -748,10 +897,12 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
   };
   try {
     await git(["init", "--quiet", "-b", "main"]);
-    fs.writeFileSync(path.join(dir, "README.md"), `# ${name}\n\nA GlassGames workspace: the game's files go here.\n`);
-    // What a game folder shouldn't share: secrets, and engines' and editors' build output and caches.
-    fs.writeFileSync(path.join(dir, ".gitignore"), ["# Secrets", ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "", "# Build output and caches", "bin/", "obj/", "build/", "Build/", "Builds/", "Library/", "Temp/", "Logs/", ".godot/", "node_modules/", "dist/", "", "# This computer's own", ".DS_Store", "Thumbs.db", "*.swp", ".vs/", ".idea/", ""].join("\n"));
-    await git(["add", "README.md", ".gitignore"]);
+    const files = starterFiles(name);
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), text);
+    }
+    await git(["add", "--", ...Object.keys(files)]);
     // The person's own git name and email when they have both; GlassGames' for this first commit otherwise. A signing
     // setting (commit.gpgsign) isn't for this commit: it would wait on a key or a passphrase.
     const has = async (k: string) => (await d.run("git", ["-C", dir, "config", k], { timeoutMs: 10_000 })).ok;
@@ -762,12 +913,56 @@ async function newWorkspace(c: Ctx, wanted?: string): Promise<string> {
     fs.rmSync(dir, { recursive: true, force: true });
     throw e;
   }
-  say(`Started a new local workspace: ${dir}`);
+}
+
+/** The GitHub CLI is signed in and says GitHub has no such repo (not: it can't tell). */
+async function missingOnGitHub(c: Ctx, repo: string): Promise<boolean> {
+  if (!(await c.d.run("gh", ["auth", "status"], { timeoutMs: 20_000 })).ok) return false;
+  const r = await c.d.run("gh", ["repo", "view", repo, "--json", "name"], { timeoutMs: 30_000 });
+  return !r.ok && /Could not resolve to a Repository/i.test(r.err);
+}
+
+/**
+ * A new game on GitHub: started in ~/GlassGames/NAME as a local one is (the starter files and the agent's brief), then
+ * made on GitHub from that folder and pushed to it (gh repo create --source --push), so the repo is never empty.
+ */
+export async function createGame(c: GameCtx, repo: string, pub: boolean, description?: string): Promise<string> {
+  const { d, say } = c;
+  const name = repo.split("/")[1];
+  const dir = path.join(d.home, "GlassGames", gameFolderName(name) || "game");
+  const origin = async () => ((await isGit(c, dir)) ? await d.run("git", ["-C", dir, "remote", "get-url", "origin"], { timeoutMs: 10_000 }) : undefined);
+  if (fs.existsSync(dir)) {
+    // Run again: the game made last time, its origin the repo; pushed now if that push didn't finish.
+    const o = await origin();
+    if (!o?.ok || githubOf(o.out)?.toLowerCase() !== repo.toLowerCase()) throw new Error(`${dir} is already there and isn't ${repo}'s game: pick another name, or move it aside`);
+    // Pushed only to the empty repo the last run made: anything already on GitHub is the team's, left to ggd sync.
+    if (!(await d.run("git", ["-C", dir, "rev-parse", "--abbrev-ref", "@{upstream}"], { timeoutMs: 10_000 })).ok) {
+      const empty = await d.run("gh", ["repo", "view", repo, "--json", "isEmpty", "--jq", ".isEmpty"], { timeoutMs: 30_000 });
+      if (empty.ok && empty.out.trim() === "true") {
+        const p = await d.run("git", ["-C", dir, "push", "--quiet", "-u", "origin", "HEAD"], { timeoutMs: 600_000 });
+        if (!p.ok) throw new Error(`Couldn't push the game to ${repo}: ${firstLine(p.err) || "failed"}`);
+      }
+    }
+    say(`The game's checkout: ${dir}`);
+    return dir;
+  }
+  if (!(await d.run("gh", ["auth", "status"], { timeoutMs: 20_000 })).ok) throw new Error(`Making ${repo} on GitHub needs the GitHub CLI signed in: gh auth login`);
+  if ((await d.run("gh", ["repo", "view", repo, "--json", "name"], { timeoutMs: 30_000 })).ok) throw new Error(`${repo} is already on GitHub: bring it with --github ${repo}`);
+  await stageGame(c, dir, name);
+  const r = await d.run("gh", ["repo", "create", repo, pub ? "--public" : "--private", ...(description ? ["--description", description] : []), "--source", dir, "--remote", "origin", "--push"], { timeoutMs: 600_000 });
+  if (!r.ok) {
+    // Not made: the folder goes too, so the next run starts whole. Made (gh had set origin) but not pushed: the folder
+    // stays, and the next run pushes it.
+    const made = (await origin())?.ok === true;
+    if (!made) fs.rmSync(dir, { recursive: true, force: true });
+    throw new Error(`Couldn't make ${repo} on GitHub: ${firstLine(r.err) || "failed"}${made ? " (the repo was made: run setup again to push the game to it)" : ""}`);
+  }
+  say(`Made ${repo} on GitHub (${pub ? "public" : "private"}) and started the game in ${dir}, with a brief for your coding agent to stand it up from (AGENTS.md).`);
   return dir;
 }
 
 /** A GitHub game's checkout for the host: ~/GlassGames/NAME, cloned the first time (gh when it's signed in, else git). */
-async function cloneGame(c: Ctx, repo: string): Promise<string> {
+export async function cloneGame(c: GameCtx, repo: string): Promise<string> {
   const { d, say } = c;
   const dir = path.join(d.home, "GlassGames", gameFolderName(repo.split("/")[1] ?? "") || "game");
   // Run again: the clone made last time, when its origin is that repo; anything else there is left alone.
@@ -860,6 +1055,8 @@ interface ThisComputer {
   tags: string[];
   /** How many other machines on the tailnet carry any of these tags. */
   peersWithTags: (tags: string[]) => number;
+  /** The tailnet it is on (its MagicDNS suffix, which no two tailnets share). */
+  tailnet?: string;
 }
 async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
   const ts = await tailscale(c, ["status", "--json"]);
@@ -867,8 +1064,9 @@ async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
   const stopped: ThisComputer = { running: false, tags: [], peersWithTags: () => 0 };
   const tagsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase()) : []);
   try {
-    const j = JSON.parse(ts.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }>; Peer?: Record<string, { Tags?: unknown }> };
+    const j = JSON.parse(ts.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }>; Peer?: Record<string, { Tags?: unknown }>; CurrentTailnet?: { MagicDNSSuffix?: string } };
     if (j.BackendState !== "Running" || !j.Self) return stopped;
+    const tailnet = j.CurrentTailnet?.MagicDNSSuffix?.toLowerCase();
     const tags = tagsOf(j.Self.Tags);
     const peers = Object.values(j.Peer ?? {}).map((p) => tagsOf(p?.Tags));
     const login = tags.length ? undefined : j.User?.[String(j.Self.UserID)]?.LoginName;
@@ -877,10 +1075,44 @@ async function thisComputer(c: Ctx): Promise<ThisComputer | undefined> {
       tags,
       peersWithTags: (want) => peers.filter((pt) => pt.some((t) => want.includes(t))).length,
       ...(login && /^[^\s,=:]{1,100}$/.test(login) ? { login: login.toLowerCase() } : {}),
+      ...(tailnet ? { tailnet } : {}),
     };
   } catch {
     return stopped;
   }
+}
+
+/**
+ * Who the running studio's own machine belongs to: whoever approved its sign-in, and the tailnet they signed it in to.
+ * Undefined when the studio isn't signed in, or is tagged (a tagged machine belongs to no person).
+ */
+async function studioSignIn(c: Ctx): Promise<{ login: string; tailnet?: string } | undefined> {
+  const r = await c.d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 });
+  if (!r.ok) return undefined;
+  try {
+    const j = JSON.parse(r.out) as { BackendState?: string; Self?: { Tags?: unknown; UserID?: number }; User?: Record<string, { LoginName?: string }>; CurrentTailnet?: { MagicDNSSuffix?: string } };
+    if (j.BackendState !== "Running" || !j.Self || (Array.isArray(j.Self.Tags) && j.Self.Tags.length)) return undefined;
+    const login = j.User?.[String(j.Self.UserID)]?.LoginName?.toLowerCase();
+    if (!login || !/^[^\s,=:]{1,100}$/.test(login) || login === "tagged-devices") return undefined;
+    const tailnet = j.CurrentTailnet?.MagicDNSSuffix?.toLowerCase();
+    return { login, ...(tailnet ? { tailnet } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The studio's owner for a host computer that can't say whose it is (tagged, or no Tailscale): whoever approved the
+ * studio's sign-in, but only when they signed it in to this computer's own tailnet. A sign-in link that reached someone
+ * else (a pasted log, a shared screen) would otherwise make them the owner (found in review, 2026-12-13). With no
+ * tailnet on this computer to compare, the approver is trusted.
+ */
+async function studioOwnerOf(c: Ctx): Promise<{ owner?: string; otherTailnet?: string }> {
+  const s = await studioSignIn(c);
+  if (!s) return {};
+  const mine = (await thisComputer(c))?.tailnet;
+  if (mine && s.tailnet && mine !== s.tailnet) return { otherTailnet: s.tailnet };
+  return { owner: s.login };
 }
 
 /** The tagged devices that count as a person: what `ggd host devices` kept, else the owner's hub.json. */
@@ -924,44 +1156,8 @@ function tagsOf(c: Ctx): string[] {
   return fromFlag ?? hs.tags ?? cfgTags ?? [];
 }
 
-// GitHub: one collaborator invite per person, each with its own yes.
-async function githubInvites(c: Ctx): Promise<void> {
-  const { o, d, a, st, say } = c;
-  const who = everyone(c);
-  for (const login of invitees(who)) {
-    if (st.marks[`invited:${login}`] === "done") continue;
-    let user = a.githubUsers?.[login] ?? (login.endsWith("@github") ? login.slice(0, -7) : undefined);
-    if (!user && c.interactive) {
-      const t = await d.ask(`GitHub username for ${login} (empty to skip): `);
-      if (t) {
-        if (!GH_USER.test(t)) {
-          say(`"${t.slice(0, 40)}" isn't a GitHub username.`);
-          continue;
-        }
-        user = t;
-        (a.githubUsers ??= {})[login] = t;
-      }
-    }
-    if (!user || !GH_USER.test(user)) {
-      say(`${login}: no GitHub username known (--github-users ${login}=NAME).`);
-      continue;
-    }
-    const permission = githubPermission(who[login]) ?? "push";
-    const approved = c.interactive ? await confirm(c, `Invite ${user} (${login}) to ${a.github} on GitHub with ${permission} access?`) : o.inviteGithub === true;
-    if (!approved) {
-      say(c.interactive ? `Skipped ${user}.` : `${user}: not invited (outward: pass --invite-github to send it).`);
-      continue;
-    }
-    const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", a.github!, user, permission);
-    if (r.ok) {
-      st.marks[`invited:${login}`] = "done";
-      say(`Invited ${user} to ${a.github} (${permission}). GitHub emails them; they accept it there.`);
-    } else say(`${user}: GitHub refused the invite (${firstLine(r.err) || "failed"}).`);
-  }
-}
-
 async function copyToClipboard(c: Ctx, text: string): Promise<boolean> {
-  const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
+  const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : c.d.platform === "win32" ? [[winTool("clip.exe", c.d.env), []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
   for (const [bin, args] of tools) if ((await c.d.run(bin, args, { input: text, timeoutMs: 5000 })).ok) return true;
   return false;
 }
@@ -981,7 +1177,7 @@ async function tailscalePolicy(c: Ctx): Promise<void> {
     c.noteUrls(POLICY_PAGE);
     if (c.interactive) {
       if (await copyToClipboard(c, lines.join("\n"))) say("(The lines are on your clipboard.)");
-      if (!o.noOpen) await d.run(d.platform === "darwin" ? "open" : "xdg-open", [POLICY_PAGE], { timeoutMs: 10_000 });
+      if (!o.noOpen) await d.run(...openCommand(d.platform, POLICY_PAGE, d.env), { timeoutMs: 10_000 });
       if (await confirm(c, "Have you added them?")) st.marks["tailscale-policy"] = "done";
     } else say("Once added: ggd setup --done tailscale-policy   (or give --tailscale-api-key-file PATH --apply-tailscale-policy)");
   };
@@ -1040,10 +1236,10 @@ async function tailscalePolicy(c: Ctx): Promise<void> {
 async function agentStep(c: Ctx): Promise<void> {
   const { o, d, say } = c;
   say(`For the plugin (the setup command, the MCP server and the guide) in Claude Code: /plugin marketplace add ${PLUGIN_MARKETPLACE}   then   /plugin install glassgames@glassgames`);
-  say("(With the plugin installed you don't need the next step: pass --no-agent.)");
+  say("(With the plugin installed you don't need the next step; to leave it for later, pass --no-agent.)");
   const argv = ["mcp", "add", "--scope", "user", "glassgames", "--", d.ggd, "mcp"];
   const approved = c.interactive ? await confirm(c, `Run: claude ${argv.join(" ")} ?`) : o.addClaudeMcp === true;
-  if (!approved) return say(c.interactive ? "Not added." : "Not added (outward: pass --add-claude-mcp).");
+  if (!approved) return say(c.interactive ? "Not added." : "Not added: this step is optional, and changes your own Claude config, so it waits for your yes (--add-claude-mcp, or the Studio Manager's \"Connect your coding agent\" card).");
   const r = await d.run("claude", argv, { timeoutMs: 30_000 });
   say(r.ok ? "Added the glassgames MCP server to Claude Code." : `claude mcp add failed (${firstLine(r.err) || "error"}).`);
 }
@@ -1052,13 +1248,46 @@ async function agentStep(c: Ctx): Promise<void> {
 
 async function joinAction(c: Ctx, id: string): Promise<void> {
   const { o, d, a, st, say } = c;
+  /** An invite code's knock on the studio's door, then the wait for the host's answer; whether they let you in. */
+  const knockAndWait = async (): Promise<boolean> => {
+    const remote = studioRemote(c);
+    if (!a.joinToken || !TOKEN.test(a.joinToken)) return false;
+    const knockOnce = async () => {
+      const k = await d.run("ssh", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", remote, "join", a.joinToken!], { timeoutMs: 30_000 });
+      return /^(waiting [0-9A-Z]{4}|approved (viewer|dev|owner)|denied|invalid)$/m.exec(k.out)?.[0] ?? "invalid";
+    };
+    let answer = await knockOnce();
+    if (answer.startsWith("waiting")) {
+      const check = answer.split(" ")[1];
+      say(`Asked your host to let you in. If they ask, your check is ${check}.`);
+      if (o.noWait) return (say("Run this again once they have approved you (or ggd join CODE again)."), false);
+      say("Waiting for them to approve you (up to 10 minutes)...");
+      const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      for (let tries = 0; answer.startsWith("waiting") && tries < 120; tries++) {
+        await sleep(5_000);
+        answer = await knockOnce();
+      }
+    }
+    if (answer.startsWith("approved")) {
+      st.marks.approval = "ok";
+      delete a.joinToken;
+      say(`Your host let you in, as ${answer.split(" ")[1]}.`);
+      return true;
+    }
+    if (answer.startsWith("waiting")) return (say("Your host hasn't answered yet: run this again once they have approved you."), false);
+    // A final answer: the token is no use any more.
+    delete a.joinToken;
+    if (answer === "denied") return (say("Your host turned this request down. Ask them for a new code if that was a mistake."), false);
+    return (say("The studio doesn't take that code any more (used, expired or revoked): ask your host for a new one."), false);
+  };
+
   switch (id) {
     case "tailscale": {
       const r = await tailscale(c, ["up", "--timeout=5s"], 20_000);
       c.noteUrls(`${r.out}\n${r.err}`);
       if (c.urls.length) {
         say("Sign Tailscale in: open the link, then run setup again.");
-        if (c.interactive && !o.noOpen) await d.run(d.platform === "darwin" ? "open" : "xdg-open", [c.urls[0]], { timeoutMs: 10_000 });
+        if (c.interactive && !o.noOpen) await d.run(...openCommand(d.platform, c.urls[0], d.env), { timeoutMs: 10_000 });
       } else say("Tailscale isn't signed in: sign in from its app or run tailscale up, then run setup again.");
       return;
     }
@@ -1107,7 +1336,7 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       const url = a.invite!;
       say("Accept the studio's invite: it shares the studio's machine with you.");
       if (c.interactive) {
-        const opened = o.noOpen ? false : (await d.run(d.platform === "darwin" ? "open" : "xdg-open", [url], { timeoutMs: 10_000 })).ok;
+        const opened = o.noOpen ? false : (await d.run(...openCommand(d.platform, url, d.env), { timeoutMs: 10_000 })).ok;
         if (!opened) {
           say("Open this link in your browser and accept it:");
           c.noteUrls(url);
@@ -1121,6 +1350,11 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       }
       return;
     }
+    case "approval": {
+      if (!a.joinToken) return say("No invite code: your host adds you by your Tailscale login.");
+      await knockAndWait();
+      return;
+    }
     case "ssh-check": {
       const remote = studioRemote(c);
       if (!HOST_NAME.test(a.host ?? "") || !isRemote(remote)) throw new Error(`"${a.host}" isn't a machine name on the tailnet`);
@@ -1129,10 +1363,20 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       // This check asks for no terminal, so the studio's door, having let the person in by their Tailscale login, says
       // the studio needs one and stops: that is the answer wanted (seen from a Windows PC against a real door,
       // 2026-12-11; a fake ssh had hidden it). Anyone not on its list hears so instead, before any studio starts.
+      if (NOT_LISTED.test(text) && a.joinToken && TOKEN.test(a.joinToken)) {
+        if (await knockAndWait()) {
+          st.marks["ssh-check"] = "ok";
+          return say(`${remote} answers.`);
+        }
+        return;
+      }
       if (NOT_LISTED.test(text)) return say(`${remote} let you in over Tailscale, but you're not on the studio's list: send the host your Tailscale login, for them to add (ggd host people add LOGIN dev).`);
       if (r.ok || (r.code === 2 && STUDIO_ANSWERED.test(text))) {
         st.marks["ssh-check"] = "ok";
-        return say(`${remote} answers.`);
+        say(`${remote} answers.`);
+        const newer = studioNewerNote(text, version());
+        if (newer) say(newer);
+        return;
       }
       const links = urlsIn(text);
       if (links.length || /check|authenticat|browser/i.test(r.err)) {

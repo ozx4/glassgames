@@ -9,10 +9,17 @@
   GlassGames tile in a Downloads folder or on a desktop, a GlassGames splash while it starts, and the tile again beside
   its one entry in Apps & features (the MSI's own entry is hidden under it).
 
+  The Studio Manager's purchase page needs Microsoft's WebView2 runtime. When this PC has none (no Evergreen runtime in
+  HKLM, in the 32-bit view of HKLM, or in HKCU), the setup installs Microsoft's own Evergreen bootstrapper first, silently,
+  before the MSI. build-setup.sh downloads that bootstrapper at build time from Microsoft's official link
+  (https://go.microsoft.com/fwlink/p/?LinkId=2124703), checks that Windows trusts its signature and that it is
+  Microsoft's, and prints its SHA-256 in the build log. The bootstrapper is Microsoft's, redistributable under their terms,
+  and is never uninstalled with GlassGames (other programs use the runtime).
+
   It installs per user like the MSI, with no administrator prompt. The UpgradeCode never changes: it is how a newer
   GlassGames Setup finds and replaces this one.
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <Bundle Name="GlassGames" Manufacturer="Drycraf, Inc." Version="$(Version)" UpgradeCode="be009e58-365d-491a-afb2-fa5b6957eba7"
           IconSourceFile="glassgames.ico" SplashScreenSourceFile="splash.bmp"
           AboutUrl="https://glassgames.dev" HelpUrl="https://github.com/ozx4/glassgames" DisableModify="yes">
@@ -20,7 +27,16 @@
     <BootstrapperApplication>
       <bal:WixInternalUIBootstrapperApplication />
     </BootstrapperApplication>
+    <!-- Where the WebView2 runtime says it is installed: the version ("pv") under Microsoft's client id. -->
+    <util:RegistrySearch Id="Wv2Hklm64" Root="HKLM" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Value="pv" Variable="WV2_HKLM64" Bitness="always64" />
+    <util:RegistrySearch Id="Wv2Hklm32" Root="HKLM" Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Value="pv" Variable="WV2_HKLM32" Bitness="always64" />
+    <util:RegistrySearch Id="Wv2Hkcu" Root="HKCU" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Value="pv" Variable="WV2_HKCU" Bitness="always64" />
     <Chain>
+      <!-- Microsoft's Evergreen bootstrapper (MicrosoftEdgeWebview2Setup.exe, put here by build-setup.sh), for the person only:
+           it installs the runtime for this user without an administrator prompt (or machine-wide when run as one). -->
+      <ExePackage Id="WebView2" SourceFile="MicrosoftEdgeWebview2Setup.exe" Name="MicrosoftEdgeWebview2Setup.exe" PerMachine="no" Permanent="yes" Cache="remove"
+                  InstallArguments="/silent /install" UninstallArguments=""
+                  DetectCondition="(WV2_HKLM64 &lt;&gt; &quot;&quot; AND WV2_HKLM64 &lt;&gt; &quot;0.0.0.0&quot;) OR (WV2_HKLM32 &lt;&gt; &quot;&quot; AND WV2_HKLM32 &lt;&gt; &quot;0.0.0.0&quot;) OR (WV2_HKCU &lt;&gt; &quot;&quot; AND WV2_HKCU &lt;&gt; &quot;0.0.0.0&quot;)" />
       <MsiPackage SourceFile="ggd-win-x64.msi" />
     </Chain>
   </Bundle>

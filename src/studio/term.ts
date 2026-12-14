@@ -146,9 +146,34 @@ export function fitZoom(caps: Caps, r: Region, w: number, h: number, max = 16): 
   return Math.max(1, Math.min(max, Math.floor(Math.min(areaW / w, areaH / h))));
 }
 
+/**
+ * The picture, shrunk (by averaging) so it fits `maxW` by `maxH` pixels, when it is bigger. A picture wider than the pane
+ * would wrap onto the rows below it in a terminal without graphics and paint over the list, so nothing bigger is drawn.
+ */
+export function shrinkToFit(pic: Pic, maxW: number, maxH: number): Pic {
+  const k = Math.max(pic.w / Math.max(1, maxW), pic.h / Math.max(1, maxH));
+  if (k <= 1) return pic;
+  const w = Math.max(1, Math.floor(pic.w / k));
+  const h = Math.max(1, Math.floor(pic.h / k));
+  const rgb = new Uint8Array(w * h * 3);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.floor((y * pic.h) / h);
+    const y1 = Math.max(y0 + 1, Math.floor(((y + 1) * pic.h) / h));
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.floor((x * pic.w) / w);
+      const x1 = Math.max(x0 + 1, Math.floor(((x + 1) * pic.w) / w));
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { const o = (yy * pic.w + xx) * 3; r += pic.rgb[o]; g += pic.rgb[o + 1]; b += pic.rgb[o + 2]; n++; }
+      rgb.set([Math.round(r / n), Math.round(g / n), Math.round(b / n)], (y * w + x) * 3);
+    }
+  }
+  return { w, h, rgb };
+}
+
 /** Escape codes that draw a picture centered in a region (clearing what was there). */
 export function picture(caps: Caps, r: Region, pic: Pic | undefined, id: number, cache?: Map<string, Buffer>, key?: string): string {
   if (!pic) return caps.kitty ? kittyDelete(id) : clearRegion(r);
+  pic = shrinkToFit(pic, caps.kitty ? r.cols * caps.cellW : r.cols, caps.kitty ? r.rows * caps.cellH : r.rows * 2);
   if (caps.kitty) {
     let bytes = key ? cache?.get(key) : undefined;
     if (!bytes) {

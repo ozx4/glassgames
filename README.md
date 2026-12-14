@@ -6,25 +6,62 @@
   <a href="https://glassgames.dev"><b>glassgames.dev</b></a>&emsp;
   <a href="https://github.com/ozx4/glassgames/releases/latest">Download</a>&emsp;
   <a href="docs/hosting.md">Host a studio</a>&emsp;
-  <a href="docs/joining.md">Join one</a>
+  <a href="docs/joining.md">Join one</a>&emsp;
+  <a href="docs/agents.md">For coding agents</a>&emsp;
+  <a href="https://glassgames.dev/llms.txt">llms.txt</a>
 </p>
 
-A terminal studio for small teams that make games together. Open it in a terminal and see the tasks and who holds
-them, the team's ideas and bugs, and a running game, all in one place. Host one studio, and your co-devs join it over
-SSH on your Tailscale network. Everyone sees the same thing at once, while each person's coding agent works on their
-own computer. The game can live on GitHub, or stay on your computer and be shared through the studio.
+# GlassGames: the indie game studio for coding agents
 
-Art is optional. The studio opens with no art source. Give it one with `--asset-command` (a command in your game's
-repo that prints its art) and the art tabs light up, showing the art as the game's own code
-draws it.
+GlassGames is the de facto collaborative environment for indie game studios that build with coding agents. It's more
+than an MCP slapped onto a game engine: it's a studio for teams building at scale with coding agents who don't have the
+budget for an enterprise studio.
+
+It is a terminal studio for collaborative game development. Open it and see the tasks and who holds them, the team's
+ideas and bugs, and a running game, all in one place. Host one studio, and your co-devs join it over SSH on your
+Tailscale network. Everyone sees the same thing at once, while each person's coding agent (Claude Code, Codex, Gemini
+CLI, OpenCode and others) works on their own computer, with an [MCP server](docs/agents.md) built in. The game can live
+on GitHub, or stay on your computer and be shared through the studio.
+
+Art is optional. A game that already exists is imported automatically: `ggd games import` reads its repo and fills the
+studio with its name, commands, images, fonts, audio and 3D models, and its checklists, roadmap and GitHub issues as tasks
+and phases, without overwriting anything you set. Give the studio your own art with `--asset-command` (a command in
+your game's repo that prints its art) and the art tabs show the art as the game's own code draws it.
 
 GlassGames is published by Drycraf, Inc. under the Apache-2.0 license. Site: glassgames.dev. Command: `ggd`.
-Status: an early release, 0.2.0.
+Status: an early release, 0.3.0.
 
 <p align="center">
   <img src="docs/media/studio-workspace.png" width="100%" alt="The GlassGames workspace: a coding agent on the left making the grunts flinch when hit, the shared studio on the right showing that task held by its owner with an estimate, and the team's activity and ideas below">
   <br><sub>Your agent works in your clone on the left. The studio your team shares is on the right, and its activity below.</sub>
 </p>
+
+## For coding agents
+
+GlassGames is built to be driven by a coding agent, not only used next to one. If you are an agent, or you work for
+someone who runs one, start here.
+
+- **Install and set up.** `curl -fsSL https://glassgames.dev/install.sh | sh -s -- --no-setup` installs `ggd` (on
+  Windows, the PowerShell installer under [Install and set up](#install-and-set-up)). Then `ggd skill show` prints the
+  full guide for setting up and using GlassGames, and `ggd setup status --json` lists each step and the command that
+  does it.
+- **Claude Code plugin.** `/plugin marketplace add ozx4/glassgames`, then `/plugin install glassgames@glassgames`, then
+  `/glassgames:setup`. The plugin adds the setup command and registers the MCP server.
+- **MCP server.** `claude mcp add glassgames -- ggd mcp` (any MCP client can run `ggd mcp` over stdio). It lists
+  assets, shows a frame or animation as an image, runs the asset checks, diffs the art between commits, and reads and
+  adds to the Feature Dump. On a host it also has the tools to make an invite and to approve or deny a join request,
+  and those only act on what the person says.
+- **Join a studio by code.** `ggd join CODE --yes`. [The walkthrough for agents](docs/ggd-agents-join.md) is also at
+  [glassgames.dev/ggd-agents-join](https://glassgames.dev/ggd-agents-join).
+- **Agents the workspace starts.** The workspace's agent selector offers Claude Code, Codex, Gemini CLI, OpenCode,
+  Antigravity and Hermes, whichever are installed, and remembers a default.
+- **Machine-readable commands.** `ggd task list --json`, `ggd check --json`, `ggd diff --json`, `ggd host status --json`
+  and `ggd setup status --json`.
+
+Everything is in [docs/agents.md](docs/agents.md). For agents working on this codebase itself, read
+[AGENTS.md](AGENTS.md). The site publishes the same for agents:
+[llms.txt](https://glassgames.dev/llms.txt), [llms-full.txt](https://glassgames.dev/llms-full.txt),
+[AGENTS.md](https://glassgames.dev/AGENTS.md) and [ggd-agents-join](https://glassgames.dev/ggd-agents-join).
 
 ## What you need
 
@@ -37,16 +74,17 @@ Optional: a coding agent, a GitHub account for the game, and [Rex](#optional-int
 
 ## You and a friend
 
-1. **You host.** Run `ggd setup --host`. Name a local game, or give a GitHub repo (`owner/name`); run inside a game's
-   git folder, it offers that folder. When setup shows a Tailscale sign-in link, approve the studio's machine in your
-   browser.
-2. **Setup prints one line to send each co-dev.** Add them with `ggd host people add LOGIN ROLE` (or Invite in the
-   Mac app).
+1. **You host.** Run `ggd setup --host`. Name a local game, or give a GitHub repo (`owner/name`): one you have, or a
+   new one setup makes for you. Run inside a game's git folder, it offers that folder. When setup shows a Tailscale
+   sign-in link, approve the studio's machine in your browser. A new game starts empty, with a brief for your coding
+   agent: open the studio, and the agent builds the game with you.
+2. **Invite your co-devs after setup.** Setup invites no one. Use the Studio Manager's Invites page, or ask your coding
+   agent, or run `ggd host invite dev` (add `--github USER` for a game on GitHub).
 3. **They run it**, and both of you run `ggd open`.
 
 Every step can be run again safely: setup skips what is done.
 
-## What it does
+## What GlassGames does for a game studio
 
 - **Shows the art the way the game draws it (optional).** A source is a game repo plus a command that prints its art as a
   [`glassgames/assets@1`](docs/spec/assets-1.md) manifest. Sprites, animations and scenes are rebuilt when the repo
@@ -93,6 +131,40 @@ text.
 There is also a multi-pane **workspace**: your coding agent in the middle, and the studio's views around it. In
 [Rex](#optional-integrations), `ggd workspace open` lays the panes out. In any other terminal it opens the studio right
 there and prints the command for the agent pane.
+
+A workspace window of its own (the Mac app opens one in Rex or tmux when setup is done) holds only the game's panes:
+the layout, and the panes the studio opens (your editor, a worker agent). Any other pane there is closed within a few
+seconds and the layout is put back: a sidecar another tool opens when your agent starts, and also a pane you split by
+hand, so open your own terminals in another window. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json`
+to keep them.
+
+## Your games
+
+One studio holds as many games as you work on. Each game keeps its own tasks and ideas, art sources, mirror (or shared
+repo) and live build; the team sees the games they are on, and switching the game in your own studio moves nobody
+else's. The Mac app's **Games** page (the first section of Manage) shows a card for each: a thumbnail of the game's hero
+resource (an asset or scene from its art; by default its first scene, else its first animation's first frame, else the
+game's initials on graphite), its name, repo and last activity, **Open in studio**, and a settings button.
+
+**Game Settings** are yours alone, per game, kept on your computer (`~/.config/glassgames/games/ID.json`) and apart from
+the studio's own settings in `hub.json`: terminal layout (minimal, standard, verbose) and window (half or full), the
+tab the studio opens on, its color theme (Slate, Midnight, Ember or Moss), your default coding agent with bypass and
+start-by-default, and the hero resource. Anything you leave unset follows your workspace's settings. In the studio,
+`:game` lists the games and `:game NAME` (or Ctrl-G for the next one) switches, starting the studio again on it.
+
+```sh
+ggd games                                    # list them: name, repo, last activity, thumbnail
+ggd games add --folder ~/GlassGames/moon     # or --github OWNER/NAME, --new-github OWNER/NAME (makes the repo), or --new [--name NAME]
+ggd games open moon                          # the workspace on that game, with your settings for it
+ggd games settings moon set theme ember      # layout, window, tab, theme, agent, bypass, default, hero
+ggd games hero moon scene/dome               # the thumbnail's picture (none: back to the default)
+ggd games thumb --refresh                    # draw the thumbnails again (they redraw by themselves when the art changes)
+```
+
+A studio from before this is a list of one game and works as it did. `hub.json` gains a `games` list when you add a
+second; its first game stays the file's own `project` and `github`. Hosting mirrors every game; the shared studio shows
+each game's art, tasks and ideas through the bridge, which keeps the games apart (a co-dev opens one with
+`ggd workspace launch --game ID`). Only the first game's shared repo (a game without GitHub) goes through the studio's door.
 
 ## Install and set up
 
@@ -246,7 +318,7 @@ None of these is required. Each one adds something, and the studio works without
 | **Rex** | A terminal app by Superlogical that can hold the workspace's panes. In it you get real pictures for the art, key-release reporting for smooth movement in the World, and the multi-pane workspace layout. Without it, `ggd open` runs the studio in the current terminal and prints the agent pane's command; the art is drawn in text unless your terminal draws images. |
 | **GitHub, through `gh`** | The GitHub tab and `:bug`, using the GitHub CLI signed in on the host. GlassGames stores no token. Set `"github": "owner/repo"` in `hub.json`. |
 | **GlassWitness and BuildTime** | Two separate Drycraf tools that aren't public yet. GlassWitness can hold the project's tasks (`work.kind: "glasswitness-local"`) beside what earlier agent sessions decided. BuildTime adds time estimates for tasks and phases. Without them the studio keeps its own task list and shows no estimates. |
-| **Claude Code and other coding agents** | The workspace's agent pane starts Claude Code, Codex, Gemini, OpenCode and others if installed. `ggd mcp` is an MCP server, so an agent can list assets, see a frame, check the art, compare commits and use the Feature Dump: `claude mcp add glassgames -- ggd mcp`. |
+| **Claude Code and other coding agents** | The workspace's agent pane starts Claude Code, Codex, Gemini CLI, OpenCode, Antigravity and Hermes if installed. `ggd mcp` is an MCP server, so an agent can list assets, see a frame, check the art, compare commits and use the Feature Dump: `claude mcp add glassgames -- ggd mcp`. |
 
 ## Specs
 
@@ -264,6 +336,7 @@ None of these is required. Each one adds something, and the studio works without
 
 ## Contributing, conduct, license
 
+- [AGENTS.md](AGENTS.md): for coding agents working on this codebase.
 - [CONTRIBUTING.md](CONTRIBUTING.md): sign-off, checks, code style, how to propose a connector or adapter.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - [SECURITY.md](SECURITY.md): report a vulnerability, and the threat model.

@@ -41,6 +41,11 @@ download from the latest GitHub release of ozx4/glassgames, over https only.
 [RELEASE-ARTIFACTS.md](RELEASE-ARTIFACTS.md) says what a release must publish. `GGD_INSTALL_BASE` plus `--pubkey FILE`
 (tests only, local address only, announced as TEST MODE) is how the installer is tested against a local server.
 
+## Update in place
+
+`ggd update` and both apps' Update button take a new version from the latest GitHub release with the same checks as the installers
+(docs/updates.md). A release must carry `release.json` and the predictably named assets: [RELEASE-ARTIFACTS.md](RELEASE-ARTIFACTS.md).
+
 ## Sign (when the credentials exist)
 
 Settings live outside the repo, in `~/.config/glassgames/signing.env` (copy `signing.env.example`, chmod 600): names

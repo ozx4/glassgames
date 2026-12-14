@@ -23,6 +23,30 @@ If you want to host the studio instead, read [hosting.md](hosting.md).
   [README](../README.md#optional-integrations)).
 - Whatever your game needs to build and test on your own computer.
 
+## Join with an invite code
+
+If your host sent you a code like `K7QM-2DXR-9PFA-3HWE`:
+
+```sh
+ggd join K7QM-2DXR-9PFA-3HWE
+```
+
+If you don't have GlassGames yet, this installs it and joins in one go: `curl -fsSL https://glassgames.dev/install.sh |
+sh -s -- --code K7QM-2DXR-9PFA-3HWE`. On Windows, in PowerShell:
+`& ([scriptblock]::Create((irm https://glassgames.dev/install.ps1))) --code K7QM-2DXR-9PFA-3HWE`.
+
+You can also ask your coding agent: "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with
+invite code K7QM-2DXR-9PFA-3HWE". That walkthrough is [ggd-agents-join.md](ggd-agents-join.md).
+
+Here's what `ggd join` does:
+
+1. Looks up the code.
+2. Shows a Tailscale link to accept, if the studio is on another tailnet.
+3. Clones the game.
+4. Asks your host to let you in, and shows a four-character check value: read it to your host if they ask.
+5. Waits for your host to approve you. The code works once and expires (usually after a day); if it's used or expired,
+   ask for a new one.
+
 ## One-time setup: `ggd setup`
 
 The host sends you one line. Run it, and answer setup:

@@ -21,6 +21,8 @@ enum GG {
     static let sage = Color(hex: 0xa9c8bc)
     /// What waits on the person.
     static let amber = Color(hex: 0xd9b56c)
+    /// The engine and membership's accent: warm gold, as the "Warden" half of GlassWarden's wordmark has it.
+    static let gold = Color(hex: 0xf0c15c)
     static let well = Color(hex: 0x0a0a0c)
     /// Ink cut into silver.
     static let engraved = Color(hex: 0x131316)

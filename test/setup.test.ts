@@ -4,15 +4,20 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { STARTER_GUIDES } from "../src/self.ts";
 import type { HostOptions } from "../src/host.ts";
 import type { RunResult } from "../src/host_run.ts";
 import { hostDir, readState, writeState } from "../src/host_state.ts";
 import { githubOf, setupCommand, type SetupDeps, type SetupOptions } from "../src/setup.ts";
 import type { SetupRun } from "../src/setup_run.ts";
+import type { Role } from "../src/config.ts";
 import { complete, FLAGS, plan, STEPS, type Facts } from "../src/setup_steps.ts";
 import { diffLines, getPolicy, mergePolicy, parseStrictPolicy, setPolicy, validatePolicy, type Api, type Fetch } from "../src/setup_tailscale.ts";
 import { skillText } from "../src/skill.ts";
+import { checkSetupOptions, parseArgs, SETUP_OPTIONS } from "../src/cli.ts";
+import { STAND_UP_MARK } from "../src/stage.ts";
 import { INVITE_URL } from "../src/host_invite.ts";
+import { sealInvite } from "../src/host_join.ts";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-setup-"));
 const ok = (out = ""): RunResult => ({ ok: true, out, err: "" });
@@ -26,13 +31,13 @@ test("the host plan: a fresh computer needs the repo first and everything behind
   const steps = plan(host());
   const by = Object.fromEntries(steps.map((s) => [s.id, s]));
   assert.equal(by.repo.status, "needed");
-  assert.match(by.repo.command!, /ggd setup --host --yes --only repo --new-workspace --name NAME   \(or --github OWNER\/NAME, or --repo PATH\)/);
+  assert.match(by.repo.command!, /ggd setup --host --yes --only repo --new-workspace --name NAME   \(or --github OWNER\/NAME, --new-github OWNER\/NAME, or --repo PATH\)/);
   assert.equal(by.config.status, "blocked");
   assert.equal(by.service.status, "blocked");
   assert.equal(by["host-up"].status, "blocked");
   assert.equal(by.finish.status, "blocked");
   assert.equal(complete(steps), false);
-  assert.deepEqual(steps.filter((s) => s.outward).map((s) => s.id), ["tailscale-policy", "github-invites", "agent"], "the policy comes before the studio signs in");
+  assert.deepEqual(steps.filter((s) => s.outward).map((s) => s.id), ["tailscale-policy", "agent"], "the policy comes before the studio signs in");
 });
 
 const byIdOf = (f: Facts) => Object.fromEntries(plan(f).map((s) => [s.id, s]));
@@ -42,15 +47,13 @@ test("the host plan moves on as facts arrive, and says what outward steps need",
   const f = host({ answers: { repo: "/g", github: "o/r" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, hostPeople: { ...people }, gh: "ok", claude: true, mcpAdded: false, marks: {} });
   const by = Object.fromEntries(plan(f).map((s) => [s.id, s]));
   for (const id of ["repo", "tasks", "config", "service", "people", "host-up"]) assert.equal(by[id].status, "done", id);
-  assert.equal(by["github-invites"].status, "needed");
-  assert.match(by["github-invites"].detail, /a@github, b@github/, "the owner is not invited");
-  assert.match(by["github-invites"].command!, /--invite-github/);
+  assert.equal(by["github-invites"], undefined, "host setup has no invite steps");
   assert.equal(by["tailscale-policy"].status, "skipped", "an untagged studio (the default) needs no tailnet policy");
   assert.match(byIdOf({ ...f, tags: ["tag:glassgames"] })["tailscale-policy"].command!, /--apply-tailscale-policy/, "a tagged one does");
   assert.equal(by.agent.status, "needed");
-  const finished = plan({ ...f, invited: ["a@github", "b@github"], mcpAdded: true, marks: { "tailscale-policy": "done", "tailscale-share": "done" } });
+  const finished = plan({ ...f, mcpAdded: true, marks: { "tailscale-policy": "done" } });
   assert.equal(finished.find((s) => s.id === "finish")!.status, "needed");
-  const all = plan({ ...f, invited: ["a@github", "b@github"], mcpAdded: true, marks: { "tailscale-policy": "done", "tailscale-share": "done", finish: "done" } });
+  const all = plan({ ...f, mcpAdded: true, marks: { "tailscale-policy": "done", finish: "done" } });
   assert.equal(complete(all), true);
 });
 
@@ -86,16 +89,36 @@ test("a ggd without its build context doesn't crash setup: the studio's code is 
   assert.equal(JSON.parse(h.out.join("\n")).steps.find((s: { id: string }) => s.id === "host-up").status, "done");
 });
 
-test("a game without GitHub is local (hub.json is written, invites are left out), gh signed out blocks invites, no claude skips the agent step", () => {
+test("host setup's plan has no invite steps, and the coding-agent step is optional: finish and completion don't wait for it", () => {
+  const ids = (f: Facts) => plan(f).map((s) => s.id);
+  const f = host({ answers: { repo: "/g", github: "o/r" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, hostPeople: { "me@github": "owner", "a@github": "dev", "b@github": "viewer" }, gh: "ok", claude: true, mcpAdded: false, marks: {} });
+  for (const tags of [undefined, ["tag:glassgames"]]) {
+    const have = ids({ ...f, ...(tags ? { tags, marks: { "tailscale-policy": "done" } } : {}) });
+    assert.ok(!have.includes("github-invites") && !have.includes("tailscale-share"), `no invite steps, tags ${tags}`);
+  }
+  assert.ok(!STEPS.some((s) => s.id === "github-invites" || s.id === "tailscale-share"), "not in the steps table either");
+  // The agent step is open, and finish is not held back by it.
+  const steps = plan(f);
+  const by = Object.fromEntries(steps.map((s) => [s.id, s]));
+  assert.equal(by.agent.status, "needed");
+  assert.equal(by.agent.optional, true);
+  assert.equal(by.finish.status, "needed", "finish runs with the agent step still open");
+  assert.equal(complete(steps), false, "finish itself still has to run");
+  const done = plan({ ...f, marks: { finish: "done" } });
+  assert.equal(done.find((s) => s.id === "agent")!.status, "needed");
+  assert.equal(complete(done), true, "setup completes with the agent step still open");
+  // A required step still open blocks finish as before.
+  assert.equal(plan({ ...f, hostEnabled: false }).find((s) => s.id === "finish")!.status, "blocked");
+});
+
+test("a game without GitHub is local (hub.json is written), and no claude skips the agent step", () => {
   const f = host({ answers: { repo: "/g" }, repoIsGit: true, githubKnown: false, config: "missing", hostPeople: { "a@github": "dev" } });
   const local = Object.fromEntries(plan(f).map((s) => [s.id, s]));
   assert.equal(local.config.status, "needed");
   assert.match(local.config.detail, /local/);
   assert.match(local.repo.detail, /local: no GitHub/);
-  assert.equal(local["github-invites"].status, "skipped");
   const g = host({ answers: { repo: "/g", github: "o/r" }, repoIsGit: true, githubKnown: true, config: "ready", hostPeople: { "a@github": "dev" }, gh: "signed-out", claude: false });
   const by = Object.fromEntries(plan(g).map((s) => [s.id, s]));
-  assert.equal(by["github-invites"].status, "blocked");
   assert.equal(by.agent.status, "skipped");
   assert.equal(plan(host({ answers: { tasks: "glasswitness" }, glasswitness: false })).find((s) => s.id === "tasks")!.status, "blocked");
 });
@@ -121,9 +144,14 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
   assert.equal(made.length, 1);
   assert.match(made[0], /^workspace-[0-9a-f]{8}$/);
   const dir = path.join(h.home, "GlassGames", made[0]);
-  assert.match(fs.readFileSync(path.join(dir, "README.md"), "utf8"), /A GlassGames workspace/);
+  assert.match(fs.readFileSync(path.join(dir, "README.md"), "utf8"), /A game made with GlassGames/);
+  // The brief the person's agent stands the game up from: AGENTS.md, which Claude Code takes in through CLAUDE.md.
+  assert.ok(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8").includes(STAND_UP_MARK));
+  assert.equal(fs.readFileSync(path.join(dir, "CLAUDE.md"), "utf8"), "@AGENTS.md\n");
   const git = h.runs.filter((r) => r.cmd === "git" && r.args[1] === dir).map((r) => r.args.slice(2).join(" "));
   assert.ok(git.includes("init --quiet -b main"), git.join(" | "));
+  assert.ok(git.includes(`add -- README.md .gitignore AGENTS.md CLAUDE.md .gemini/settings.json ${STARTER_GUIDES.map((g) => `guides/${g}`).join(" ")}`), "every starter file is in the first commit, the guides included");
+  for (const g of STARTER_GUIDES) assert.ok(fs.readFileSync(path.join(dir, "guides", g), "utf8").startsWith("# "), `guides/${g}`);
   assert.ok(git.some((g) => g.startsWith("-c user.name=GlassGames -c user.email=glassgames@localhost -c commit.gpgsign=false commit")), "no git name of the person's: GlassGames signs the first commit, unsigned");
   assert.match(h.say(), /Game repo: .*workspace-[0-9a-f]{8} \(local\)/, "setup says it stays local");
   const cfg = loadConfig(h.deps.env.GLASSGAMES_CONFIG!);
@@ -138,25 +166,27 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
 
   const report = JSON.parse(h.out.join("\n"));
   const steps = Object.fromEntries(report.steps.map((s: { id: string }) => [s.id, s]));
+  assert.equal(report.standUp, true, "the game isn't stood up yet: the Mac app opens the agent on it");
   // The line for co-devs comes with the report, for the Mac app to show as it is.
   assert.match(report.joinLine, /^curl -fsSL https:\/\/glassgames\.dev\/install\.sh \| sh -s -- --join glassgames --repo studio:workspace-[0-9a-f]{8}$/);
   assert.equal(steps.repo.status, "done");
   assert.equal(steps.config.status, "done");
   assert.equal(steps.service.status, "done");
-  assert.equal(steps["github-invites"].status, "skipped");
+  assert.equal(steps["github-invites"], undefined);
   assert.ok(!h.runs.some((r) => r.cmd === "gh" && r.args[0] === "api"), "no GitHub invite is tried");
   // Nothing asks for a GitHub invite or a GitHub name (found live on 2026-12-12: the share step and the line for co-devs did).
-  assert.equal(steps["tailscale-share"].status, "skipped", "an untagged studio: sharing is no setup step");
+  assert.equal(steps["tailscale-share"], undefined);
   assert.doesNotMatch(h.say(), /GitHub invite|--github GHUSER|admin console|Share \(their email\)/);
 });
 
-test("the line for co-devs of a game without GitHub is the line alone: no Tailscale or GitHub advice", async () => {
+test("finish is a short summary: the studio is ready, where invites live; no line to send, no GitHub or Tailscale advice", async () => {
   let h!: Harness;
   h = harness({ run: workspaceGit(() => h) });
-  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, people: "a@github=dev", done: "tailscale-policy,tailscale-share", noAgent: true, noOpen: true }, h.deps);
-  assert.match(h.say(), /Send each co-dev this line/);
-  assert.match(h.say(), /Send each co-dev this line[^\n]*\n\s+curl -fsSL https:\/\/glassgames\.dev\/install\.sh \| sh -s -- --join glassgames --repo studio:workspace-/);
-  assert.doesNotMatch(h.say(), /Tailscale share|admin console|GitHub invite|--github GHUSER/);
+  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, people: "a@github=dev", done: "tailscale-policy", noAgent: true, noOpen: true }, h.deps);
+  assert.match(h.say(), /Your studio is ready: glassgames \(ssh studio@glassgames\)\./);
+  assert.match(h.say(), /Invite people from the Studio Manager's Invites page, or ask your coding agent\./);
+  assert.match(h.say(), /The game is empty, and your coding agent stands it up with you/, "the empty-game note stays");
+  assert.doesNotMatch(h.say(), /Send each co-dev|Tailscale share|admin console|GitHub invite|--github GHUSER|--invite-github|curl -fsSL/);
 });
 
 test("host, in a terminal: Enter at the game's folder starts a local workspace, with the person's own git name", async () => {
@@ -228,6 +258,97 @@ test("host: a GitHub game with no checkout is cloned under ~/GlassGames, by gh w
   assert.ok(!fs.existsSync(path.join(f.home, "GlassGames", "secret")), "nothing half-cloned");
 });
 
+/**
+ * git and gh as a new GitHub game sees them: gh signed in, GitHub without the repo until gh repo create makes it (then
+ * the folder's origin is it), and git as a new workspace has it.
+ */
+const newRepoRuns = (h: () => Harness, o: { exists?: boolean; signedOut?: boolean; createFails?: "before" | "after-remote"; upstream?: boolean; empty?: boolean } = {}) => {
+  let made = false;
+  return (cmd: string, args: string[]): RunResult | undefined => {
+    if (cmd === "gh" && args[0] === "auth") return o.signedOut ? bad("You are not logged into any GitHub hosts") : ok();
+    if (cmd === "gh" && args[0] === "repo" && args[1] === "view" && args.includes("isEmpty")) return ok(o.empty ? "true\n" : "false\n");
+    if (cmd === "gh" && args[0] === "repo" && args[1] === "view") return o.exists || made ? ok('{"name":"x"}') : bad(`GraphQL: Could not resolve to a Repository with the name '${args[2]}'. (repository)`);
+    if (cmd === "gh" && args[0] === "repo" && args[1] === "create") {
+      if (o.createFails === "before") return bad("HTTP 422: name already exists on this account");
+      made = true;
+      return o.createFails === "after-remote" ? bad("error: failed to push some refs") : ok();
+    }
+    if (cmd === "git" && args.includes("get-url") && args[1].includes(`${path.sep}GlassGames${path.sep}`)) return made || o.upstream !== undefined ? ok("https://github.com/o/star-fall.git\n") : bad("No such remote 'origin'");
+    if (cmd === "git" && args.includes("@{upstream}")) return o.upstream === false ? bad("no upstream configured") : ok("origin/main\n");
+    return workspaceGit(h)(cmd, args);
+  };
+};
+
+test("host --new-github: the game starts in ~/GlassGames/NAME with the agent's brief, then is made on GitHub from it, private unless --public", async () => {
+  let h!: Harness;
+  h = harness({ run: newRepoRuns(() => h) });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, h.deps);
+  const dir = path.join(h.home, "GlassGames", "star-fall");
+  assert.ok(fs.readFileSync(path.join(dir, "AGENTS.md"), "utf8").includes(STAND_UP_MARK), h.say());
+  const gh = h.runs.filter((r) => r.cmd === "gh").map((r) => r.args.join(" "));
+  assert.ok(gh.includes(`repo create o/star-fall --private --source ${dir} --remote origin --push`), gh.join(" | "));
+  assert.ok(h.runs.findIndex((r) => r.cmd === "git" && r.args.includes("commit")) < h.runs.findIndex((r) => r.cmd === "gh" && r.args[1] === "create"), "committed before it goes up: the repo is never empty");
+  assert.match(h.say(), /Made o\/star-fall on GitHub \(private\) and started the game in .*star-fall, with a brief for your coding agent/);
+  assert.match(h.say(), /Game repo: .*star-fall \(GitHub o\/star-fall\)/);
+  // Run again: the game made last time, pushed already: nothing is made twice.
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, h.deps);
+  assert.equal(h.runs.filter((r) => r.cmd === "gh" && r.args[1] === "create").length, 1);
+  let p!: Harness;
+  p = harness({ run: newRepoRuns(() => p) });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", public: true, only: "repo" }, p.deps);
+  assert.ok(p.runs.some((r) => r.cmd === "gh" && r.args.slice(0, 4).join(" ") === "repo create o/star-fall --public"));
+});
+
+test("host --new-github refuses a repo GitHub has, a signed-out GitHub CLI, and leaves no half-made game; a made but unpushed one is pushed the next run", async () => {
+  const fails = async (o: Parameters<typeof newRepoRuns>[1], want: RegExp) => {
+    let h!: Harness;
+    h = harness({ run: newRepoRuns(() => h, o) });
+    assert.equal(await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, h.deps), 1);
+    assert.match(h.say(), want);
+    return h;
+  };
+  let h = await fails({ exists: true }, /o\/star-fall is already on GitHub: bring it with --github o\/star-fall/);
+  assert.ok(!fs.existsSync(path.join(h.home, "GlassGames", "star-fall")), "nothing started");
+  h = await fails({ signedOut: true }, /Making o\/star-fall on GitHub needs the GitHub CLI signed in: gh auth login/);
+  h = await fails({ createFails: "before" }, /Couldn't make o\/star-fall on GitHub: HTTP 422/);
+  assert.ok(!fs.existsSync(path.join(h.home, "GlassGames", "star-fall")), "not made on GitHub: the folder goes too");
+  h = await fails({ createFails: "after-remote" }, /the repo was made: run setup again to push the game to it/);
+  assert.ok(fs.existsSync(path.join(h.home, "GlassGames", "star-fall", "AGENTS.md")), "made: the folder stays for the next run");
+  // The next run: the folder is the repo's game, and the repo on GitHub is still empty, so it is pushed.
+  let r!: Harness;
+  r = harness({ run: newRepoRuns(() => r, { upstream: false, empty: true }) });
+  fs.cpSync(path.join(h.home, "GlassGames"), path.join(r.home, "GlassGames"), { recursive: true });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, r.deps);
+  assert.ok(r.runs.some((x) => x.cmd === "git" && x.args.slice(2).join(" ") === "push --quiet -u origin HEAD"), r.say());
+  assert.ok(!r.runs.some((x) => x.cmd === "gh" && x.args[1] === "create"));
+  // A repo that has the team's work already is never pushed to by setup (ggd sync shares; found in review).
+  let full!: Harness;
+  full = harness({ run: newRepoRuns(() => full, { upstream: false, empty: false }) });
+  fs.cpSync(path.join(h.home, "GlassGames"), path.join(full.home, "GlassGames"), { recursive: true });
+  await setupCommand(undefined, { host: true, yes: true, newGithub: "o/star-fall", only: "repo" }, full.deps);
+  assert.ok(!full.runs.some((x) => x.cmd === "git" && x.args.includes("push")), full.say());
+  // The flags that don't go together.
+  for (const [o, want] of [[{ public: true }, /--public goes with --new-github/], [{ newGithub: "o/a", github: "o/b" }, /give one of them/], [{ newGithub: "o/a/b" }, /--new-github is owner\/name/]] as const) {
+    const b = harness();
+    await assert.rejects(setupCommand(undefined, { host: true, yes: true, only: "repo", ...o }, b.deps), want);
+  }
+});
+
+test("host, in a terminal: owner/name GitHub doesn't have is made after a yes, and a no clones as before", async () => {
+  let y!: Harness;
+  y = harness({ tty: true, answers: ["o/star-fall", ""], run: newRepoRuns(() => y) });
+  y.deps.cwd = y.dir;
+  await setupCommand(undefined, { host: true, only: "repo" }, y.deps);
+  assert.match(y.say(), /o\/star-fall isn't on GitHub\. Create it \(private\) and start the game in it\? \[Y\/n\]/);
+  assert.ok(y.runs.some((r) => r.cmd === "gh" && r.args.slice(0, 4).join(" ") === "repo create o/star-fall --private"), y.say());
+  let n!: Harness;
+  n = harness({ tty: true, answers: ["o/star-fall", "n"], run: newRepoRuns(() => n) });
+  n.deps.cwd = n.dir;
+  await setupCommand(undefined, { host: true, only: "repo" }, n.deps);
+  assert.ok(!n.runs.some((r) => r.cmd === "gh" && r.args[1] === "create"), "a no makes nothing");
+  assert.ok(n.runs.some((r) => r.args.includes("clone")), "it is cloned, as a repo the person has");
+});
+
 test("host, in a terminal: one question; owner/name clones it, a name starts a local game", async () => {
   const gh = harness({ tty: true, answers: ["o/star-fall"], run: cloneRuns({ ghSignedIn: true }) });
   gh.deps.cwd = gh.dir;
@@ -260,6 +381,17 @@ test("join --new-workspace: a local workspace instead of a clone, and the worksp
   assert.equal(steps.clone.detail, dir);
   assert.ok(!h.runs.some((r) => r.cmd === "gh" && r.args[0] === "repo"), "nothing to clone");
   assert.equal(JSON.parse(fs.readFileSync(h.deps.settingsFile, "utf8")).repo, dir);
+});
+
+test("a missing gh: on Windows the installer carries it (so it says to run the installer again), elsewhere it says what fetches it", () => {
+  const j = (platform: NodeJS.Platform): Facts => ({ mode: "join", answers: { host: "glassgames", cloneRepo: "o/r", dir: "/c/r" }, marks: {}, config: "missing", claude: false, tailscale: "ok", hostReachable: true, gh: "missing", platform });
+  const win = plan(j("win32")).find((s) => s.id === "clone")!;
+  assert.equal(win.status, "blocked");
+  assert.match(win.detail, /GlassGames installer carries it/);
+  assert.ok(!win.detail.includes("cli.github.com"), "nobody is sent to download it on Windows");
+  const mac = plan(j("darwin")).find((s) => s.id === "clone")!;
+  assert.match(mac.detail, /ggd deps install gh/);
+  assert.doesNotMatch(mac.detail, /ggd setup --yes/);
 });
 
 test("the join plan: tailscale, the share, the clone, the workspace, the check", () => {
@@ -388,6 +520,7 @@ interface Harness {
   runs: { cmd: string; args: string[] }[];
   hostUps: HostOptions[];
   deviceCalls: string[][];
+  peopleCalls: string[][];
   ensures: number;
   dir: string;
   home: string;
@@ -420,6 +553,9 @@ function harness(o: { tty?: boolean; answers?: string[]; run?: (cmd: string, arg
     if (cmd === "gh" && args[0] === "--version") return ok("gh 2");
     if (cmd === "gh" && args[0] === "auth") return ok();
     if (cmd === "gh") return ok();
+    // What setup looks for before it starts (git's developer tools on a Mac, Tailscale): present, unless a test says otherwise.
+    if (cmd === "/usr/bin/xcode-select" && args[0] === "-p") return ok("/Library/Developer/CommandLineTools\n");
+    if (cmd === "tailscale" && args[0] === "version") return ok("1.0\n");
     if (cmd === "glasswitness") return bad("nope", { missing: true });
     if (cmd === "claude" && args[0] === "--version") return ok("2.1");
     if (cmd === "claude" && args[0] === "mcp" && args[1] === "get") return claudeAdded.v ? ok() : bad("not found");
@@ -433,6 +569,7 @@ function harness(o: { tty?: boolean; answers?: string[]; run?: (cmd: string, arg
     runs,
     hostUps: [],
     deviceCalls: [],
+    peopleCalls: [],
     ensures: 0,
     dir,
     home,
@@ -476,6 +613,14 @@ function harness(o: { tty?: boolean; answers?: string[]; run?: (cmd: string, arg
           io.out(`claimed ${args[1]}`);
           return 0;
         },
+        people: async (args, _o, io) => {
+          h.peopleCalls.push(args);
+          const dir = hostDir(env, home);
+          const s = readState(dir);
+          if (args[0] === "add") writeState(dir, { ...s, people: { ...s.people, [args[1].toLowerCase()]: args[2] as never } });
+          io.out(`${args[1]} may join as ${args[2]}.`);
+          return 0;
+        },
       },
     },
   };
@@ -489,18 +634,19 @@ test("flag-only host setup runs every local step with no prompts, never an outwa
   // The person added the policy lines by hand (a tagged studio can't sign in before they are there).
   const code = await setupCommand(undefined, args(h, { people: "a@github=dev,b@github=viewer", hostname: "studio-box", tags: "tag:glassgames", noOpen: true, json: true, done: "tailscale-policy" }), h.deps);
   const result = JSON.parse(h.out.join("\n"));
-  assert.equal(code, 1, "outward steps are still open");
+  assert.equal(code, 0, "setup completes: the agent step is optional");
   const by = Object.fromEntries(result.steps.map((s: { id: string; status: string }) => [s.id, s.status]));
   assert.equal(by.repo, "done");
   assert.equal(by.config, "done");
   assert.equal(by.service, "done");
   assert.equal(by["host-up"], "done");
-  assert.equal(by["github-invites"], "needed");
+  assert.equal(by["github-invites"], undefined);
   assert.equal(by["tailscale-policy"], "done");
-  assert.equal(by.agent, "needed");
-  assert.equal(by.finish, "blocked");
+  assert.equal(by.agent, "needed", "optional: still open");
+  assert.equal(by.finish, "done", "finish ran with the agent step still open");
+  assert.equal(result.complete, true, "setup is complete without the coding agent");
   assert.deepEqual(result.urls, ["https://login.tailscale.com/a/abc123"], "the sign-in link comes back as data");
-  assert.equal(result.next.startsWith("ggd setup --host --yes --only"), true);
+  assert.equal(result.next, undefined, "with only the optional agent step left there is no next: an agent following it would change the person's Claude config");
   // Written: hub.json (valid, 0600, with the game's GitHub), and the progress file (0600).
   const cfg = loadConfig(h.config);
   assert.equal(cfg.github, "example-org/example-game");
@@ -523,22 +669,22 @@ test("flag-only host setup runs every local step with no prompts, never an outwa
   assert.deepEqual(h.runs.filter((r) => r.cmd === "git" && r.args.includes("get-url")), [], "the remote isn't read again");
 });
 
-test("with its own flag each outward step runs: invites (permission by role), the policy write, claude mcp add", async () => {
+test("with its own flag each outward step runs: the policy write, claude mcp add; the retired --invite-github sends nothing and says where invites live", async () => {
   const keyFile = path.join(tmp(), "ts.key");
   fs.writeFileSync(keyFile, "tskey-api-SECRETKEY\n", { mode: 0o600 });
   const policy = { acls: [{ action: "accept", src: ["*"], dst: ["*:*"] }] };
   const f = fakeApi(JSON.stringify(policy));
   const h = harness({ fetch: f.api.fetch });
   await setupCommand(undefined, args(h, { people: "a@github=dev,b@github=viewer,me@github=owner", tags: "tag:glassgames", noOpen: true, inviteGithub: true, applyTailscalePolicy: true, tailscaleApiKeyFile: keyFile, addClaudeMcp: true, json: true }), h.deps);
-  const invites = h.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api").map((r) => r.args.join(" "));
-  assert.deepEqual(invites, ["api -X PUT repos/example-org/example-game/collaborators/a -f permission=push", "api -X PUT repos/example-org/example-game/collaborators/b -f permission=pull"], "the owner isn't invited");
+  assert.deepEqual(h.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api"), [], "setup never invites anyone on GitHub, whatever the flag");
+  assert.match(h.say(), /Ignored --invite-github \(deprecated\): Setup sends no invites\. Invite people from the Studio Manager's Invites page/);
   assert.deepEqual(h.runs.find((r) => r.cmd === "claude" && r.args[1] === "add")!.args, ["mcp", "add", "--scope", "user", "glassgames", "--", "/opt/ggd/bin/ggd", "mcp"]);
   const post = f.calls.find((c) => c.method === "POST" && c.url.endsWith("/acl"))!;
   assert.equal(post.headers["If-Match"], '"abc123"');
   assert.equal(JSON.parse(post.body!).acls.length, 4, "the policy has acls: an acl for each person, the owner too");
   const state = JSON.parse(fs.readFileSync(h.deps.stateFile, "utf8"));
   assert.equal(state.marks["tailscale-policy"], "done");
-  assert.equal(state.marks["invited:a@github"], "done");
+  assert.equal(state.marks["invited:a@github"], undefined);
   // The key never shows: not in output, not in any program's arguments, not in the progress file.
   const everything = JSON.stringify([h.out, h.err, h.runs, state]);
   assert.ok(!everything.includes("SECRETKEY"));
@@ -571,12 +717,12 @@ test("setup that needs an answer it wasn't given says so and asks nothing; it ne
   assert.equal(h.out.some((l) => l.startsWith("?")), false, "nothing was asked");
 });
 
-test("in a terminal it asks the side, the folder, and a yes for each invite: no policy, no art, no task source", async () => {
+test("in a terminal it asks the side, the folder and the coding agent: no invites, no policy, no art, no task source", async () => {
   const a2 = harness({ tty: true });
   a2.deps.cwd = a2.repo;
   const asked: string[] = [];
-  // The people come with the flag; then a yes and a no for the two invites, no share yet, no MCP. Nothing else is asked.
-  const answersIn = ["host", "y", "y", "n", "n", "n"];
+  // The people come with the flag; then only the coding agent (a no). Nothing about the people is asked or sent.
+  const answersIn = ["host", "y", "n"];
   a2.deps.ask = async (q) => {
     asked.push(q);
     if (!answersIn.length) throw new Error(`unexpected question: ${q}`);
@@ -586,10 +732,27 @@ test("in a terminal it asks the side, the folder, and a yes for each invite: no 
   assert.match(asked[0], /host a studio for your team, or join one/);
   assert.match(asked[1], /Use this folder as the game's repo/);
   assert.ok(!asked.some((q) => /policy|art manifest|GlassWitness|Who (else )?may join/i.test(q)), asked.join(" | "));
-  assert.ok(asked.some((q) => /Invite a \(a@github\) to example-org\/example-game on GitHub with push access/.test(q)));
-  assert.ok(asked.some((q) => /Invite b \(b@github\) .* pull access/.test(q)));
-  const invites = a2.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api").map((r) => r.args[3]);
-  assert.deepEqual(invites, ["repos/example-org/example-game/collaborators/a"], "only the yes was sent; the no wasn't");
+  assert.ok(!asked.some((q) => /invite|share/i.test(q)), "no invite or share question");
+  assert.ok(asked.some((q) => /claude mcp add/.test(q)), "the coding agent is still asked");
+  assert.deepEqual(a2.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api"), [], "nothing is sent about people");
+});
+
+test("GitHub usernames follow GitHub's rule: no leading, trailing or doubled hyphen, 39 at most", async () => {
+  const { GH_USER } = await import("../src/github_invite.ts");
+  for (const ok of ["a", "sam-dev", "a-b-c", "a".repeat(39), "Sam1"]) assert.ok(GH_USER.test(ok), ok);
+  for (const bad of ["", "-sam", "sam-", "sam--dev", "sam dev", "a".repeat(40), "sam_dev", "sam\n"]) assert.ok(!GH_USER.test(bad), JSON.stringify(bad));
+});
+
+test("--add-claude-mcp brings the coding agent step back after a no (--no-agent), and a retired --done is ignored with a note", async () => {
+  const h = harness();
+  await setupCommand(undefined, args(h, { noAgent: true, noOpen: true, json: true, done: "tailscale-policy" }), h.deps);
+  assert.equal(JSON.parse(h.out.join("\n")).steps.find((s: { id: string }) => s.id === "agent").status, "skipped");
+  h.out.length = 0;
+  await setupCommand("status", args(h, { addClaudeMcp: true, json: true, done: "github-invites,tailscale-share" }), h.deps);
+  const st = JSON.parse(h.out.join("\n")).steps;
+  assert.equal(st.find((s: { id: string }) => s.id === "agent").status, "needed", "the person's later yes overrides the earlier not now");
+  assert.match(h.err.join("\n"), /Ignored --done github-invites: that step is gone\. Setup sends no invites/);
+  assert.ok(!st.some((s: { id: string }) => s.id === "github-invites" || s.id === "tailscale-share"));
 });
 
 test("setup status writes nothing and reports each step; --done records a manual step; --only runs one", async () => {
@@ -673,24 +836,24 @@ test("open: setup ends in the studio without asking; an all-done setup opens it 
   assert.equal(opened(n).length, 0);
 });
 
-test("Windows joins: --host is refused, nobody is asked to host, and a PC saved as a host joins instead", async () => {
+test("a computer that can't host (not a Mac, Linux or Windows PC): --host is refused, nobody is asked to host, and one saved as a host joins instead", async () => {
   // Found from the Windows installer (2026-12-11): a PC saved as a host carried on into "the bridge service is for a
   // Mac (launchd) or Linux (systemd)", because the bridge runs as a service only there.
-  const win = (h: Harness) => ({ ...h.deps, platform: "win32" as NodeJS.Platform });
+  const win = (h: Harness) => ({ ...h.deps, platform: "freebsd" as NodeJS.Platform });
   const refused = harness({ tty: true });
-  await assert.rejects(setupCommand(undefined, { host: true, yes: true }, win(refused)), /hosting a studio needs a Mac or Linux computer.*ggd setup --join HOST/);
+  await assert.rejects(setupCommand(undefined, { host: true, yes: true }, win(refused)), /hosting a studio needs a Mac, Linux or Windows computer.*ggd setup --join HOST/);
   // fresh: straight to the studio's name, no host-or-join question
   const fresh = harness({ tty: true, answers: ["glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
   await setupCommand(undefined, { only: "tailscale" }, win(fresh));
   assert.ok(!fresh.out.some((l) => l.includes("host a studio for your team, or join one")), "not asked to host");
-  assert.ok(fresh.out.some((l) => l.includes("This computer joins a studio (hosting one needs a Mac or Linux computer).")));
+  assert.ok(fresh.out.some((l) => l.includes("This computer joins a studio (hosting one needs a Mac, Linux or Windows computer).")));
   assert.equal(JSON.parse(fs.readFileSync(fresh.deps.stateFile, "utf8")).mode, "join");
   // saved as a host (a Windows laptop, found live): it joins instead, the host answers set aside, and the service step never runs
   const saved = harness({ tty: true, answers: ["glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
   fs.mkdirSync(path.dirname(saved.deps.stateFile), { recursive: true });
   fs.writeFileSync(saved.deps.stateFile, JSON.stringify({ mode: "host", answers: { hostname: "glassgames", tasks: "list" }, marks: { people: "done" } }));
   await setupCommand(undefined, { only: "tailscale" }, win(saved));
-  assert.ok(saved.out.some((l) => l.includes("set up to host a studio, which needs a Mac or Linux computer: it joins one instead")));
+  assert.ok(saved.out.some((l) => l.includes("set up to host a studio, which needs a Mac, Linux or Windows computer: it joins one instead")));
   const st = JSON.parse(fs.readFileSync(saved.deps.stateFile, "utf8"));
   assert.equal(st.mode, "join");
   assert.equal(st.answers.host, "glassgames");
@@ -710,6 +873,42 @@ test("Windows joins: --host is refused, nobody is asked to host, and a PC saved 
   const st3 = harness({ tty: false });
   await setupCommand("status", { json: true }, win(st3));
   assert.equal(JSON.parse(st3.out.join("\n")).next, "ggd setup --join HOST");
+});
+
+test("Windows hosts: --host is allowed, a saved host stays a host, and with nobody there and no side chosen it joins as before", async () => {
+  const win = (h: Harness) => ({ ...h.deps, platform: "win32" as NodeJS.Platform });
+  const a = harness({ tty: false });
+  await setupCommand("status", { host: true, json: true }, win(a));
+  assert.equal(JSON.parse(a.out.join("\n")).mode, "host");
+  // saved as a host: it stays one (status saves nothing)
+  const b = harness({ tty: false });
+  fs.mkdirSync(path.dirname(b.deps.stateFile), { recursive: true });
+  fs.writeFileSync(b.deps.stateFile, JSON.stringify({ mode: "host", answers: { hostname: "glassgames" }, marks: { people: "done" } }));
+  await setupCommand("status", { json: true }, win(b));
+  assert.equal(JSON.parse(b.out.join("\n")).mode, "host");
+  // the installer's no-flags run: joins, and says how to host
+  const c = harness({ tty: false, answers: [] });
+  await setupCommand(undefined, { only: "tailscale", yes: true }, win(c)).catch(() => undefined);
+  assert.ok(c.out.some((l) => l.includes("No side chosen, so this computer joins a studio (to host one: ggd setup --host).")));
+  // at a terminal it ASKS (the installer's "Open when installed" runs ggd open in an interactive PowerShell), and
+  // hosts only when the person answers host
+  const asked: string[] = [];
+  const t = harness({ tty: true, answers: ["join", "glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
+  const ask = t.deps.ask;
+  t.deps.ask = async (q) => (asked.push(q), ask(q));
+  await setupCommand(undefined, { only: "tailscale" }, win(t));
+  assert.ok(asked.some((q) => q.includes("host a studio for your team, or join one")), "asked which side");
+  assert.equal(JSON.parse(fs.readFileSync(t.deps.stateFile, "utf8")).mode, "join");
+  assert.equal(t.ensures, 0, "nothing hosted");
+  const h2 = harness({ tty: true, answers: ["host"] });
+  const q2: string[] = [];
+  const ask2 = h2.deps.ask;
+  h2.deps.ask = async (q) => (q2.push(q), ask2(q));
+  await setupCommand(undefined, { only: "people", yes: false }, win(h2)).catch(() => undefined);
+  assert.ok(q2[0].includes("host a studio for your team, or join one"));
+  assert.equal(JSON.parse(fs.readFileSync(h2.deps.stateFile, "utf8")).mode, "host", "hosts because the person said host");
+  // a Mac asked the same way still has to say which side
+  await assert.rejects(setupCommand(undefined, { yes: true }, { ...c.deps, platform: "darwin" }), /say which side/);
 });
 
 test("join: the studio's door answering a session with no terminal counts as reached; not listed and real failures say so", async () => {
@@ -864,17 +1063,16 @@ const tsStatus = (self: Record<string, unknown>, users: Record<string, { LoginNa
   cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Self: self, User: users })) : undefined;
 const byId = (f: Partial<Facts>) => Object.fromEntries(plan(host(f)).map((s) => [s.id, s]));
 
-test("a solo host's share step has nothing to do (owners get no share); a co-dev still needs one", () => {
+test("a solo host and a team host get the same plan: nothing about people is a setup step, tagged or not", () => {
   const base: Partial<Facts> = { answers: { repo: "/r", github: "o/n" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, gh: "ok", claude: true, mcpAdded: true, marks: { "tailscale-policy": "done" } };
-  const solo = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner" } });
-  assert.equal(solo["tailscale-share"].status, "done");
-  assert.match(solo["tailscale-share"].detail, /owners get no share/);
-  assert.equal(solo.finish.status, "needed", "nothing is left open for a solo host");
-  const team = byId({ ...base, hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.equal(team["tailscale-share"].status, "skipped", "an untagged studio is an ordinary machine on the tailnet: no share step");
-  assert.equal(team.finish.status, "needed", "and nothing about Tailscale holds setup open");
-  const tagged = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.equal(tagged["tailscale-share"].status, "needed", "a tagged studio (a tailnet with its own policy) still shares");
+  for (const tags of [undefined, ["tag:glassgames"]]) {
+    for (const people of [{ "me@github": "owner" }, { "me@github": "owner", "a@github": "dev" }] as Record<string, Role>[]) {
+      const steps = byId({ ...base, ...(tags ? { tags } : {}), hostPeople: people });
+      assert.equal(steps["tailscale-share"], undefined);
+      assert.equal(steps["github-invites"], undefined);
+      assert.equal(steps.finish.status, "needed", "nothing is left open");
+    }
+  }
 });
 
 test("a tagged studio waits for the policy before it signs in (found live: the sign-in was refused), unless an auth key signs it", () => {
@@ -932,18 +1130,23 @@ test("a tagged host computer is claimed for the one owner, and a tagged studio's
   assert.deepEqual(u.deviceCalls, [["add", "tag:owner-mac", "me@github"]]);
 });
 
-test("a claim is never made unasked: --yes alone leaves it to the person, and the step says how many other machines carry the tag", async () => {
+test("a tagged host computer needs no claim (it opens its studio directly): setup skips it and finishes; --claim-devices claims it", async () => {
+  // Found live on 2026-12-13: the Mac app stopped at "say whose it is" on a tagged Mac, with nowhere to answer.
   const shared = (cmd: string, a: string[]): RunResult | undefined =>
     cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 7, Tags: ["tag:server"] }, Peer: { p1: { Tags: ["tag:server"] }, p2: { Tags: ["tag:server", "tag:x"] }, p3: { Tags: ["tag:lab"] } } })) : undefined;
   const h = harness({ run: shared });
-  await setupCommand(undefined, args(h, { people: "me@github=owner", done: "tailscale-policy", noOpen: true }), h.deps);
-  assert.match(h.say(), /2 other machines on your tailnet carry this tag and would count as me@github too/);
-  assert.match(h.say(), /Pass --claim-devices/);
-  assert.equal(h.hostUps[0]?.devices, undefined, "nothing claimed");
-  assert.match(h.say(), /devices\s+needed\s+this computer is tagged tag:server \(2 other machines/);
+  await setupCommand(undefined, args(h, { people: "me@github=owner", noOpen: true, noAgent: true }), h.deps);
+  assert.equal(h.hostUps[0]?.devices, undefined, "nothing claimed unasked");
+  assert.match(h.say(), /devices\s+skipped\s+this computer is tagged tag:server, and opens the studio directly: it needs no claim/);
+  assert.match(h.say(), /Setup is complete\./);
+  assert.ok(!h.say().includes("?"), "nothing asked");
+  // Asked for: claimed for the owner.
+  await setupCommand(undefined, args(h, { people: "me@github=owner", noOpen: true, noAgent: true, claimDevices: true }), h.deps);
+  assert.deepEqual(h.deviceCalls, [["add", "tag:server", "me@github"]]);
+  assert.match(h.say(), /devices\s+done\s+this computer \(tag:server\) counts as me@github/);
 });
 
-test("a tagged server nobody joins from: --done devices leaves it out, setup finishes, and the policy never names its tag", async () => {
+test("a tagged server nobody joins from finishes with no claim and no question, and the policy never names its tag", async () => {
   // Found live on 2026-12-12: a Linux server tagged tag:builder could finish setup only by claiming its tag for the
   // owner, and the policy lines then let every builder in.
   const shared = (cmd: string, a: string[]): RunResult | undefined =>
@@ -951,18 +1154,65 @@ test("a tagged server nobody joins from: --done devices leaves it out, setup fin
   const h = harness({ run: shared });
   await setupCommand(undefined, args(h, { people: "me@github=owner", done: "tailscale-policy,devices", noOpen: true, noAgent: true }), h.deps);
   assert.equal(h.hostUps[0]?.devices, undefined, "nothing claimed");
-  assert.match(h.say(), /devices\s+done\s+this computer \(tag:server\) counts as nobody: left out/);
   assert.doesNotMatch(h.say(), /"src":\s*\[[^\]]*tag:server/, "no policy line lets tag:server in");
   assert.doesNotMatch(h.say(), /devices\s+needed/);
-  // In a terminal, a no is the same answer, and it is kept.
-  const t = harness({ run: shared, tty: true, answers: ["n"] });
+  // In a terminal nothing is asked either.
+  const t = harness({ run: shared, tty: true, answers: [] });
   await setupCommand(undefined, args(t, { people: "me@github=owner", done: "tailscale-policy", noOpen: true, yes: false, only: "devices" }), t.deps);
-  assert.match(t.say(), /Not claimed: this computer counts as nobody/);
-  await setupCommand("status", args(t, { noOpen: true }), t.deps);
-  assert.match(t.say(), /devices\s+done\s+this computer \(tag:server\) counts as nobody/);
-  // A claim asked for later overrides the no.
-  await setupCommand(undefined, args(h, { people: "me@github=owner", done: "tailscale-policy", noOpen: true, noAgent: true, claimDevices: true }), h.deps);
-  assert.match(h.say(), /devices\s+done\s+this computer \(tag:server\) counts as me@github/);
+  assert.match(t.say(), /devices: skipped \(this computer is tagged tag:server, and opens the studio directly/);
+});
+
+test("a host computer that can't say whose it is (tagged): the owner is whoever approved the studio's sign-in, learned once it is up, with nothing asked", async () => {
+  // The studio's machine is untagged, so it belongs to the person who approved its sign-in in their browser.
+  let up = false;
+  const studioTailnet = { value: "tail1.ts.net" };
+  const run = (cmd: string, a: string[]): RunResult | undefined => {
+    if (cmd === "tailscale" && a[0] === "status") return ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 7, Tags: ["tag:owner-mac"] }, Peer: {}, CurrentTailnet: { MagicDNSSuffix: "tail1.ts.net" } }));
+    if (cmd === "docker" && a[0] === "exec" && a.slice(2).join(" ") === "tailscale status --json") return up ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 42, Tags: [] }, User: { "42": { LoginName: "Ada@Example.com" } }, CurrentTailnet: { MagicDNSSuffix: studioTailnet.value } })) : bad("not running");
+    return undefined;
+  };
+  const h = harness({ run });
+  const realUp = h.deps.host.up;
+  h.deps.host.up = async (ho, io) => ((up = true), realUp(ho, io));
+  await setupCommand(undefined, args(h, { noOpen: true, noAgent: true }), h.deps);
+  assert.equal(h.hostUps[0]?.people, undefined, "the studio starts with nobody: its owner isn't known yet");
+  assert.deepEqual(h.peopleCalls, [["add", "ada@example.com", "owner"]], "then its sign-in's owner is added");
+  assert.match(h.say(), /ada@example\.com approved the studio's sign-in, so they own it\. Not them\? ggd host people remove ada@example\.com/);
+  assert.match(h.say(), /people\s+done\s+ada@example\.com=owner/);
+  assert.match(h.say(), /Setup is complete\./);
+  // Before the studio is up, the step waits without holding anything up.
+  const before = plan({ mode: "host", answers: { repo: "/g" }, repoIsGit: true, config: "ready", serviceRunning: true, marks: {}, selfTags: ["tag:owner-mac"], selfRunning: true });
+  assert.equal(before.find((x) => x.id === "people")!.status, "skipped");
+  assert.equal(before.find((x) => x.id === "host-up")!.status, "needed");
+  // The host removes everyone on purpose: a later run (the Mac app runs one on every refresh) never adds them back.
+  writeState(hostDir(h.deps.env, h.home), { ...readState(hostDir(h.deps.env, h.home)), people: {} });
+  await setupCommand(undefined, args(h, { noOpen: true, noAgent: true }), h.deps);
+  assert.equal(h.peopleCalls.length, 1, "not added again");
+  assert.match(h.say(), /people\s+done\s+nobody yet \(chosen\)/);
+  // A studio signed in to another tailnet than this computer's (its link reached someone else): nobody is made owner.
+  up = false;
+  studioTailnet.value = "tail9.ts.net";
+  let x!: Harness;
+  x = harness({ run });
+  const xUp = x.deps.host.up;
+  x.deps.host.up = async (ho, io) => ((up = true), xUp(ho, io));
+  await setupCommand(undefined, args(x, { noOpen: true, noAgent: true }), x.deps);
+  assert.deepEqual(x.peopleCalls, []);
+  assert.match(x.say(), /people\s+skipped\s+the studio was signed in to another tailnet \(tail9\.ts\.net\) than this computer's/);
+  studioTailnet.value = "tail1.ts.net";
+  // A tagged studio belongs to no person: nobody is made its owner.
+  let t!: Harness;
+  t = harness({ run: (cmd, a) => (cmd === "docker" && a[0] === "exec" ? ok(JSON.stringify({ BackendState: "Running", Self: { UserID: 9, Tags: ["tag:glassgames"] }, User: { "9": { LoginName: "tagged-devices" } } })) : run(cmd, a)) });
+  await setupCommand(undefined, args(t, { noOpen: true, noAgent: true }), t.deps);
+  assert.deepEqual(t.peopleCalls, []);
+});
+
+test("ggd setup refuses a flag it doesn't know (an app newer than it), and knows every flag setup's guide gives", () => {
+  // Found live on 2026-12-13: an older ggd ran past --new-github, so the Mac app's new repo was never made.
+  assert.throws(() => checkSetupOptions(parseArgs(["--host", "--new-thing", "x"]).opt, "0.2.0"), /ggd setup doesn't know --new-thing: this is ggd 0\.2\.0/);
+  const named = new Set([...FLAGS.map((f) => f.flag), ...STEPS.map((s) => s.flags ?? "")].flatMap((t) => [...t.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1])));
+  for (const f of named) assert.ok(SETUP_OPTIONS.includes(f), `--${f} is in setup's guide but ggd setup would refuse it`);
+  for (const f of ["host", "no-open", "new-github", "public", "add-claude-mcp", "no-agent", "json", "yes", "only", "open-studio"]) assert.ok(SETUP_OPTIONS.includes(f), f);
 });
 
 test("the studio's own tag is never claimed, even when this computer carries it", async () => {
@@ -1028,11 +1278,6 @@ test("the plan: with an invite an unreachable studio is a step to do (accept it)
   assert.match(withInvite["host-reachable"].detail, /accept the studio's invite/);
   assert.ok(!withInvite["host-reachable"].detail.includes(INVITE), "the link isn't repeated in the plan");
   assert.equal(join({ answers: { host: "glassgames", invite: INVITE }, hostReachable: true })["host-reachable"].status, "done");
-  const base: Partial<Facts> = { answers: { repo: "/r", github: "o/n" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, gh: "ok", claude: true, mcpAdded: true, marks: { "tailscale-policy": "done" } };
-  const team = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.match(team["tailscale-share"].detail, /ggd host invite ROLE --github GHUSER/);
-  assert.match(team["tailscale-share"].detail, /Tailscale admin console/, "the console stays as the fallback");
-  assert.match(team["tailscale-share"].command!, /^ggd host invite dev --github/);
 });
 
 test("join --invite in a terminal opens the link through run, waits for Enter, and checks the studio again", async () => {
@@ -1115,16 +1360,16 @@ test("--invite takes only Tailscale's invite page, and only when joining", async
   assert.equal(INVITE_URL.test(INVITE), true);
 });
 
-test("the host's setup says policyDone to host up only once the policy is recorded as done, and finish lists pending invites", async () => {
+test("the host's setup says policyDone to host up only once the policy is recorded as done, and finish says nothing about invites to send", async () => {
   const run = async (extra: Partial<SetupOptions>, hook?: (h: Harness) => void) => {
     const h = harness();
     hook?.(h);
-    await setupCommand(undefined, args(h, { people: "a@github=dev", tags: "tag:glassgames", noOpen: true, inviteGithub: true, addClaudeMcp: true, done: "tailscale-share", ...extra }), h.deps);
+    await setupCommand(undefined, args(h, { people: "a@github=dev", tags: "tag:glassgames", noOpen: true, addClaudeMcp: true, ...extra }), h.deps);
     return h;
   };
   const no = await run({ authKeyFile: "/nowhere/ts-authkey" }); // an auth key signs in without the policy
   assert.equal(no.hostUps[0].policyDone, undefined);
-  const yes = await run({ done: "tailscale-share,tailscale-policy" }, (h) => {
+  const yes = await run({ done: "tailscale-policy" }, (h) => {
     const up = h.deps.host.up;
     h.deps.host.up = async (o, io) => {
       const r = await up(o, io);
@@ -1134,6 +1379,129 @@ test("the host's setup says policyDone to host up only once the policy is record
     };
   });
   assert.equal(yes.hostUps[0].policyDone, true);
-  assert.match(yes.say(), /Pending invite: dev for a@example\.com \(GitHub a-user\), sent 2026-12-10/);
-  assert.match(yes.say(), /ggd host invite ROLE --github GHUSER/);
+  assert.doesNotMatch(yes.say(), /Pending invite|--github GHUSER/, "finish says nothing about invites to send");
+});
+
+test("ggd join CODE: the code says which studio and repo; setup knocks, shows the check, and waits for the host's yes", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const token = "j".repeat(32);
+  const box = sealInvite(code, { v: 1, studio: "glassgames", tailnet: "tail1234.ts.net", repo: "example-org/example-game", token, role: "dev", game: "Example Game" });
+  const asked: string[] = [];
+  const fetch: Fetch = async (url) => {
+    asked.push(url);
+    return url.endsWith(`/api/invites/${code.slice(0, 6)}`) ? { status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } } : { status: 404, text: async () => "{}", headers: { get: () => null } };
+  };
+  const notListed = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "studio", "session.ts"), "utf8").match(/You're not on this hub's list[^"]*/)![0];
+  const door = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "studio", "app.ts"), "utf8").match(/The studio needs a terminal[^'"]*/)![0];
+  const answers = ["waiting 7F3A", "waiting 7F3A", "approved dev"];
+  const knocks: string[][] = [];
+  const order: string[] = [];
+  let h: Harness;
+  h = harness({
+    fetch,
+    run: (cmd, a) => {
+      if (cmd === "tailscale" && a[0] === "status") return ok(TS_UP);
+      if (cmd === "gh" && a[0] === "repo") return order.push("clone"), fs.mkdirSync(path.join(h.dir, "clone"), { recursive: true }), ok();
+      if (cmd === "ssh" && a.at(-2) === "join") return order.push("knock"), knocks.push(a), ok(`${answers.shift()}\n`);
+      // once approved, the door lets them in (and the studio wants a terminal)
+      if (cmd === "ssh") return answers.length ? bad(`${notListed}\n`, { code: 1 }) : bad(`${door}\n`, { code: 2 });
+      return undefined;
+    },
+  });
+  h.deps.sleep = async () => undefined;
+  assert.equal(await setupCommand(undefined, { code: "k7qm-2dxr-9pfa-3hwe", yes: true, dir: path.join(h.dir, "clone") }, h.deps), 0, h.say());
+  assert.deepEqual(asked, ["https://glassgames.dev/api/invites/K7QM2D"], "only the id goes to glassgames.dev");
+  assert.match(h.say(), /Invite code accepted: joining Example Game at glassgames, as dev once your host approves you/);
+  assert.match(h.say(), /Asked your host to let you in\. If they ask, your check is 7F3A\./);
+  assert.match(h.say(), /Your host let you in, as dev/);
+  assert.equal(knocks.length, 3);
+  assert.equal(knocks[0].at(-1), token);
+  assert.equal(order[0], "knock", "the host is asked before anything else comes through");
+  assert.equal(knocks[0].at(-3), "studio@glassgames.tail1234.ts.net", "the full name the code gave, not a short one");
+  assert.ok(h.runs.some((r) => r.cmd === "gh" && r.args.includes("example-org/example-game")), "the code's repo is cloned");
+  // a code nobody has, or that isn't one
+  await assert.rejects(setupCommand(undefined, { code: "K7QM-2DXR-9PFA-3HWF".replace("K7QM", "ZZZZ"), yes: true }, h.deps), /isn't known/);
+  await assert.rejects(setupCommand(undefined, { code: "not a code", yes: true }, h.deps), /isn't an invite code/);
+  await assert.rejects(setupCommand(undefined, { code: code, host: true }, h.deps), /for joining a studio/);
+});
+
+test("a game the studio shares waits for the host's yes before it is cloned through the door", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const token = "k".repeat(32);
+  const box = sealInvite(code, { v: 1, studio: "glassgames", tailnet: "tail1234.ts.net", repo: "studio:star-fall", token, role: "dev" });
+  const fetch: Fetch = async () => ({ status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } });
+  const order: string[] = [];
+  let approved = false;
+  let h: Harness;
+  h = harness({
+    fetch,
+    run: (cmd, a) => {
+      if (cmd === "tailscale" && a[0] === "status") return ok(TS_UP);
+      if (cmd === "ssh" && a.at(-2) === "join") return order.push("knock"), (approved = true), ok("approved dev\n");
+      if (cmd === "git" && a.includes("clone")) {
+        order.push(approved ? "clone after yes" : "clone before yes");
+        return ok();
+      }
+      return undefined;
+    },
+  });
+  h.deps.sleep = async () => undefined;
+  await setupCommand(undefined, { code, yes: true }, h.deps);
+  assert.equal(order[0], "knock", h.say());
+  assert.ok(!order.includes("clone before yes"), order.join(","));
+});
+
+// ---------- fetching what the computer lacks ----------
+
+function lacking(platform: NodeJS.Platform, o: { tty?: boolean; answers?: string[]; gone: string[] }) {
+  const h = harness({ tty: o.tty, answers: o.answers, run: (cmd, args) => (o.gone.includes(cmd) ? bad("gone", { missing: true }) : cmd === "/usr/bin/xcode-select" && o.gone.includes("xcode-select") ? bad("no tools") : cmd === "tailscale" && args[0] === "version" && o.gone.includes("tailscale") ? bad("gone", { missing: true }) : undefined) });
+  h.deps.platform = platform;
+  const installs: string[] = [];
+  h.deps.deps = { arch: "arm64", exists: () => false, out: (l) => void h.out.push(l), ensure: async (n) => (installs.push(`ensure:${n}`), { path: `/t/${n}`, dir: "/t", version: "1" }), run: h.deps.run, fetchVendor: async (url) => (installs.push(`fetch:${url}`), Buffer.from("#!/bin/sh\n")), scratch: () => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-sc-")) };
+  return { h, installs };
+}
+
+test("setup fetches a missing gh for a GitHub game only with --install-missing (never --yes alone), and says how when it isn't told yes", async () => {
+  const withYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, installMissing: true, github: "o/r", repo: withYes.h.repo, config: withYes.h.config, noOpen: true, json: true, noAgent: true }, withYes.h.deps);
+  assert.ok(withYes.installs.includes("ensure:gh"), "--install-missing: the pinned gh is fetched");
+  const onlyYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, github: "o/r", repo: onlyYes.h.repo, config: onlyYes.h.config, noOpen: true, json: true, noAgent: true }, onlyYes.h.deps);
+  assert.deepEqual(onlyYes.installs, [], "--yes alone installs nothing");
+  const noYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: false, github: "o/r", repo: noYes.h.repo, config: noYes.h.config, noOpen: true, json: true, noAgent: true }, noYes.h.deps);
+  assert.deepEqual(noYes.installs, [], "no yes, no terminal: nothing is fetched");
+  assert.match(noYes.h.say(), /GitHub CLI isn't installed\. ggd setup --install-missing installs it once the person says yes \(or ggd deps install gh\)/);
+  const local = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, name: "g", config: local.h.config, noOpen: true, json: true, noAgent: true }, local.h.deps);
+  assert.deepEqual(local.installs, [], "a local game doesn't need gh, so nothing is fetched");
+});
+
+test("in a terminal setup asks before it installs, naming what will run; a no installs nothing", async () => {
+  const no = lacking("darwin", { tty: true, gone: ["gh"], answers: ["n", ...Array(20).fill("")] });
+  await setupCommand(undefined, { host: true, github: "o/r", repo: no.h.repo, config: no.h.config, noOpen: true, noAgent: true }, no.h.deps).catch(() => undefined);
+  assert.ok(no.h.out.some((l) => /GitHub CLI isn't installed\. Download the GitHub CLI \(MIT\).*Go ahead\? \[Y\/n\]/.test(l)), "the question names what will happen");
+  assert.deepEqual(no.installs, []);
+});
+
+test("a Mac without developer tools has Apple's dialog started with --install-missing, and Tailscale's signed package fetched from its own host", async () => {
+  const { h, installs } = lacking("darwin", { gone: ["xcode-select", "tailscale"] });
+  const calls: string[] = [];
+  const inner = h.deps.run;
+  h.deps.run = async (cmd, args, o) => {
+    calls.push(`${cmd} ${args.join(" ")}`);
+    return cmd === "/usr/bin/xcode-select" && args[0] === "--install" ? ok() : cmd === "/usr/sbin/pkgutil" ? ok("Package \"x\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Notarization: trusted by the Apple notary service\n   Certificate Chain:\n    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n") : cmd === "/usr/bin/open" ? ok() : inner(cmd, args, o);
+  };
+  h.deps.deps = { ...h.deps.deps, run: h.deps.run };
+  await setupCommand(undefined, { join: "studio", yes: true, installMissing: true, noAgent: true, noOpen: true, json: true, newWorkspace: true, name: "g" }, h.deps);
+  assert.ok(calls.includes("/usr/bin/xcode-select --install"));
+  assert.ok(installs.includes("fetch:https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg"));
+  assert.ok(calls.some((c) => c.startsWith("/usr/bin/open ")));
+});
+
+test("Docker Engine on Linux is offered to a host, and an administrator step is refused with no terminal even with --yes", async () => {
+  const { h, installs } = lacking("linux", { tty: false, gone: ["docker"] });
+  await setupCommand(undefined, { host: true, yes: true, installMissing: true, newWorkspace: true, name: "g", config: h.config, noOpen: true, json: true, noAgent: true }, h.deps);
+  assert.deepEqual(installs, [], "nothing was fetched: sudo needs a terminal");
+  assert.match(h.say(), /needs administrator rights/);
 });

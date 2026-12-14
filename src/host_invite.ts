@@ -17,7 +17,7 @@
 import { atLeast } from "./config.ts";
 import { validLogin } from "./host_core.ts";
 import { firstLine } from "./host_run.ts";
-import { readState, writeState, type HostState, type PendingInvite } from "./host_state.ts";
+import { readState, writeState, type HostState, type PendingInvite, withStateLock } from "./host_state.ts";
 import { keyFileWarning, readKeyFile, TAILSCALE_API, type Fetch } from "./setup_tailscale.ts";
 
 /** The only invite link accepted anywhere: Tailscale's own invite page. */
@@ -126,17 +126,21 @@ export function keyFor(s: HostState, given?: string, resolve: (p: string) => str
 
 /** Keep a new pending invite (and the key file's path), re-reading the state first: the service writes it too. */
 export function recordInvite(dir: string, inv: PendingInvite, apiKeyFile: string): void {
-  const s = readState(dir);
-  writeState(dir, { ...s, apiKeyFile, invites: [...(s.invites ?? []).filter((i) => i.id !== inv.id), inv] });
+  withStateLock(dir, () => {
+    const s = readState(dir);
+    writeState(dir, { ...s, apiKeyFile, invites: [...(s.invites ?? []).filter((i) => i.id !== inv.id), inv] });
+  });
 }
 
 export function dropInvite(dir: string, id: string): boolean {
-  const s = readState(dir);
-  const rest = (s.invites ?? []).filter((i) => i.id !== id);
-  if (rest.length === (s.invites ?? []).length) return false;
-  const { invites: _gone, ...others } = s;
-  writeState(dir, { ...others, ...(rest.length ? { invites: rest } : {}) });
-  return true;
+  return withStateLock(dir, () => {
+    const s = readState(dir);
+    const rest = (s.invites ?? []).filter((i) => i.id !== id);
+    if (rest.length === (s.invites ?? []).length) return false;
+    const { invites: _gone, ...others } = s;
+    writeState(dir, { ...others, ...(rest.length ? { invites: rest } : {}) });
+    return true;
+  });
 }
 
 export const describeInvite = (i: PendingInvite): string =>
@@ -144,9 +148,11 @@ export const describeInvite = (i: PendingInvite): string =>
 
 /** Change one pending entry in place (re-reading the state first). */
 function patchInvite(dir: string, id: string, f: (i: PendingInvite) => PendingInvite): void {
-  const s = readState(dir);
-  if (!s.invites?.some((i) => i.id === id)) return;
-  writeState(dir, { ...s, invites: s.invites.map((i) => (i.id === id ? f(i) : i)) });
+  withStateLock(dir, () => {
+    const s = readState(dir);
+    if (!s.invites?.some((i) => i.id === id)) return;
+    writeState(dir, { ...s, invites: s.invites.map((i) => (i.id === id ? f(i) : i)) });
+  });
 }
 
 // ---------- acceptance ----------
@@ -211,23 +217,34 @@ export async function checkInvites(c: CheckDeps): Promise<{ checked: number; acc
     }
     // Accepted but Tailscale names nobody (yet): keep it and look again.
     if (got.loginName === undefined) continue;
-    const s = readState(c.dir);
-    const { invites: _all, ...others } = s;
-    const rest = (s.invites ?? []).filter((i) => i.id !== inv.id);
-    const keep = rest.length ? { invites: rest } : {};
-    let login: string;
+    let login: string | undefined;
     try {
       login = validLogin(got.loginName);
       if (!printable(login)) throw new Error("unprintable");
     } catch {
-      writeState(c.dir, { ...others, ...keep });
+      login = undefined;
+    }
+    // Read, changed and written with the state locked: a knock or a removal meanwhile isn't undone.
+    const accepted = withStateLock(c.dir, () => {
+      const s = readState(c.dir);
+      const { invites: _all, ...others } = s;
+      const rest = (s.invites ?? []).filter((i) => i.id !== inv.id);
+      const keep = rest.length ? { invites: rest } : {};
+      if (!login) {
+        writeState(c.dir, { ...others, ...keep });
+        return undefined;
+      }
+      const had = s.people[login];
+      const people = { ...s.people, [login]: had && atLeast(had, inv.role) ? had : inv.role };
+      const next: HostState = { ...others, people, ...keep, policyDue: true };
+      writeState(c.dir, next);
+      return { next, had, people };
+    });
+    if (!login || !accepted) {
       c.log(`invites: invite ${inv.id} was accepted by ${JSON.stringify((got.loginName ?? "").slice(0, 60))}, which isn't a login ggd can list: nobody was added (ggd host people add LOGIN ${inv.role})`);
       continue;
     }
-    const had = s.people[login];
-    const people = { ...s.people, [login]: had && atLeast(had, inv.role) ? had : inv.role };
-    const next: HostState = { ...others, people, ...keep, policyDue: true };
-    writeState(c.dir, next);
+    const { next, had, people } = accepted;
     out.accepted.push(login);
     c.log(`invites: ${login} accepted the invite and may join as ${people[login]}${had && people[login] === had && had !== inv.role ? ` (they already had ${had})` : ""}; the tailnet policy may need them: ggd host status prints the lines`);
     if (inv.email && inv.email.toLowerCase() !== login) c.log(`invites: warning: the invite was for ${inv.email} but ${login} accepted it (logins and emails can differ, but check that this is the right person; a forwarded link lets whoever holds it in)`);

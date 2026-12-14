@@ -23,16 +23,21 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { loadConfig, type HubConfig } from "./config.ts";
+import { gamesOf, withGame } from "./games.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
-import { gameOf } from "./host_core.ts";
-import { hostDir, readState, recordMirror } from "./host_state.ts";
+import { gameOf, mirrorGames } from "./host_core.ts";
+import { ensureDir, hostDir, readState, recordMirror, withStateLock, writePrivate, writeState } from "./host_state.ts";
+import { logToFile } from "./logfile.ts";
+import { restrictToUser, type AclOptions } from "./private.ts";
+import { powershellExe } from "./winsys.ts";
 import { applyPush, oneAtATime, parseUpdates, sweepIncoming, syncServed, watchShared, type Update } from "./shared_repo.ts";
 import { BuildTime, type Estimate, type EstimateInput, type Estimator } from "./project/buildtime.ts";
 import { GitHubCli, type GitHubProvider, type Thread, type ThreadDetail } from "./project/github.ts";
 import { isWorkId } from "./project/ids.ts";
 import { cleanIon, loginName, REF, STATES, tree, Unavailable, type Ion, type State, type WorkProvider } from "./project/provider.ts";
 import { Unusable, workProvider } from "./project/work.ts";
+import { knock, NODE_ID, TOKEN, type Knock, type KnockAnswer } from "./host_join.ts";
 
 /** A person's login as the studio sends it: what Tailscale logins look like, nothing else. */
 const LOGIN = /^[\w.@+-]{1,100}$/;
@@ -54,6 +59,13 @@ export interface BridgeDeps {
    * share changes (a dev or the owner, by the host's people now); `after` refreshes the copies the studio reads.
    */
   shared?: { bare: string; mayPush: (person: string) => boolean; after?: () => Promise<void> };
+  /**
+   * A knock on the studio's door with an invite code's token (src/host_join.ts): who knocked, as the door learned it
+   * from Tailscale. Records a waiting request for the host; it never lets anyone in by itself.
+   */
+  join?: (k: Knock) => KnockAnswer;
+  /** The rate limits' counts, shared by every game of one bridge: a person's writes a minute count across all of them. */
+  limits?: Map<string, number[]>;
 }
 
 /** A request body: JSON, at most 64 KB. */
@@ -89,9 +101,48 @@ class Refused extends Error {
   }
 }
 
+/**
+ * What the bridge answers for, game by game. The first game is always first (the shared repo, the estimates and the
+ * default for a request that names no game stay with it); with no project its list of refs is empty, so every task
+ * route refuses. A later game with no project has nothing to answer and is left out.
+ */
+export function bridgeGamesOf(cfg: HubConfig): { id: string; refs: string[]; github?: string; buildtime?: { repo?: string; language?: string } }[] {
+  return gamesOf(cfg).flatMap((g, i) => {
+    if (!g.project && i > 0) return [];
+    return [{ id: g.id, refs: g.project?.refs ?? [], ...(g.github ? { github: g.github } : {}), ...(g.project?.buildtime ? { buildtime: g.project.buildtime } : {}) }];
+  });
+}
+
+/** The header that names the game a request is about; without it, the studio's first game. */
+export const GAME_HEADER = "x-studio-game";
+
+/**
+ * One bridge for a studio that holds several games: each game has its own project, work, GitHub repo and estimates, and
+ * a request names its game in X-Studio-Game (the first game when it names none). A game the studio doesn't hold is
+ * refused, never answered with another game's tasks. Join knocks and the rest of the host's side are the studio's, so any
+ * game's bridge answers them the same way.
+ */
+export function createGamesBridge(token: string, games: { id: string; deps: BridgeDeps }[]): http.Server {
+  if (games.length === 0) throw new Error("a bridge needs a game");
+  const expected = Buffer.from(`Bearer ${token}`);
+  const limits = new Map<string, number[]>();
+  const inner = games.map((g) => ({ id: g.id, handle: createBridge({ ...g.deps, token, limits }).listeners("request")[0] as http.RequestListener }));
+  const server = http.createServer((req, res) => {
+    const want = req.headers[GAME_HEADER];
+    const hit = want === undefined ? inner[0] : inner.find((g) => g.id === want);
+    if (hit) return hit.handle(req, res);
+    const auth = Buffer.from(String(req.headers.authorization ?? ""));
+    const ok = auth.length === expected.length && crypto.timingSafeEqual(auth, expected);
+    res.writeHead(ok ? 404 : 401, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", [BRIDGE_HEADER]: "1" });
+    res.end(JSON.stringify({ error: ok ? "this studio has no such game" : "who are you?" }));
+  });
+  server.requestTimeout = 35 * 60_000;
+  return server;
+}
+
 export function createBridge(deps: BridgeDeps): http.Server {
   const expected = Buffer.from(`Bearer ${deps.token}`);
-  const writes = new Map<string, number[]>();
+  const writes = deps.limits ?? new Map<string, number[]>();
   // The project's item ids, read again after a few seconds, so each write doesn't list everything first.
   let known: { at: number; ids: Set<string> } | undefined;
   const lister = deps.work("bridge");
@@ -134,7 +185,7 @@ export function createBridge(deps: BridgeDeps): http.Server {
 
   const server = http.createServer(async (req, res) => {
     const send = (status: number, v: unknown) => {
-      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", [BRIDGE_HEADER]: "1" });
       res.end(JSON.stringify(v));
     };
     try {
@@ -168,6 +219,30 @@ export function createBridge(deps: BridgeDeps): http.Server {
       const b = await body(req);
       const work = () => deps.work(person);
       const url = new URL(req.url ?? "/", "http://bridge.invalid");
+      if (url.pathname === "/join/knock") {
+        if (!deps.join) throw new Refused("this studio takes no invite codes", 404);
+        // Per address the door says it came from, and a higher limit for them all: one visitor can't lock others out.
+        const from = typeof b.from === "string" && /^[0-9a-fA-F.:]{3,45}$/.test(b.from) ? b.from : "unknown";
+        limited("knock", `from:${from}`, 10);
+        limited("knock", "door", 120);
+        const opt = (v: unknown, re: RegExp, name: string): string | undefined => {
+          if (v === undefined || v === "") return undefined;
+          if (typeof v !== "string" || !re.test(v)) throw new Refused(`${name}?`);
+          return v;
+        };
+        const tags = b.tags === undefined ? [] : Array.isArray(b.tags) && b.tags.length <= 20 && b.tags.every((t) => typeof t === "string" && /^tag:[a-z0-9-]{1,63}$/i.test(t)) ? (b.tags as string[]) : (() => { throw new Refused("tags?"); })();
+        const k: Knock = {
+          token: opt(b.token, TOKEN, "token") ?? (() => { throw new Refused("token?"); })(),
+          machine: opt(b.machine, /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/, "machine") ?? (() => { throw new Refused("machine?"); })(),
+          tags,
+          ...(opt(b.login, LOGIN, "login") ? { login: b.login as string } : {}),
+          ...(typeof b.name === "string" ? { name: b.name.slice(0, 80) } : {}),
+          ...(opt(b.nodeId, NODE_ID, "nodeId") ? { nodeId: b.nodeId as string } : {}),
+          ...(opt(b.os, /^[\w .-]{1,20}$/, "os") ? { os: b.os as string } : {}),
+        };
+        const a = deps.join(k);
+        return send(200, a.status === "invalid" ? { status: "invalid" } : { status: a.status, role: a.role, check: a.request.check });
+      }
       switch (url.pathname) {
         case "/work/list": {
           limited("read", person, 120);
@@ -283,15 +358,18 @@ export class BridgeClient {
   readonly #url: string;
   readonly #token: string;
   readonly person: string;
+  /** The game these calls are about (a studio that holds several); the bridge's first game when left out. */
+  readonly game?: string;
 
-  constructor(url: string, token: string, person: string) {
+  constructor(url: string, token: string, person: string, game?: string) {
     this.#url = url.replace(/\/$/, "");
     this.#token = token;
     this.person = person;
+    if (game !== undefined) this.game = game;
   }
 
   async call<T>(what: string, payload: Record<string, unknown> = {}): Promise<T> {
-    const headers = { Authorization: `Bearer ${this.#token}`, "X-Studio-Person": this.person, "Content-Type": "application/json" };
+    const headers = { Authorization: `Bearer ${this.#token}`, "X-Studio-Person": this.person, "Content-Type": "application/json", ...(this.game ? { "X-Studio-Game": this.game } : {}) };
     const r = await post(this.#url, what, headers, JSON.stringify(payload), 60_000);
     let v: Record<string, unknown> = {};
     try {
@@ -304,13 +382,84 @@ export class BridgeClient {
   }
 }
 
+/**
+ * A knock, recorded in the host's state: a new waiting request is told to the host (a notification on a Mac), who
+ * answers it with ggd host approve or deny, their coding agent, ggd manage or the Mac app.
+ */
+export function knockHere(k: Knock, dir = hostDir(), now = Math.floor(Date.now() / 1000), notify: (text: string) => void = notifyHost): KnockAnswer {
+  const { changed, answer } = withStateLock(dir, () => {
+    const s = readState(dir);
+    const r = knock(s, k, now);
+    if (r.state !== s) writeState(dir, r.state);
+    return { changed: r.state !== s, answer: r.answer };
+  });
+  if (changed && answer.status === "waiting") {
+    const r = answer.request;
+    notify(`Join request: ${r.kind === "person" ? r.login : `the machine ${r.machine}`} wants to join as ${r.role} (check ${r.check}). Approve: ggd host approve ${r.id}`);
+  }
+  return answer;
+}
+
+/**
+ * The Windows toast: a fixed script (run with -EncodedCommand) that reads the text from an environment variable and
+ * puts it in the toast's XML as a text node. The text is never part of the command line or the script, so no quote,
+ * `$()`, backtick or line break in it can run or change anything. Exported for the tests.
+ */
+export const TOAST_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "try {",
+  "  $t = $env:GLASSGAMES_TOAST_TEXT",
+  "  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+  "  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+  "  $x = New-Object Windows.Data.Xml.Dom.XmlDocument",
+  "  $x.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>GlassGames</text><text></text></binding></visual></toast>')",
+  "  [void]$x.GetElementsByTagName('text').Item(1).AppendChild($x.CreateTextNode($t))",
+  "  $n = [Windows.UI.Notifications.ToastNotification]::new($x)",
+  "  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($n)",
+  "} catch { }",
+].join("\n");
+
+/** What runs a toast: the program, its arguments (all fixed) and the environment that carries the text. */
+export function toastCommand(text: string, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  return {
+    file: powershellExe(env),
+    args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(TOAST_SCRIPT, "utf16le").toString("base64")],
+    env: { ...env, GLASSGAMES_TOAST_TEXT: text.replace(/\0/g, "").slice(0, 600) },
+  };
+}
+
+/** A notification on the host's computer (a Mac, or Windows; nowhere else yet): the text goes in as an argument or the environment, never as script. */
+export function notifyHost(text: string, o: { platform?: NodeJS.Platform; exec?: typeof execFile; env?: NodeJS.ProcessEnv } = {}): void {
+  const platform = o.platform ?? process.platform;
+  const exec = o.exec ?? execFile;
+  if (platform === "darwin") exec("osascript", ["-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "GlassGames"', "-e", "end run", text], { timeout: 10_000 }, () => undefined);
+  else if (platform === "win32") {
+    const c = toastCommand(text, o.env);
+    exec(c.file, c.args, { timeout: 15_000, env: c.env, windowsHide: true }, () => undefined);
+  }
+}
+
+/** On every answer: what `ggd bridge status` looks for, to tell this bridge from another program that took the port (it carries no secret). */
+export const BRIDGE_HEADER = "x-glassgames-bridge";
+
+/**
+ * The token file the container holds, made once. On Windows its folder is locked to the user first (what is made in it
+ * inherits that), so the file never exists with anyone else's access, not even between being made and being locked.
+ */
+export function makeTokenFile(tokenFile: string, acl: AclOptions = {}): void {
+  if ((acl.platform ?? process.platform) === "win32") ensureDir(path.dirname(tokenFile), acl);
+  if (fs.existsSync(tokenFile)) return;
+  fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
+  writePrivate(tokenFile, crypto.randomBytes(32).toString("base64url"), acl); // 0600, or locked to the user's account on Windows
+}
+
 /** The socket file of a `unix:/path` bridge address, or undefined for an http one. */
 export const socketOf = (url: string): string | undefined => (url.startsWith("unix:") ? url.slice("unix:".length) : undefined);
 
 const MAX_ANSWER = 32 << 20;
 
 /** One POST to the bridge: `http://host:port`, or `unix:/path` (a Linux host, where a container can't reach loopback). */
-export function post(url: string, what: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<{ status: number; body: string }> {
+export function post(url: string, what: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<{ status: number; body: string; headers?: http.IncomingHttpHeaders }> {
   const socketPath = socketOf(url);
   const where = socketPath ? { socketPath, path: what } : (() => {
     const u = new URL(what, `${url}/`);
@@ -325,7 +474,7 @@ export function post(url: string, what: string, headers: Record<string, string>,
         if (size > MAX_ANSWER) req.destroy(new Error("the bridge's answer is too big"));
         else parts.push(b);
       });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8") }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8"), headers: res.headers }));
       res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new Error("the bridge didn't answer in time")));
@@ -530,6 +679,11 @@ export function mayShare(person: string, cfg: HubConfig, dir = hostDir()): boole
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const flag = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
+  // A Windows task (no console, no environment of its own): its log file and the config folder come as flags.
+  const logFile = flag("--log");
+  if (logFile) logToFile(path.resolve(logFile));
+  const configHome = flag("--config-home");
+  if (configHome && path.isAbsolute(configHome)) process.env.XDG_CONFIG_HOME = configHome;
   const cfg: HubConfig = loadConfig(flag("--config") ?? defaultConfig());
   if (!cfg.project) {
     console.error("hub.json has no project: the bridge has nothing to serve.");
@@ -537,9 +691,11 @@ if (import.meta.main) {
   }
   // The token the container holds: made once, kept in a file only the owner can read.
   const tokenFile = flag("--token-file") ?? path.join(cfg.dataDir, "bridge.token");
-  if (!fs.existsSync(tokenFile)) {
-    fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(tokenFile, crypto.randomBytes(32).toString("base64url"), { mode: 0o600 });
+  try {
+    makeTokenFile(tokenFile);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
   }
   // A token file a crash left empty would let "Bearer " in; one others can read isn't a secret.
   const token = fs.readFileSync(tokenFile, "utf8").trim();
@@ -547,7 +703,16 @@ if (import.meta.main) {
     console.error(`${tokenFile} holds no usable token: delete it and start the bridge again to make a new one.`);
     process.exit(1);
   }
-  if (process.platform !== "win32" && fs.statSync(tokenFile).mode & 0o077) {
+  if (process.platform === "win32") {
+    // No mode bits here: the file is locked to the user's account at every start (a file someone loosened is made
+    // right again). If that can't be done the token is not a secret, so the bridge doesn't start.
+    try {
+      restrictToUser(tokenFile);
+    } catch (e) {
+      console.error(`${(e as Error).message} (rotate the token: delete it, restart the bridge and the container).`);
+      process.exit(1);
+    }
+  } else if (fs.statSync(tokenFile).mode & 0o077) {
     console.error(`${tokenFile} can be read by others: chmod 600 it (and rotate it: delete it, restart the bridge and the container).`);
     process.exit(1);
   }
@@ -564,6 +729,8 @@ if (import.meta.main) {
   // build checkout (NAME.git in the mirror folder), and the bridge applies pushes to it.
   const served = game?.shared && mirror ? `${path.resolve(mirror)}.git` : undefined;
   const label = game ? (game.github ?? `${game.name} (local)`) : "";
+  // The studio's other games are mirrored beside the first, each in a folder of its own named for the game.
+  const others = mirror ? mirrorGames(cfg).filter((m) => m.game.name !== game?.name).map((m) => ({ ...m.game, dir: path.join(path.dirname(path.resolve(mirror)), m.game.name) })) : [];
   // One sync at a time: a push, a moved branch and the minute can all ask at once.
   const sync = oneAtATime(async () => {
     if (!game || !mirror) return;
@@ -575,16 +742,34 @@ if (import.meta.main) {
     } catch (e) {
       console.error(`mirror: ${(e as Error).message}`);
     }
+    for (const o of others) {
+      try {
+        if (o.shared) await syncServed(o.local!, `${o.dir}.git`);
+        const sha = await syncMirror(o.github ?? o.local!, o.dir);
+        console.log(`mirror: ${o.github ?? `${o.name} (local)`} at ${sha.slice(0, 7)}`);
+      } catch (e) {
+        console.error(`mirror: ${o.name}: ${(e as Error).message}`);
+      }
+    }
   });
-  const server = createBridge({
-    refs: cfg.project.refs,
-    token,
-    work: workFor(cfg),
-    ...(cfg.github ? { github: new GitHubCli(cfg.github) } : {}),
-    estimator: new BuildTime({ ...cfg.project.buildtime, cacheFile: path.join(cfg.dataDir, "buildtime.json") }),
-    log: (l) => console.error(l),
-    ...(game?.shared ? { shared: { bare: game.local!, mayPush: (p: string) => mayShare(p, cfg), after: sync } } : {}),
-  });
+  // One bridge answers for every game: each has its own project, work, GitHub repo and estimates; only the first game's
+  // shared repo is served through the studio's door.
+  const server = createGamesBridge(token, bridgeGamesOf(cfg).map((g, i) => {
+    const gc = withGame(cfg, g.id);
+    return {
+      id: g.id,
+      deps: {
+        refs: g.refs,
+        token,
+        work: workFor(gc),
+        ...(g.github ? { github: new GitHubCli(g.github) } : {}),
+        estimator: new BuildTime({ ...g.buildtime, cacheFile: path.join(cfg.dataDir, i === 0 ? "buildtime.json" : `buildtime-${g.id}.json`) }),
+        log: (l: string) => console.error(l),
+        ...(i === 0 && game?.shared ? { shared: { bare: game.local!, mayPush: (p: string) => mayShare(p, cfg), after: sync } } : {}),
+        join: (k: Knock) => knockHere(k),
+      },
+    };
+  }));
   const socket = flag("--socket");
   if (socket) {
     listenOnSocket(server, path.resolve(socket), () => console.log(`bridge: unix:${path.resolve(socket)} (token in ${tokenFile})`)).catch((e: Error) => {

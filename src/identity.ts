@@ -17,6 +17,10 @@ export interface WhoisAnswer {
   login?: string;
   name?: string;
   tags?: string[];
+  /** The machine's Tailscale node ID (StableID), its name and its OS: what a join request shows and approves. */
+  nodeId?: string;
+  machine?: string;
+  os?: string;
 }
 
 export type Whois = (addr: string) => Promise<WhoisAnswer | undefined>;
@@ -29,8 +33,10 @@ export function tailscaleWhois(bin = process.env.TAILSCALE_BIN ?? "tailscale"): 
       execFile(bin, ["whois", "--json", addr], { timeout: 3000, maxBuffer: 1 << 20 }, (err, stdout) => {
         if (err) return resolve(undefined);
         try {
-          const d = JSON.parse(stdout) as { UserProfile?: { LoginName?: string; DisplayName?: string }; Node?: { Tags?: string[] } };
-          resolve({ login: d.UserProfile?.LoginName, name: d.UserProfile?.DisplayName, tags: d.Node?.Tags ?? [] });
+          const d = JSON.parse(stdout) as { UserProfile?: { LoginName?: string; DisplayName?: string }; Node?: { Tags?: string[]; StableID?: string; ComputedName?: string; Name?: string; Hostinfo?: { OS?: string; Hostname?: string } } };
+          const n = d.Node;
+          const machine = n?.ComputedName || n?.Hostinfo?.Hostname || n?.Name?.split(".")[0];
+          resolve({ login: d.UserProfile?.LoginName, name: d.UserProfile?.DisplayName, tags: n?.Tags ?? [], ...(n?.StableID ? { nodeId: n.StableID } : {}), ...(machine ? { machine } : {}), ...(n?.Hostinfo?.OS ? { os: n.Hostinfo.OS } : {}) });
         } catch {
           resolve(undefined);
         }
@@ -55,7 +61,7 @@ export interface IdentifyOptions {
   selfAddresses?: ReadonlySet<string>;
 }
 
-export function makeIdentify(cfg: Pick<HubConfig, "localOwner" | "people" | "devices">, whois: Whois, opts: IdentifyOptions = {}): Identify & { cacheSize(): number } {
+export function makeIdentify(cfg: Pick<HubConfig, "localOwner" | "people" | "devices" | "machines">, whois: Whois, opts: IdentifyOptions = {}): Identify & { cacheSize(): number } {
   const now = opts.now ?? Date.now;
   const self = opts.selfAddresses ?? new Set<string>();
   const devices = cfg.devices ?? {};
@@ -76,6 +82,9 @@ export function makeIdentify(cfg: Pick<HubConfig, "localOwner" | "people" | "dev
     const who = await whois(addr);
     if (!who) return undefined;
     const tags = (who.tags ?? []).map((t) => t.toLowerCase());
+    // A machine the host approved by itself (its join request): this node, whatever its tags say.
+    const machineKey = who.nodeId && cfg.machines && Object.hasOwn(cfg.machines, who.nodeId) ? cfg.machines[who.nodeId] : undefined;
+    if (machineKey && Object.hasOwn(cfg.people, machineKey)) return { login: machineKey, name: who.machine || machineKey, role: cfg.people[machineKey], via: "tailscale" };
     if (tags.length > 0) {
       // Every tag claimed, all by the same person: a tag nobody claims (tag:server) means a device that isn't theirs alone.
       const owners = new Set(tags.map((t) => (Object.hasOwn(devices, t) ? devices[t] : "")));

@@ -1,28 +1,36 @@
-// The bridge as a background service on the owner's computer (launchd on a Mac, a systemd user unit on Linux), so it
-// runs whether or not a terminal is open:
+// The bridge as a background service on the owner's computer (launchd on a Mac, a systemd user unit on Linux, a
+// per-user Scheduled Task at logon on Windows), so it runs whether or not a terminal is open:
 //
 //   ggd bridge install     write the service and start it (again, if it was running)
 //   ggd bridge status      whether it's running and answering
+//   ggd bridge restart     start the installed service again (ggd update does this, so it runs the new ggd)
 //   ggd bridge uninstall   stop it and remove the service
 //
 // It runs the bridge (`bridge-serve`) as the owner, on 127.0.0.1 only, with the PATH that finds glasswitness, gh and
 // buildtime, and the service manager starts it again if it stops. Logs: ~/Library/Logs/glassgames-bridge.log on a
-// Mac; on Linux, `journalctl --user -u glassgames-bridge`.
+// Mac; on Linux, `journalctl --user -u glassgames-bridge`; on Windows, %LOCALAPPDATA%\glassgames\bridge.log.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { post } from "./bridge.ts";
-import { DOCKER_APP_BIN } from "./host_run.ts";
+import { BRIDGE_HEADER, post } from "./bridge.ts";
+import { DOCKER_APP_BIN } from "./engine.ts";
 import { HUB_ROOT, packaged, selfArgv } from "./self.ts";
 import { MIRROR_NAME } from "./host_core.ts";
+import { bridgePort, hostDir } from "./host_state.ts";
+import { principal, restrictToUser, type AclOptions } from "./private.ts";
+import { powershellExe, systemRoot, winTool } from "./winsys.ts";
 
 export const LABEL = "dev.glassgames.bridge";
 /** Where the service runs: the source tree, or (a packaged ggd has none) the home folder, never wherever install ran. */
 const HUB = packaged ? os.homedir() : HUB_ROOT;
 /** The repo mirror's parent: beside the source tree (docker-compose.yml mounts ../hub-mirror), or in the user's data folder. */
 export const mirrorRoot = (home = os.homedir()): string => (packaged ? path.join(home, ".local", "share", "glassgames", "hub-mirror") : path.join(path.dirname(HUB_ROOT), "hub-mirror"));
+/** The bridge's port when the caller names none: the one the host was made with (kept in its state), else 8791. */
+const defaultPort = (env: NodeJS.ProcessEnv = process.env): number => bridgePort(env, hostDir(env));
 export const UNIT = "glassgames-bridge.service";
+/** The Windows Scheduled Task's name (in the task folder's root, the user's own). */
+export const TASK = "GlassGames Bridge";
 
 const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -37,14 +45,20 @@ export interface ServiceOptions {
   socket?: string;
   /** XDG_CONFIG_HOME as the installing shell had it: the service must read the same host state `ggd host up` wrote. */
   configHome?: string;
+  /** Windows: the log the bridge writes itself (a hidden console has nowhere to show output), and the config folder. */
+  log?: string;
+  /** Windows: who the task is for, as a SID (S-1-5-...): Task Scheduler takes it in the principal and the trigger, and it survives a renamed account. Else DOMAIN\\name. */
+  user?: string;
 }
 
 /** The program and arguments the service runs: this program's `bridge-serve`, with the owner's config. */
 function serviceArgs(o: ServiceOptions): string[] {
   // A line break would end the plist string or the unit's ExecStart line and start something else.
-  for (const v of [o.node, o.config, o.mirror ?? "", o.socket ?? "", o.home]) if (/[\r\n\0]/.test(v)) throw new Error("a path with a line break can't go in a service definition");
+  for (const v of [o.node, o.config, o.mirror ?? "", o.socket ?? "", o.home, o.log ?? "", o.configHome ?? ""]) if (/[\r\n\0]/.test(v)) throw new Error("a path with a line break can't go in a service definition");
   const where = o.socket ? ["--socket", o.socket] : ["--port", String(o.port)];
-  return [...selfArgv(["bridge-serve"], { node: o.node }), "--config", o.config, ...where, ...(o.mirror ? ["--mirror", o.mirror] : [])];
+  // A Windows task can't set environment variables: the config folder (XDG_CONFIG_HOME) and the log go as flags.
+  const win = [...(o.log ? ["--log", o.log] : []), ...(o.log && o.configHome ? ["--config-home", o.configHome] : [])];
+  return [...selfArgv(["bridge-serve"], { node: o.node }), "--config", o.config, ...where, ...(o.mirror ? ["--mirror", o.mirror] : []), ...win];
 }
 
 /** The PATH the service runs with. System folders first: git and friends run with the owner's GitHub sign-in, so they're
@@ -56,9 +70,10 @@ function servicePath(o: ServiceOptions, system: string[]): string {
 
 export function plist(o: ServiceOptions): string {
   const args = serviceArgs(o);
-  // Docker Desktop's own CLI folder: `ggd host`'s supervisor runs `docker` from the service, and a Mac without the
-  // /usr/local/bin links (Docker Desktop makes them only if you let it) still has it there. It comes before Homebrew's
-  // folder, which any admin account can write to; only its owner writes Docker Desktop's.
+  // Docker Desktop's own CLI folder: for a host that runs on the person's Docker, `ggd host`'s supervisor runs `docker`
+  // from the service, and a Mac without the /usr/local/bin links (Docker Desktop makes them only if you let it) still
+  // has it there. It comes before Homebrew's folder, which any admin account can write to; only its owner writes
+  // Docker Desktop's. GlassGames' own engine needs none of this: the supervisor runs its own docker by absolute path.
   const pathVar = servicePath(o, ["/usr/bin", "/bin", "/usr/sbin", "/sbin", DOCKER_APP_BIN, "/opt/homebrew/bin", "/usr/local/bin"]);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -88,7 +103,7 @@ ${args.map((a) => `    <string>${xml(a)}</string>`).join("\n")}
 }
 
 type Exec = (cmd: string, args: string[]) => string;
-const run: Exec = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
+const run: Exec = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000, windowsHide: true });
 
 /** One word of a systemd command line or value: quoted, with `\\`, `"`, `%` and `$` made literal. */
 const sd = (a: string) => `"${a.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
@@ -118,6 +133,101 @@ WantedBy=default.target
 `;
 }
 
+// ---------- Windows: a Scheduled Task ----------
+
+/** One argument of a Windows command line, quoted the way CommandLineToArgvW (and so Node and every C runtime) reads it back. */
+export function winQuote(a: string): string {
+  if (/[\r\n\0%]/.test(a)) throw new Error("a path with a line break or % can't go in a scheduled task");
+  if (a !== "" && !/[\s"]/.test(a)) return a;
+  // Backslashes just before a quote (or the closing one) are doubled; the quote itself is escaped.
+  return `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+}
+
+/** Where the Windows task's XML is kept (what `schtasks /Create /XML` was given): also how `ensure` knows it is current. */
+export const taskFile = (home = os.homedir()): string => path.join(home, "AppData", "Local", "glassgames", "bridge-task.xml");
+/** The bridge's log on Windows: a task has no console to show it on. */
+export const winLog = (home = os.homedir()): string => path.join(home, "AppData", "Local", "glassgames", "bridge.log");
+
+/** DOMAIN\name of the user the task is for. */
+const taskUser = (env: NodeJS.ProcessEnv): string => {
+  const name = env.USERNAME;
+  if (!name) throw new Error("can't tell which Windows user the task is for (USERNAME is not set)");
+  return env.USERDOMAIN ? `${env.USERDOMAIN}\\${name}` : name;
+};
+
+/**
+ * The Windows task's definition (Task Scheduler XML): at this user's logon, as this user with limited rights (no
+ * elevation), never stopped for running long, on battery too. Kept up two ways: RestartOnFailure (a minute after a
+ * failure, when conhost passes ggd's exit code on) and, as the backstop that doesn't depend on that, a trigger every
+ * five minutes, indefinitely; MultipleInstancesPolicy IgnoreNew makes a repeat while it runs do nothing.
+ *
+ * Hidden launch: ggd.exe is a console program, and a task run in the user's session would open a console window. The
+ * action is `conhost.exe --headless ggd.exe ...`: conhost (in Windows since 10 1809, so on every Windows 10 and 11
+ * PC) hosts ggd's console with no window at all, where powershell -WindowStyle Hidden flashes one, and wscript+VBS is
+ * being removed from Windows 11. Output has nowhere to go then, so the bridge writes its own log (`--log`).
+ */
+export function taskXml(o: ServiceOptions, env: NodeJS.ProcessEnv = process.env): string {
+  const args = serviceArgs(o).map(winQuote).join(" ");
+  const conhost = winTool("conhost.exe", env);
+  const user = xml(o.user ?? taskUser(env));
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>GlassGames bridge: the shared studio's door to this computer</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>${user}</UserId>
+    </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2024-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>${user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${xml(conhost)}</Command>
+      <Arguments>${xml(`--headless ${args}`)}</Arguments>
+      <WorkingDirectory>${xml(HUB)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+`;
+}
+
+/** schtasks reads the XML file as UTF-16 LE with a byte order mark (what its own export writes). */
+export const taskBytes = (text: string): Buffer => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+const decodeTask = (b: Buffer): string => (b[0] === 0xff && b[1] === 0xfe ? b.subarray(2).toString("utf16le") : b.toString("utf8"));
+
 export const unitPath = (home = os.homedir()): string => path.join(home, ".config", "systemd", "user", UNIT);
 
 export function plistPath(home = os.homedir()): string {
@@ -137,16 +247,20 @@ export function linuxSocket(home = os.homedir(), env: NodeJS.ProcessEnv = proces
 export const LINGER_HINT = "To keep the bridge running after you log out (and start it at boot): loginctl enable-linger $USER";
 
 /** `game`: the mirror's folder name (gameOf in host_core.ts), when hub.json names a game to mirror. */
-type ServiceTarget = { config: string; game?: string; port?: number; home?: string; exec?: Exec; platform?: NodeJS.Platform };
+type ServiceTarget = { config: string; game?: string; port?: number; home?: string; exec?: Exec; platform?: NodeJS.Platform; /** Windows: waits between polls of the task (tests), whether a file exists (tests). */ sleep?: (ms: number) => void; exists?: (f: string) => boolean; /** Windows: the environment the task's user comes from (tests). */ env?: NodeJS.ProcessEnv };
 
 /** The file the service is defined in, and what it holds: pure but for the home folder, so `ensure` can compare. */
 export function definition(o: ServiceTarget): { file: string; text: string } {
   const platform = o.platform ?? process.platform;
-  if (platform !== "darwin" && platform !== "linux") throw new Error("the bridge service is for a Mac (launchd) or Linux (systemd)");
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") throw new Error("the bridge service is for a Mac (launchd), Linux (systemd) or Windows (Task Scheduler)");
   const home = o.home ?? os.homedir();
   if (o.game !== undefined && !MIRROR_NAME.test(o.game)) throw new Error(`"${o.game.slice(0, 40)}" isn't a folder name for the mirror`);
   const mirror = o.game ? path.join(mirrorRoot(home), o.game) : undefined;
-  const def: ServiceOptions = { node: process.execPath, config: o.config, ...(mirror ? { mirror } : {}), port: o.port ?? 8791, home, ...(platform === "linux" ? { socket: linuxSocket(home) } : {}), ...configHomeOf(process.env) };
+  const def: ServiceOptions = { node: process.execPath, config: o.config, ...(mirror ? { mirror } : {}), port: o.port ?? defaultPort(o.env), home, ...(platform === "linux" ? { socket: linuxSocket(home) } : {}), ...(platform === "win32" ? { log: winLog(home) } : {}), ...configHomeOf(process.env) };
+  if (platform === "win32") {
+    const who = principal(o.exec, o.env);
+    return { file: taskFile(home), text: taskXml({ ...def, ...(who.startsWith("*") ? { user: who.slice(1) } : {}) }, o.env ?? process.env) };
+  }
   return platform === "linux" ? { file: unitPath(home), text: unit(def) } : { file: plistPath(home), text: plist(def) };
 }
 
@@ -156,11 +270,45 @@ function configHomeOf(env: NodeJS.ProcessEnv): { configHome?: string } {
   return v && path.isAbsolute(v) && !/[\r\n\0]/.test(v) ? { configHome: v } : {};
 }
 
+/** Sleep, for the synchronous service calls (the same wait the launchd retry below uses). */
+const pause = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Poll `ok` about every half second, up to 10 seconds (20 polls); whether it came true. */
+function await_(ok: () => boolean, sleep: (ms: number) => void): boolean {
+  for (let i = 0; i < 20; i++) {
+    if (ok()) return true;
+    sleep(500);
+  }
+  return ok();
+}
+
 export function install(o: ServiceTarget): string {
   const platform = o.platform ?? process.platform;
   const { file, text } = definition(o);
   const exec = o.exec ?? run;
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (platform === "win32") {
+    const env = o.env ?? process.env;
+    const sleep = o.sleep ?? pause;
+    // The folder holds the task's XML and the bridge's log (which names paths): the user's alone.
+    restrictToUser(path.dirname(file), { dir: true, exec, env, platform });
+    fs.writeFileSync(file, taskBytes(text));
+    const wasRunning = taskState(exec, env) === "Running";
+    exec(winTool("schtasks.exe", env), ["/Create", "/TN", TASK, "/XML", file, "/F"]);
+    if (wasRunning) {
+      // A running one is ended and waited for: /Run on a task that is still stopping does nothing, and the old
+      // definition would carry on.
+      try {
+        exec(winTool("schtasks.exe", env), ["/End", "/TN", TASK]);
+      } catch {
+        // It stopped meanwhile.
+      }
+      if (!(await_(() => taskState(exec, env) !== "Running", sleep))) throw new Error("the old bridge task is still stopping after 10 seconds: see ggd host status, then run ggd bridge install again");
+    }
+    exec(winTool("schtasks.exe", env), ["/Run", "/TN", TASK]);
+    if (!(await_(() => taskState(exec, env) === "Running", sleep))) throw new Error(`the bridge task didn't start within 10 seconds: ggd host status says what it sees (the log: ${winLog(o.home)})`);
+    return file;
+  }
   fs.writeFileSync(file, text, { mode: 0o644 });
   if (platform === "linux") {
     // Running already: it takes the new definition by a restart, as launchd's out-then-in does below.
@@ -190,6 +338,23 @@ export function install(o: ServiceTarget): string {
   return file;
 }
 
+/**
+ * The task's state as the Task Scheduler names it (Running, Ready, Disabled, Queued): from PowerShell, whose enum
+ * names don't change with the display language (schtasks' own text does). "not installed" when there is no such task.
+ * The script is fixed text with the task's constant name: nothing from outside is in it.
+ */
+export const STATE_SCRIPT = `(Get-ScheduledTask -TaskName '${TASK}' -ErrorAction Stop).State.ToString()`;
+/** What the registered task runs (program, then arguments, one per line), by the same fixed kind of script. */
+export const ACTION_SCRIPT = `$a = (Get-ScheduledTask -TaskName '${TASK}' -ErrorAction Stop).Actions[0]; $a.Execute; $a.Arguments`;
+const psArgs = (script: string): string[] => ["-NoProfile", "-NonInteractive", "-Command", script];
+export function taskState(exec: Exec, env: NodeJS.ProcessEnv = process.env): string {
+  try {
+    return exec(powershellExe(env), psArgs(STATE_SCRIPT)).trim() || "not installed";
+  } catch {
+    return "not installed";
+  }
+}
+
 /** systemd's word for the unit (`active`, `inactive`, `failed`…): `is-active` exits non-zero for all but `active`. */
 function unitState(exec: Exec): string {
   try {
@@ -201,8 +366,52 @@ function unitState(exec: Exec): string {
 }
 const isActive = (exec: Exec): boolean => unitState(exec) === "active";
 
-export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform } = {}): void {
+/**
+ * Start the installed service again, so it runs the ggd file as it is now (launchd kickstart, `schtasks /End` then
+ * `/Run`, `systemctl --user restart`). "not installed" when there is no service to restart.
+ */
+export function restart(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; sleep?: (ms: number) => void } = {}): "restarted" | "not installed" {
   const exec = o.exec ?? run;
+  const platform = o.platform ?? process.platform;
+  if (platform === "win32") {
+    const env = o.env ?? process.env;
+    const sleep = o.sleep ?? pause;
+    const state = taskState(exec, env);
+    if (state === "not installed") return "not installed";
+    if (state === "Running") {
+      try {
+        exec(winTool("schtasks.exe", env), ["/End", "/TN", TASK]);
+      } catch {
+        // It stopped meanwhile.
+      }
+      if (!(await_(() => taskState(exec, env) !== "Running", sleep))) throw new Error("the bridge task is still stopping after 10 seconds: ggd bridge install starts it again");
+    }
+    exec(winTool("schtasks.exe", env), ["/Run", "/TN", TASK]);
+    return "restarted";
+  }
+  if (platform === "linux") {
+    if (unitState(exec) === "not installed") return "not installed";
+    exec("systemctl", ["--user", "restart", UNIT]);
+    return "restarted";
+  }
+  if (!fs.existsSync(plistPath(o.home))) return "not installed";
+  exec("launchctl", ["kickstart", "-k", `gui/${process.getuid!()}/${LABEL}`]);
+  return "restarted";
+}
+
+export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): void {
+  const exec = o.exec ?? run;
+  if ((o.platform ?? process.platform) === "win32") {
+    for (const args of [["/End", "/TN", TASK], ["/Delete", "/TN", TASK, "/F"]]) {
+      try {
+        exec(winTool("schtasks.exe", o.env), args);
+      } catch {
+        // Not installed, or not running.
+      }
+    }
+    fs.rmSync(taskFile(o.home), { force: true });
+    return;
+  }
   if ((o.platform ?? process.platform) === "linux") {
     try {
       exec("systemctl", ["--user", "disable", "--now", UNIT]);
@@ -232,17 +441,25 @@ export interface Probe {
   running: boolean;
   /** Something answers on the bridge's address (with "who are you?"). */
   answers: boolean;
+  /** Something answers there that isn't this bridge: the port is another program's. */
+  foreign?: boolean;
   /** The bridge's address, for the line. */
   where: string;
   /** Where its log is. */
   logs: string;
+  /** Windows: the Task Scheduler task's name. */
+  task?: string;
 }
 
-export async function probe(o: { port?: number; socket?: string; exec?: Exec; platform?: NodeJS.Platform } = {}): Promise<Probe> {
+export async function probe(o: { port?: number; socket?: string; exec?: Exec; platform?: NodeJS.Platform; home?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Probe> {
   const exec = o.exec ?? run;
-  const linux = (o.platform ?? process.platform) === "linux";
+  const platform = o.platform ?? process.platform;
+  const linux = platform === "linux";
   let loaded = "not installed";
-  if (linux) {
+  if (platform === "win32") {
+    const state = taskState(exec, o.env);
+    loaded = state === "Running" ? "running" : state === "not installed" ? "not installed" : `installed, not running (${state})`;
+  } else if (linux) {
     const state = unitState(exec);
     loaded = state === "active" ? "running" : fs.existsSync(unitPath()) ? `installed, not running (${state})` : "not installed";
   } else {
@@ -253,22 +470,53 @@ export async function probe(o: { port?: number; socket?: string; exec?: Exec; pl
       // Not loaded.
     }
   }
-  // It answers strangers with "who are you?" (401): that's it being there.
+  // It answers strangers with "who are you?" (401) and says it is the bridge in a header. Another program that holds
+  // the port (on a shared PC, another user's) may answer 401 too, so a 401 alone isn't taken for ours: only one with the
+  // header, or one while the service manager says our own bridge is running (a bridge from before the header existed).
   const socket = linux ? (o.socket ?? linuxSocket()) : undefined;
-  const where = socket ? `unix:${socket}` : `127.0.0.1:${o.port ?? 8791}`;
-  const answers = await post(socket ? where : `http://${where}`, "/", {}, "", 3000).then(
-    (r) => r.status === 401,
-    () => false,
+  const where = socket ? `unix:${socket}` : `127.0.0.1:${o.port ?? defaultPort(o.env)}`;
+  const reply = await post(socket ? where : `http://${where}`, "/", {}, "", 3000).then(
+    (r) => ({ status: r.status, ours: r.headers?.[BRIDGE_HEADER] !== undefined }),
+    () => undefined,
   );
-  const logs = linux ? "journalctl --user -u glassgames-bridge" : "~/Library/Logs/glassgames-bridge.log";
-  return { loaded, running: loaded === "running", answers, where, logs };
+  const answers = reply !== undefined && reply.status === 401 && (reply.ours || loaded === "running");
+  const foreign = reply !== undefined && !answers;
+  const logs = platform === "win32" ? winLog(o.home) : linux ? "journalctl --user -u glassgames-bridge" : "~/Library/Logs/glassgames-bridge.log";
+  return { loaded, running: loaded === "running", answers, ...(foreign ? { foreign } : {}), where, logs, ...(platform === "win32" ? { task: TASK } : {}) };
 }
 
-export async function status(o: { port?: number; socket?: string; exec?: Exec; platform?: NodeJS.Platform } = {}): Promise<string> {
-  const { loaded, answers, where, logs } = await probe(o);
+export async function status(o: { port?: number; socket?: string; exec?: Exec; platform?: NodeJS.Platform; home?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
+  const { loaded, answers, foreign, where, logs } = await probe(o);
+  if (foreign) return `bridge service: ${loaded}; ${PORT_BUSY(where)}`;
   if (loaded === "running" && answers) return `bridge service: running, answering on ${where}`;
   if (loaded !== "running" && answers) return `bridge service: ${loaded}; something else is answering on ${where} (a bridge started by hand?): stop it, then ggd bridge install`;
   return `bridge service: ${loaded}; nothing answering on ${where}${loaded === "running" ? ` yet (see ${logs})` : ""}`;
+}
+
+/** What a port that another program holds looks like in a status line. */
+export const PORT_BUSY = (where: string): string => `port ${where.replace(/^127\.0\.0\.1:/, "")} is in use by another program (it isn't the bridge): free it (on a shared PC another user may hold it; netstat -ano shows which), then ggd bridge install`;
+
+/**
+ * The registered Windows task's program and arguments: what Task Scheduler will run, as the PowerShell state script's
+ * sibling reports them. Undefined when it can't be read (no such task).
+ */
+function registeredAction(exec: Exec, env?: NodeJS.ProcessEnv): { execute: string; args: string } | undefined {
+  try {
+    const [execute = "", ...rest] = exec(powershellExe(env), psArgs(ACTION_SCRIPT)).replace(/\r/g, "").split("\n");
+    return execute.trim() ? { execute: execute.trim(), args: rest.join("\n").trim() } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the registered task is what the definition says and its program is there (a moved or removed ggd.exe makes a task that can't start). */
+function actionIsCurrent(o: ServiceTarget, text: string): boolean {
+  const want = { execute: /<Command>(.*)<\/Command>/.exec(text)?.[1], args: /<Arguments>(.*)<\/Arguments>/.exec(text)?.[1] };
+  const unxml = (v: string | undefined): string => (v ?? "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const have = registeredAction(o.exec ?? run, o.env);
+  if (!have || have.execute.toLowerCase() !== unxml(want.execute).toLowerCase() || have.args !== unxml(want.args)) return false;
+  const program = /^--headless ("([^"]+)"|\S+)/.exec(have.args);
+  return !!program && (o.exists ?? fs.existsSync)(program[2] ?? program[1]);
 }
 
 /**
@@ -278,8 +526,9 @@ export async function status(o: { port?: number; socket?: string; exec?: Exec; p
  */
 export async function ensure(o: ServiceTarget): Promise<"unchanged" | "installed"> {
   const { file, text } = definition(o);
-  const same = fs.existsSync(file) && fs.readFileSync(file, "utf8") === text;
-  if (same && (await probe(o)).running) return "unchanged";
+  const same = fs.existsSync(file) && decodeTask(fs.readFileSync(file)) === text;
+  // Windows: the stored XML says what was asked, not what Task Scheduler holds (the task can be changed or its ggd.exe moved).
+  if (same && (await probe(o)).running && ((o.platform ?? process.platform) !== "win32" || actionIsCurrent(o, text))) return "unchanged";
   install(o);
   return "installed";
 }

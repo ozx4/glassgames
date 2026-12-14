@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { ROLES, TS_NAME, TS_TAG, type HostConfig, type HubConfig, type Role } from "./config.ts";
+import { gamesOf, withGame } from "./games.ts";
 
 export const CONTAINER = "glassgames-host";
 export const DATA_VOLUME = "glassgames-data";
@@ -22,11 +23,14 @@ export function joinLines(o: { hostname: string; repo?: string; shared?: string;
   const flags = `--join ${o.hostname}${from}${o.invite ? ` --invite ${o.invite}` : ""}`;
   return { unix: `curl -fsSL ${INSTALL_URL} | sh -s -- ${flags}`, windows: `& ([scriptblock]::Create((irm ${INSTALL_PS1_URL}))) ${flags}` };
 }
-/** Where the container reaches the bridge: Docker Desktop on a Mac forwards this name to the host's loopback. */
+/** Where the container reaches the bridge: Docker Desktop (Mac, Windows) forwards this name to the host: its backend process connects, so it arrives from the host itself, on loopback. */
 export const MAC_BRIDGE = (port: number): string => `http://host.docker.internal:${port}`;
 /** On Linux a container can't reach the host's loopback: the bridge's socket folder is mounted here instead. */
 export const LINUX_BRIDGE = "unix:/run/bridge/bridge.sock";
 /** A prebuilt image a packaged ggd could pull instead of building from its embedded context. Not published, so it builds. */
+/** Where `ggd host` runs. Docker Desktop on Windows (WSL 2) is a VM like the Mac's: the Mac's path, but for the mounts. */
+export type HostPlatform = "darwin" | "linux" | "win32";
+
 export const PREBUILT_IMAGE = "ghcr.io/glassgames/glassgames";
 export const PREBUILT_PUBLISHED = false;
 const RUN_LABEL = "dev.glassgames.run";
@@ -40,8 +44,10 @@ export interface ContainerConfigOptions {
   devices?: Record<string, string>;
   /** The studio's own tags (no claim may name one). */
   tags?: string[];
+  /** Machines approved one at a time: node ID to a key in people (one for someone not in people is left out). */
+  machines?: Record<string, string>;
   hostname: string;
-  platform: "darwin" | "linux";
+  platform: HostPlatform;
   port: number;
 }
 
@@ -70,6 +76,29 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
 }
 
 /**
+ * Every game the shared studio mirrors, the first (the studio's own) first: a folder each under the mirror root. A game
+ * that names no repo to mirror is left out, and so is a second game with a name an earlier one has.
+ */
+export function mirrorGames(cfg: HubConfig, warn: (line: string) => void = (l) => console.error(l)): { id: string; game: ReturnType<typeof gameOf> }[] {
+  const out: { id: string; game: ReturnType<typeof gameOf> }[] = [];
+  for (const [i, g] of gamesOf(cfg).entries()) {
+    try {
+      const game = gameOf(withGame(cfg, g.id));
+      // A name the mirror can't have (a leading dot): a later game is left out with a word, not the whole host refused.
+      // The first game's own name is checked where the host starts (runArgs), as before.
+      if (i > 0 && (game.name.startsWith(".") || !MIRROR_NAME.test(game.name))) {
+        warn(`Not mirroring ${g.name}: "${game.name.slice(0, 60)}" can't be a mirror's folder name (letters, digits, dots, dashes and underscores, not starting with a dot).`);
+        continue;
+      }
+      if (!out.some((o) => o.game.name.toLowerCase() === game.name.toLowerCase())) out.push({ id: g.id, game });
+    } catch {
+      // names no game to mirror
+    }
+  }
+  return out;
+}
+
+/**
  * The container's hub.json, from the owner's own. The project (its name, refs and phases) and github turn the studio's
  * project and GitHub tabs on; what they show comes through the bridge. Left out: work (the bridge serves it), the
  * project's repo and BuildTime settings, and everything else about the owner's computer. The sources that are the game
@@ -78,9 +107,24 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
 export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Record<string, unknown> {
   const { name, shared: servesRepo } = gameOf(cfg);
   const overrides = cfg.hosting?.sources ?? {};
-  const sources = cfg.sources
-    .filter((s) => path.basename(s.repo).toLowerCase() === name.toLowerCase() || s.repo === cfg.project?.repo || Object.hasOwn(overrides, s.id))
-    .map((s) => ({ id: s.id, name: s.name, repo: `/var/lib/hub/src/${name}`, command: Object.hasOwn(overrides, s.id) ? overrides[s.id] : containerCommand(s.command), ...(s.paths ? { paths: s.paths } : {}) }));
+  // One game's art sources, pointed at that game's copy in the container.
+  const sourcesOf = (gname: string, repo: string | undefined, ids: string[]) =>
+    cfg.sources
+      .filter((s) => ids.includes(s.id) && (path.basename(s.repo).toLowerCase() === gname.toLowerCase() || s.repo === repo || Object.hasOwn(overrides, s.id)))
+      .map((s) => ({ id: s.id, name: s.name, repo: `/var/lib/hub/src/${gname}`, command: Object.hasOwn(overrides, s.id) ? overrides[s.id] : containerCommand(s.command), ...(s.paths ? { paths: s.paths } : {}) }));
+  const all = gamesOf(cfg);
+  const mirrored = mirrorGames(cfg);
+  const sources = mirrored.flatMap(({ id, game }) => {
+    const g = all.find((x) => x.id === id)!;
+    return sourcesOf(game.name, g.project?.repo, g.sources);
+  });
+    // Each game's own project (its refs and phases) and GitHub repo: its tasks come through the bridge, which keeps them apart.
+  const games = mirrored.length > 1
+    ? mirrored.map(({ id }) => {
+        const g = all.find((x) => x.id === id)!;
+        return { id, name: g.name, sources: sources.filter((s) => g.sources.includes(s.id)).map((s) => s.id), ...(g.project ? { project: { name: g.project.name, refs: g.project.refs, phases: g.project.phases } } : {}), ...(g.github ? { github: g.github } : {}) };
+      })
+    : undefined;
   return {
     name: cfg.name,
     host: "0.0.0.0",
@@ -89,7 +133,12 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
     hostnames: [o.hostname, "localhost"],
     people: { ...o.people },
     ...devicesFor(o.people, o.devices, o.tags ?? []),
+    ...((): { machines?: Record<string, string> } => {
+      const m = Object.fromEntries(Object.entries(o.machines ?? {}).filter(([id, key]) => /^[A-Za-z0-9_-]{1,64}$/.test(id) && Object.hasOwn(o.people, key)));
+      return Object.keys(m).length ? { machines: m } : {};
+    })(),
     sources,
+    ...(games ? { games } : {}),
     dataDir: "/data",
     ...(cfg.project ? { project: { name: cfg.project.name, refs: cfg.project.refs, phases: cfg.project.phases } } : {}),
     ...(cfg.github ? { github: cfg.github } : {}),
@@ -98,7 +147,7 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
 }
 
 /** The image's build arguments from the owner's choices: `docker build` words, none of them secret. */
-export function buildArgs(o: { image: string; context: string; contextHash: string; platform: "darwin" | "linux"; uid: number; hosting?: HostConfig }): string[] {
+export function buildArgs(o: { image: string; context: string; contextHash: string; platform: HostPlatform; uid: number; hosting?: HostConfig }): string[] {
   // The hash of the code the image is built from: a running studio is compared with it (ggd host status).
   const args = ["build", "-t", o.image, "--label", `${CONTEXT_LABEL}=${o.contextHash}`];
   // The studio user gets the host user's uid on Linux, so it can open the bridge's socket (docker/compose.linux.yml).
@@ -115,7 +164,7 @@ export function buildArgs(o: { image: string; context: string; contextHash: stri
 /** Everything `docker run` needs: kept in the host state, so the service can run it again without ggd's help. */
 export interface RunSettings {
   image: string;
-  platform: "darwin" | "linux";
+  platform: HostPlatform;
   /** The Tailscale machine name, also the container's own. */
   hostname: string;
   tags: string[];
@@ -142,9 +191,26 @@ function hostPath(label: string, p: string | undefined): string {
   return p;
 }
 
+/**
+ * A Windows path for a bind mount, in the forward-slash form Docker Desktop takes (C:/Users/me/x): a drive letter, no
+ * other colon, none of the characters that would end the mount's word or can't be in a Windows path. `--mount` is used
+ * there (below), so the drive's colon can't be taken for the `-v` separator.
+ */
+export function windowsMountPath(label: string, p: string | undefined): string {
+  // On a computer that isn't Windows (the tests, which run `win32` settings with temp folders) a plain absolute path stands in for the drive.
+  if (path.sep === "/" && p?.startsWith("/") && !/[,"\r\n\0]/.test(p) && !p.split("/").includes("..")) return p;
+  if (!p || !/^[A-Za-z]:[\\/]/.test(p) || /[:,"\r\n\0*?<>|]/.test(p.slice(2)) || p.split(/[\\/]/).includes("..")) throw new Error(`${label} must be an absolute path on a drive (C:\\...) without a colon, comma, quote, line break or .. segment: ${p ?? "(none)"}`);
+  return p.replace(/\\/g, "/");
+}
+
+/** The words of one bind mount: `-v SRC:DST:ro` on a Mac or Linux, `--mount` on Windows. */
+function bindMount(platform: HostPlatform, label: string, src: string | undefined, dst: string): string[] {
+  return platform === "win32" ? ["--mount", `type=bind,source=${windowsMountPath(label, src)},target=${dst},readonly`] : ["-v", `${hostPath(label, src)}:${dst}:ro`];
+}
+
 function check(s: RunSettings): void {
   if (!IMAGE.test(s.image)) throw new Error(`bad image name: ${s.image}`);
-  if (s.platform !== "darwin" && s.platform !== "linux") throw new Error("hosting is for a Mac or Linux");
+  if (s.platform !== "darwin" && s.platform !== "linux" && s.platform !== "win32") throw new Error("hosting is for a Mac, Linux or Windows computer");
   if (!TS_NAME.test(s.hostname)) throw new Error(`bad machine name: ${s.hostname}`);
   if (!s.tags.every((t) => TS_TAG.test(t))) throw new Error("tags look like tag:glassgames");
   if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) throw new Error("bad bridge port");
@@ -177,12 +243,12 @@ export function runArgs(s: RunSettings): string[] {
     "-v", `${DATA_VOLUME}:/data`,
     "-v", `${TAILSCALE_VOLUME}:/var/lib/tailscale`,
     // Read-only: the host's git works in this folder, so nothing in the container may write to it.
-    "-v", `${hostPath("the mirror folder", s.mirrorRoot)}:/mirror:ro`,
+    ...bindMount(s.platform, "the mirror folder", s.mirrorRoot, "/mirror"),
     // Secrets under /root (0700): only root in the container can read them; it copies what the studio user needs.
-    "-v", `${hostPath("the config", s.hubJson)}:/root/secrets/hub.json:ro`,
-    "-v", `${hostPath("the bridge token", s.tokenFile)}:/root/secrets/bridge-token:ro`,
-    ...(s.authKeyFile ? ["-v", `${hostPath("the auth key", s.authKeyFile)}:/root/secrets/ts-authkey:ro`] : []),
-    ...(s.platform === "linux" ? ["-v", `${hostPath("the bridge's socket folder", s.socketDir)}:/run/bridge:ro`] : []),
+    ...bindMount(s.platform, "the config", s.hubJson, "/root/secrets/hub.json"),
+    ...bindMount(s.platform, "the bridge token", s.tokenFile, "/root/secrets/bridge-token"),
+    ...(s.authKeyFile ? bindMount(s.platform, "the auth key", s.authKeyFile, "/root/secrets/ts-authkey") : []),
+    ...(s.platform === "linux" ? bindMount(s.platform, "the bridge's socket folder", s.socketDir, "/run/bridge") : []),
   ];
   // What the container was made from, so a changed setting shows as a changed label (and the container is made again).
   const key = crypto.createHash("sha256").update(base.join("\0")).update(s.image).digest("hex").slice(0, 16);
@@ -207,6 +273,12 @@ export interface Inspected {
   contextHash?: string;
 }
 
+/**
+ * An image ID without its `sha256:` prefix: Docker names an image `sha256:abc…` and Podman `abc…`, and the container's
+ * image is compared with the image's own ID (`image inspect --format {{.Id}}`), so both are read the same way.
+ */
+export const bareId = (id: string): string => id.trim().replace(/^sha256:/, "");
+
 /** `docker inspect NAME`'s output: one container, or none (an empty list or a failed call). */
 export function parseInspect(out: string): Inspected {
   let c: Record<string, any> | undefined;
@@ -218,7 +290,9 @@ export function parseInspect(out: string): Inspected {
   }
   if (!c || typeof c !== "object") return { state: "missing" };
   const st = c.State?.Status;
-  // "restarting" is Docker's own restart policy at work: not ours to interfere with.
+  // "restarting" is Docker's own restart policy at work: not ours to interfere with. Podman's states (created, configured,
+  // exited, stopped, paused) all mean "not running": the supervisor starts it itself, since a Podman machine doesn't
+  // bring `--restart unless-stopped` containers back after it restarts.
   const state: ContainerState = st === "running" || st === "restarting" ? "running" : "stopped";
   return {
     state,
@@ -273,12 +347,14 @@ export interface Observed {
   /** The settings to run it with are saved. */
   hasRun: boolean;
   dockerUp: boolean;
+  /** GlassGames' own engine (a VM it starts): when it isn't answering, the supervisor starts it. */
+  engineManaged?: boolean;
   container: ContainerState;
   imageThere: boolean;
 }
 
 export interface Decision {
-  action: "none" | "start" | "create";
+  action: "none" | "start" | "create" | "engine";
   /** One line for the log when there's something to say (never a secret). */
   note?: string;
 }
@@ -289,7 +365,7 @@ export interface Decision {
  */
 export function decide(o: Observed): Decision {
   if (!o.enabled) return { action: "none" };
-  if (!o.dockerUp) return { action: "none", note: "docker isn't reachable: waiting" };
+  if (!o.dockerUp) return o.engineManaged ? { action: "engine", note: "the engine isn't running: starting it" } : { action: "none", note: "docker isn't reachable: waiting" };
   if (o.container === "running") return { action: "none" };
   if (o.container === "stopped") return { action: "start", note: `${CONTAINER} is stopped: starting it` };
   if (!o.hasRun) return { action: "none", note: `${CONTAINER} is missing and no settings are saved: run ggd host up` };
@@ -300,8 +376,8 @@ export function decide(o: Observed): Decision {
 // ---------- the status ----------
 
 export interface StatusInput {
-  service: { running: boolean; answers: boolean; where: string; loaded: string };
-  docker: { up: boolean };
+  service: { running: boolean; answers: boolean; where: string; loaded: string; /** Windows: the Task Scheduler task that keeps it up. */ task?: string; /** Another program holds the bridge's port. */ foreign?: boolean };
+  docker: { up: boolean; /** The engine's name for the person (Colima, Docker). */ engine?: string };
   container: Inspected;
   tailscale?: TailscaleView;
   mirror?: { github: string; sha: string; at: number };
@@ -312,6 +388,8 @@ export interface StatusInput {
   contextHash?: string;
   /** This ggd couldn't read its own build context (a packaged build without the asset). */
   contextMissing?: boolean;
+  /** This ggd's version, and the newer release the daily check (its cache, never the network) knows of. */
+  ggd?: { version: string; latest?: string };
 }
 
 export interface StatusReport {
@@ -339,12 +417,17 @@ export function buildStatus(i: StatusInput): StatusReport {
   const lines: string[] = [];
   const problems: string[] = [];
   const line = (k: string, v: string) => lines.push(`${k.padEnd(10)} ${v}`);
+  if (i.ggd) line("ggd", `${i.ggd.version}${i.ggd.latest ? `; GlassGames ${i.ggd.latest} is available: ggd update` : ""}`);
   const s = i.service;
   const svcOk = s.running && s.answers;
-  line("service", svcOk ? `running, answering on ${s.where}` : `${s.loaded}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
-  if (!svcOk) problems.push("ggd host up");
-  line("docker", i.docker.up ? "reachable" : "not reachable");
-  if (!i.docker.up) problems.push("start Docker (ggd host up does it on a Mac)");
+  const by = s.task ? ` (scheduled task "${s.task}")` : "";
+  if (s.foreign) {
+    line("service", `${s.loaded}${by}; port ${s.where.replace(/^127\.0\.0\.1:/, "")} is in use by another program (it isn't the bridge)`);
+    problems.push("free the bridge's port (another program holds it), then ggd bridge install");
+  } else line("service", svcOk ? `running${by}, answering on ${s.where}` : `${s.loaded}${by}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
+  if (!svcOk && !s.foreign) problems.push("ggd host up");
+  line("docker", `${i.docker.up ? "reachable" : "not reachable"}${i.docker.engine ? ` (${i.docker.engine})` : ""}`);
+  if (!i.docker.up) problems.push("start the container engine (ggd host up does it on a Mac or Windows PC)");
   const c = i.container;
   const version = c.image?.includes(":") ? c.image.split(":").pop() : undefined;
   const unknown = c.state === "running" && i.contextMissing === true;
@@ -376,8 +459,10 @@ export function buildStatus(i: StatusInput): StatusReport {
   if (c.state === "running" && t && !t.online && !t.loginNeeded) problems.push("wait a moment and run ggd host status again");
   if (i.mirror) line("mirror", `${i.mirror.github} at ${i.mirror.sha.slice(0, 7)} (${ago(i.now - i.mirror.at)} ago)`);
   else line("mirror", "no fetch recorded yet");
-  line("people", `${i.people} allowed`);
-  if (i.people === 0) problems.push("ggd host people add LOGIN ROLE");
+  // Nobody yet is a studio like any other: its host opens it on their own computer, and co-devs come in later. Counted
+  // as a problem, setup's last step never finished and the Mac app waited on a sign-in already done (found live,
+  // 2026-12-13, a studio signed in to another tailnet than its host computer's).
+  line("people", i.people === 0 ? "nobody may join yet (ggd host people add LOGIN ROLE)" : `${i.people} allowed`);
   if (!i.enabled && problems.length === 0) problems.push("the supervisor is off: ggd host up");
   const ok = problems.length === 0;
   const todo = ok ? undefined : [...new Set(problems)].join("; then ");
@@ -389,8 +474,9 @@ export function buildStatus(i: StatusInput): StatusReport {
     json: {
       ok,
       ...(todo ? { todo } : {}),
+      ...(i.ggd ? { ggd: { version: i.ggd.version, updateAvailable: i.ggd.latest !== undefined, ...(i.ggd.latest ? { latest: i.ggd.latest } : {}) } } : {}),
       service: { loaded: s.loaded, running: s.running, answering: s.answers, address: s.where },
-      docker: { reachable: i.docker.up },
+      docker: { reachable: i.docker.up, ...(i.docker.engine ? { engine: i.docker.engine } : {}) },
       container: { state: c.state, ...(c.startedAt ? { startedAt: c.startedAt } : {}), ...(c.image ? { image: c.image } : {}), ...(version ? { version } : {}), ...(stale ? { stale: true, note: STALE_NOTE } : {}), ...(unknown ? { note: CONTEXT_MISSING_NOTE } : {}) },
       tailscale: t ? { state: t.backend, online: t.online, loginNeeded: t.loginNeeded, ...(t.dnsName ? { dnsName: t.dnsName } : {}) } : null,
       mirror: i.mirror ?? null,

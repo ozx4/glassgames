@@ -9,6 +9,8 @@
 #   1. the signature of SHA256SUMS verifies (openssl, P-256 / SHA-256) against the public key embedded below;
 #   2. the binary's SHA-256 equals its line in SHA256SUMS;
 #   3. on macOS, codesign --verify passes (and spctl accepts it).
+# `ggd setup` then puts in place what is missing (the GitHub CLI, git's developer tools, Tailscale, Docker Engine on Linux), each one only after a
+# yes in the terminal or --yes, and an administrator step only in a terminal where sudo asks for the password (`ggd deps` lists them).
 # It installs into PREFIX/bin (default ~/.local/bin), never uses sudo, and ends by running `ggd setup`, passing every
 # argument it doesn't use itself (--join, --repo, ...) through.
 #

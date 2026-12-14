@@ -12,12 +12,11 @@ struct SetupView: View {
                 Group {
                     switch m.step {
                     case .welcome: WelcomeStep()
-                    case .install: InstallStep()
                     case .side: SideStep()
                     case .game: GameStep()
                     case .invite: InviteStep()
                     case .run: RunStep()
-                    case .done: DoneStep()
+                    case .done: Color.clear
                     }
                 }
                 .id(m.step)
@@ -28,7 +27,7 @@ struct SetupView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let f = m.failure {
+            if let f = m.failure, m.step != .run {
                 Label(f, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5))
                     .foregroundStyle(GG.amber)
@@ -56,8 +55,9 @@ private struct Footer: View {
                 Color.clear.frame(width: 170, height: 1)
                 if m.step != .welcome && m.step != .done {
                     Button("Back") { m.back() }.buttonStyle(GraphiteKey()).disabled(m.running != nil || m.installing)
-                } else if m.step == .done {
-                    Button("Run Setup Again") { m.go(.run) }.buttonStyle(QuietKey())
+                } else if m.step == .welcome, m.report?.complete == true {
+                    // Setup run again from the menu: back to where it was home.
+                    Button("Back to Manage") { m.home = true }.buttonStyle(QuietKey())
                 }
             }
             Spacer()
@@ -65,8 +65,8 @@ private struct Footer: View {
             Spacer()
             Button { m.next() } label: {
                 HStack(spacing: 8) {
-                    if m.installing || m.running == "all" || m.approving { ProgressView().controlSize(.small).tint(GG.engraved) }
-                    Text(m.installing ? "Installing…" : (m.running == "all" || m.approving) ? "Setting Up…" : m.continueTitle)
+                    if m.installing || m.running == "all" || m.approving || m.waitingForTools { ProgressView().controlSize(.small).tint(GG.engraved) }
+                    Text(m.installing ? "Installing…" : (m.running == "all" || m.approving || m.waitingForTools) ? "Setting Up…" : m.continueTitle)
                 }
             }
             .buttonStyle(SilverKey())
@@ -112,7 +112,9 @@ private func tilde(_ path: String) -> String {
 // MARK: - Welcome
 
 private struct WelcomeStep: View {
-    @State private var shown = false
+    /// Under the startup animation the tile is simply there: the animation's circle reveals it and its particle settles
+    /// onto the tile's hat, so the tile has no entrance of its own to compete with.
+    @State private var shown = IntroPlayer.shared.playing
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -121,6 +123,10 @@ private struct WelcomeStep: View {
             MarkTile(size: 112)
                 .scaleEffect(shown || reduceMotion ? 1 : 0.92)
                 .opacity(shown || reduceMotion ? 1 : 0)
+                .onGeometryChange(for: CGPoint.self) { proxy in
+                    let r = proxy.frame(in: .named(IntroPlayer.space))
+                    return CGPoint(x: r.midX, y: r.midY)
+                } action: { IntroPlayer.shared.tileCenter = $0 }
             Wordmark(size: 46).padding(.top, 34)
             Text("Build. Model. Play.")
                 .font(.system(size: 16, weight: .medium))
@@ -144,89 +150,8 @@ private struct WelcomeStep: View {
 
 // MARK: - Install
 
-private struct InstallStep: View {
-    @Environment(SetupModel.self) private var m
-
-    var body: some View {
-        @Bindable var m = m
-        VStack(spacing: 0) {
-            StepHead(step: .install, title: "Install ggd", line: "The command behind the studio. It goes in your home folder, so nothing asks for your password.")
-            ScrollView {
-            VStack(spacing: 14) {
-                HStack(spacing: 14) {
-                    Image(systemName: "chevron.forward.square.fill")
-                        .font(.system(size: 26))
-                        .foregroundStyle(GG.sage)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(m.installedVersion ?? m.bundledVersion ?? "ggd").font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink)
-                        Text(tilde(Installer.installed.path)).font(GG.mono).foregroundStyle(GG.ink3)
-                    }
-                    Spacer()
-                    if m.installedVersion != nil && !m.needsInstall {
-                        Label("Installed", systemImage: "checkmark.circle.fill").font(.system(size: 12.5, weight: .medium)).foregroundStyle(GG.sage)
-                    } else if m.bundledVersion == nil && !m.fake {
-                        Text("Not in this copy").font(.system(size: 12.5)).foregroundStyle(GG.amber)
-                    }
-                }
-                // Another ggd is in its place: say which, and what installing does to it.
-                if let have = m.installedVersion, m.needsInstall || m.keepInstalled, let bundled = m.bundledVersion {
-                    Divider().overlay(Color.white.opacity(0.06))
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(m.keepInstalled ? "Keeping \(have)" : "\(have) is here now").font(.system(size: 13, weight: .medium)).foregroundStyle(GG.ink)
-                            Text(Installer.linkTarget.map { "It's a link to \(tilde($0)). Updating replaces the link with \(bundled)." } ?? "Updating replaces it with \(bundled).")
-                                .font(.system(size: 11.5)).foregroundStyle(GG.ink3).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Button(m.keepInstalled ? "Update Instead" : "Keep Mine") { m.keepInstalled.toggle() }.buttonStyle(GraphiteKey(compact: true))
-                    }
-                    .padding(.leading, 40)
-                }
-                if !Installer.onPath || m.fake {
-                    Divider().overlay(Color.white.opacity(0.06))
-                    HStack(spacing: 14) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Add it to your PATH").font(.system(size: 13, weight: .medium)).foregroundStyle(GG.ink)
-                            Text("One line in \(tilde(Installer.profile.path)), so a new terminal finds ggd.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
-                        }
-                        Spacer()
-                        Toggle("Add it to your PATH", isOn: $m.addToPath)
-                            .toggleStyle(.switch)
-                            .labelsHidden()
-                            .tint(GG.sage)
-                            .disabled(m.installedVersion != nil)
-                    }
-                    .padding(.leading, 40)
-                }
-            }
-            .padding(18)
-            .raised()
-            .padding(.horizontal, 44)
-
-            Text("On this Mac")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(GG.ink3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 62)
-                .padding(.top, 22)
-                .padding(.bottom, 8)
-            VStack(spacing: 0) {
-                ForEach(Array(m.tools.enumerated()), id: \.element.id) { i, t in
-                    if i > 0 { Divider().overlay(Color.white.opacity(0.05)).padding(.leading, 46) }
-                    ToolRow(tool: t)
-                }
-            }
-            .padding(.vertical, 4)
-            .raised()
-            .padding(.horizontal, 44)
-            .padding(.bottom, 12)
-            }
-            .scrollIndicators(.never)
-        }
-    }
-}
-
 private struct ToolRow: View {
+    @Environment(SetupModel.self) private var m
     var tool: Tool
 
     var body: some View {
@@ -245,8 +170,10 @@ private struct ToolRow: View {
             }
             Spacer()
             if !tool.found {
-                if tool.id == "git" {
-                    Button("Install") { _ = Runner.sync("/usr/bin/xcode-select", ["--install"]) }.buttonStyle(GraphiteKey(compact: true))
+                if tool.id == "git" || tool.id == "tailscale" {
+                    // The press is the person's yes: ggd starts Apple's dialog (git) or opens Tailscale's signed installer.
+                    Button(m.installingTool == tool.id ? "Installing…" : "Install") { Task { await m.installTool(tool.id) } }
+                        .buttonStyle(GraphiteKey(compact: true)).disabled(m.installingTool != nil)
                 } else if let u = tool.get {
                     Button("Get") { NSWorkspace.shared.open(u) }.buttonStyle(GraphiteKey(compact: true))
                 }
@@ -266,7 +193,7 @@ private struct SideStep: View {
         VStack(spacing: 0) {
             StepHead(step: .side, title: "Host or join?", line: "One Mac runs the team's studio. Everyone else joins it over your tailnet.")
             HStack(spacing: 16) {
-                card(.host, "server.rack", "Host a studio", "This Mac runs the shared studio and the game's build for your team.", "Needs Docker and Tailscale")
+                card(.host, "server.rack", "Host a studio", "This Mac runs the shared studio and the game's build for your team.", "Needs Tailscale")
                 card(.join, "person.badge.plus", "Join a team", "Someone hosts it already and sent you a line to run.", "Needs Tailscale")
             }
             .padding(.horizontal, 44)
@@ -310,15 +237,15 @@ private struct GameStep: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StepHead(step: .game, title: "Your game", line: "Start a local game with a name, or bring one from GitHub. The rest sets itself up.")
+            StepHead(step: .game, title: "Your game", line: "Start a local game with a name, or use GitHub: a repo you have, or a new one. The rest sets itself up.")
             HStack(spacing: 14) {
                 choice("local", "folder.fill", "Local game", "A new game on this Mac. No GitHub needed.")
-                choice("github", "arrow.triangle.branch", "Connect GitHub", "Use a repo you already have.")
+                choice("github", "arrow.triangle.branch", "Connect GitHub", "A repo you have, or a new one.")
             }
             .padding(.horizontal, 44)
             Group {
                 if m.a.gameKind == "local" { LocalGame() }
-                else if m.a.gameKind == "github" { GitHubGame() }
+                else if m.a.gameKind == "github" { GitHubConnectView(m: m) }
             }
             .padding(.horizontal, 44)
             .padding(.top, 16)
@@ -369,89 +296,6 @@ private struct LocalGame: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             .font(.system(size: 12))
-        }
-        .padding(16)
-        .raised()
-    }
-}
-
-private struct GitHubGame: View {
-    @Environment(SetupModel.self) private var m
-
-    var body: some View {
-        @Bindable var m = m
-        VStack(alignment: .leading, spacing: 12) {
-            switch m.gh {
-            case .unknown:
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
-            case .missing:
-                Text("This needs the GitHub command line tool.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
-                HStack(spacing: 10) {
-                    Button("Get GitHub CLI") { NSWorkspace.shared.open(URL(string: "https://cli.github.com")!) }.buttonStyle(GraphiteKey(compact: true))
-                    Button("Check again") { Task { await m.checkGitHub() } }.buttonStyle(GraphiteKey(compact: true))
-                }
-            case .signedOut:
-                Text("Sign in to GitHub so your repos can be listed.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
-                if let n = m.ghNote { Text(n).font(.system(size: 11.5)).foregroundStyle(GG.amber) }
-                Button("Sign in to GitHub") { m.signInToGitHub() }.buttonStyle(GraphiteKey(compact: true))
-            case .signingIn:
-                VStack(spacing: 10) {
-                    if let code = m.ghCode {
-                        Text("Enter this code on GitHub").font(.system(size: 12)).foregroundStyle(GG.ink2)
-                        HStack(spacing: 14) {
-                            Text(code).font(.system(size: 30, weight: .bold, design: .monospaced)).foregroundStyle(GG.sage).textSelection(.enabled)
-                            CopyKey(text: code)
-                        }
-                        Text("Your browser opens GitHub. Waiting for you to finish there.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
-                    } else {
-                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Starting GitHub sign-in…").font(.system(size: 12.5)).foregroundStyle(GG.ink2) }
-                    }
-                    Button("Cancel") { m.stopGitHubSignIn() }.buttonStyle(QuietKey())
-                }
-                .frame(maxWidth: .infinity)
-            case .ready:
-                let q = m.repoQuery.trimmingCharacters(in: .whitespaces).lowercased()
-                let shown = m.ghRepos.filter { q.isEmpty || $0.nameWithOwner.lowercased().contains(q) || ($0.description ?? "").lowercased().contains(q) }
-                TextField("Search your repos", text: $m.repoQuery)
-                    .textFieldStyle(.plain).font(.system(size: 12.5)).foregroundStyle(GG.ink)
-                    .padding(.horizontal, 9).padding(.vertical, 6).well(radius: 7)
-                ScrollView {
-                    VStack(spacing: 0) {
-                        if m.ghLoading {
-                            ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
-                        }
-                        ForEach(shown) { r in
-                            Button { m.pickRepo(r) } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: m.a.github == r.nameWithOwner ? "checkmark.circle.fill" : (r.isPrivate ? "lock.fill" : "circle"))
-                                        .foregroundStyle(m.a.github == r.nameWithOwner ? GG.sage : GG.ink3).frame(width: 16)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(r.nameWithOwner).font(.system(size: 12.5, weight: .medium)).foregroundStyle(GG.ink)
-                                        if let d = r.description, !d.isEmpty {
-                                            Text(d).font(.system(size: 11)).foregroundStyle(GG.ink3).lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if !m.ghLoading, shown.isEmpty, let n = m.ghNote ?? (q.isEmpty ? nil : "No repo matches.") {
-                            Text(n).font(.system(size: 11.5)).foregroundStyle(GG.ink3).padding(12)
-                        }
-                    }
-                }
-                .frame(height: 150)
-                .well(radius: 8)
-                HStack(spacing: 10) {
-                    Text("Or type it").font(.system(size: 12, weight: .semibold)).foregroundStyle(GG.ink2)
-                    TextField("owner/name", text: $m.a.github)
-                        .textFieldStyle(.plain).font(GG.mono).foregroundStyle(GG.sage)
-                        .padding(.horizontal, 9).padding(.vertical, 6).well(radius: 7)
-                }
-            }
         }
         .padding(16)
         .raised()
@@ -546,63 +390,50 @@ private struct InviteStep: View {
 
 // MARK: - Setting up
 
+/// Setting up: it runs by itself from the moment it shows. On it, only what needs the person: the studio's approval, a
+/// program to install, an invite to accept, or what stopped it. The steps and the log are under Details.
 private struct RunStep: View {
     @Environment(SetupModel.self) private var m
 
     var body: some View {
         @Bindable var m = m
         let complete = m.report?.complete == true
+        let busy = m.installing || m.running != nil || m.approving || m.waitingForTools
         VStack(spacing: 0) {
-            StepHead(step: .run, title: complete ? "All set" : "Set up",
-                     line: complete ? "Every step is in place." : "Steps that are done are skipped. This takes a few minutes the first time.")
-            VStack(spacing: 0) {
-                if let r = m.report {
-                    // The list opens at the first step that waits, so its key is in view.
-                    let waiting = r.steps.first { $0.status == "needed" || $0.status == "blocked" }?.id
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(Array(r.steps.enumerated()), id: \.element.id) { i, s in
-                                    if i > 0 { Divider().overlay(Color.white.opacity(0.05)).padding(.leading, 46) }
-                                    StepRow(step: s).id(s.id)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                        .scrollIndicators(.automatic)
-                        .onAppear { if let waiting { proxy.scrollTo(waiting, anchor: .center) } }
-                        .onChange(of: m.current) { if let c = m.current { withAnimation { proxy.scrollTo(c, anchor: .center) } } }
-                        .onChange(of: waiting) { if let waiting { withAnimation { proxy.scrollTo(waiting, anchor: .center) } } }
-                    }
-                } else {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+            StepHead(step: .run, title: complete ? "All set" : (m.failure != nil ? "Setup stopped" : "Setting up"),
+                     line: complete ? "Your studio is ready." : "GlassGames sets everything up by itself. Anything that needs you shows up here.")
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    StatusMark(status: complete ? "done" : (m.failure != nil ? "needed" : "blocked"), busy: busy)
+                    Text(m.phase).font(.system(size: 14, weight: .medium)).foregroundStyle(GG.ink)
+                    Spacer()
                 }
+                ProgressView(value: m.progress).progressViewStyle(.linear).tint(GG.sage)
             }
+            .padding(18)
             .raised()
             .padding(.horizontal, 44)
 
-            if m.a.side == .host, !complete, m.signInURL != nil {
-                HStack(spacing: 10) {
-                    if m.approving { ProgressView().controlSize(.small) } else { Image(systemName: "person.badge.key").foregroundStyle(GG.ink3) }
-                    Text("Approve the studio in your browser").font(.system(size: 13, weight: .medium)).foregroundStyle(GG.ink)
-                    Spacer()
-                    Button("Open Again") { m.openSignInAgain() }.buttonStyle(GraphiteKey(compact: true))
-                }
-                .padding(.horizontal, 44)
-                .padding(.top, 12)
-            }
-
-            if let urls = m.report?.urls, !urls.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(urls, id: \.self) { u in
-                        Button("Open \(URL(string: u)?.host ?? "link")") { if let url = URL(string: u) { NSWorkspace.shared.open(url) } }
-                            .buttonStyle(GraphiteKey(compact: true))
+            VStack(spacing: 12) {
+                if m.approvalPending { ApproveCard() }
+                if m.waitingForTools { ToolsCard() }
+                if m.a.side == .join, let steps = m.report?.steps {
+                    ForEach(steps.filter { ($0.id == "tailscale" || $0.id == "host-reachable") && ($0.status == "needed" || $0.status == "blocked") }) { s in
+                        JoinCard(step: s)
                     }
-                    Spacer()
                 }
-                .padding(.horizontal, 44)
-                .padding(.top, 12)
+                // What stopped setup, in the words of the step holding it (never the log's last line). A joiner's own part
+                // (Tailscale, the invite) has its card above, with the button; no second card for it.
+                let stop = SetupStop.of(m.report)
+                let ownCard = m.a.side == .join && (stop?.stepID == "tailscale" || stop?.stepID == "host-reachable")
+                if m.failure != nil || (m.stuck && stop != nil && !ownCard && !m.approvalPending && !m.waitingForTools) {
+                    FailureCard(headline: SetupStop.headline(report: m.report, failure: m.failure) ?? "Setup stopped", stop: stop)
+                }
             }
+            .padding(.horizontal, 44)
+            .padding(.top, 14)
+
+            Spacer(minLength: 8)
 
             HStack {
                 Button { withAnimation(.smooth(duration: 0.25)) { m.showLog.toggle() } } label: {
@@ -611,45 +442,150 @@ private struct RunStep: View {
                 .buttonStyle(QuietKey())
                 Spacer()
                 if !complete {
-                    // Chosen before the run: when it finishes, the app goes on to the end and the studio opens.
+                    // When it finishes, the app goes on to the end and the workspace opens.
                     Toggle(isOn: $m.openWhenInstalled) {
                         Text("Open when installed").font(.system(size: 12)).foregroundStyle(GG.ink2)
                     }
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .tint(GG.sage)
-                    .help("When setup finishes, the studio opens in a Terminal window.")
-                    .padding(.trailing, 14)
+                    .help("When setup finishes, the workspace opens: in Rex, cmux or tmux when this Mac has one.")
                 }
-                Button("Check Again") { Task { await m.refresh() } }.buttonStyle(QuietKey()).disabled(m.running != nil || m.approving)
             }
             .padding(.horizontal, 48)
-            .padding(.top, 12)
 
-            if m.showLog {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 1) {
-                            ForEach(Array(m.log.suffix(400).enumerated()), id: \.offset) { i, l in
-                                Text(l.isEmpty ? " " : l)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(l.hasPrefix("$ ") ? GG.sage : (l.hasPrefix("== ") ? GG.ink : GG.ink2))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(i)
-                            }
-                        }
-                        .padding(10)
-                    }
-                    .frame(height: 104)
-                    .well()
-                    .onChange(of: m.log.count) { proxy.scrollTo(min(m.log.count, 400) - 1, anchor: .bottom) }
-                }
-                .padding(.horizontal, 44)
-                .padding(.top, 6)
-                .transition(.opacity)
+            if m.showLog { RunDetails().padding(.horizontal, 44).padding(.top, 6).transition(.opacity) }
+        }
+        .padding(.bottom, 6)
+    }
+}
+
+/// The one thing a host does in setup: approve the studio's machine in the browser setup opened.
+private struct ApproveCard: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        HStack(spacing: 14) {
+            MetalTile(symbol: "person.badge.key", size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Approve the studio in your browser").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
+                Text("Tailscale opened in your browser. Approve the studio there, and setup carries on by itself.")
+                    .font(.system(size: 12)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 0)
+            Button("Open Again") { m.openSignInAgain() }.buttonStyle(GraphiteKey(compact: true))
+        }
+        .padding(16)
+        .raised()
+    }
+}
+
+/// A program the chosen side needs, missing here: its Get key; setup looks again every few seconds and goes on.
+private struct ToolsCard: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Install what's missing").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink).padding(.horizontal, 14)
+            Text("Setup carries on by itself once it's installed.").font(.system(size: 12)).foregroundStyle(GG.ink2).padding(.horizontal, 14)
+            if let n = m.toolNote { Text(n).font(.system(size: 11.5)).foregroundStyle(GG.ink3).padding(.horizontal, 14) }
+            ForEach(m.missingTools) { ToolRow(tool: $0) }
+        }
+        .padding(.vertical, 12)
+        .raised()
+    }
+}
+
+/// A co-dev's own part: signing in to Tailscale, or accepting the studio's invite.
+private struct JoinCard: View {
+    @Environment(SetupModel.self) private var m
+    var step: SetupReport.Step
+
+    var body: some View {
+        HStack(spacing: 14) {
+            MetalTile(symbol: step.id == "tailscale" ? "network" : "envelope.open.fill", size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(step.id == "tailscale" ? "Sign in to Tailscale" : "Accept the studio's invite").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
+                Text(step.id == "tailscale" ? "Open Tailscale and sign in, then try again." : "Open the invite, accept it in your browser, then try again.")
+                    .font(.system(size: 12)).foregroundStyle(GG.ink2)
+            }
+            Spacer(minLength: 0)
+            if step.id == "tailscale" {
+                Button("Open Tailscale") {
+                    let app = URL(fileURLWithPath: "/Applications/Tailscale.app")
+                    NSWorkspace.shared.open(FileManager.default.fileExists(atPath: app.path) ? app : URL(string: "https://tailscale.com/download/mac")!)
+                }
+                .buttonStyle(GraphiteKey(compact: true))
+            } else if let invite = m.join?.invite, !invite.isEmpty, let u = URL(string: invite) {
+                Button("Open Invite") { NSWorkspace.shared.open(u) }.buttonStyle(GraphiteKey(compact: true))
+            }
+        }
+        .padding(16)
+        .raised()
+    }
+}
+
+/// What stopped setup, from the step that holds it, and that the key below runs it again.
+private struct FailureCard: View {
+    var headline: String
+    var stop: SetupStop?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(GG.amber).font(.system(size: 15))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headline).font(.system(size: 12.5, weight: .medium)).foregroundStyle(GG.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let s = stop {
+                    Text("Step: \(s.title)").font(.system(size: 11.5)).foregroundStyle(GG.ink2)
+                    if let c = s.command { Text(c).font(.system(size: 11, design: .monospaced)).foregroundStyle(GG.ink3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    if let b = s.button { Text("This one needs you: use the \u{201C}\(b)\u{201D} key.").font(.system(size: 11.5)).foregroundStyle(GG.sage) }
+                }
+                Text("Try Again runs setup from where it stopped. Details has the whole log.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .raised()
+    }
+}
+
+/// Under Details: every step of setup, and the log.
+private struct RunDetails: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let r = m.report {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(r.steps.enumerated()), id: \.element.id) { i, s in
+                            if i > 0 { Divider().overlay(Color.white.opacity(0.05)).padding(.leading, 46) }
+                            StepRow(step: s)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(height: 150)
+                .raised()
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(m.log.suffix(400).enumerated()), id: \.offset) { i, l in
+                            Text(l.isEmpty ? " " : l)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(l.hasPrefix("$ ") ? GG.sage : (l.hasPrefix("== ") ? GG.ink : GG.ink2))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(i)
+                        }
+                    }
+                    .padding(10)
+                }
+                .frame(height: 90)
+                .well()
+                .onChange(of: m.log.count) { proxy.scrollTo(min(m.log.count, 400) - 1, anchor: .bottom) }
+            }
         }
     }
 }
@@ -682,8 +618,6 @@ private struct StepRow: View {
     @ViewBuilder private var actions: some View {
         let key = GraphiteKey(compact: true)
         switch (m.a.side, step.id) {
-        case (.host, "github-invites"):
-            Button("Send Invites") { Task { await m.perform("github-invites", ["--invite-github"]) } }.buttonStyle(key)
         case (_, "agent"):
             Menu {
                 Button("Add to Claude Code") { Task { await m.perform("agent", ["--add-claude-mcp"]) } }
@@ -703,57 +637,5 @@ private struct StepRow: View {
         default:
             EmptyView()
         }
-    }
-}
-
-// MARK: - Done
-
-private struct DoneStep: View {
-    @Environment(SetupModel.self) private var m
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if m.a.side == .join, let j = m.join {
-                StepHead(step: .done, title: "You're in", line: "Your workspace opens the studio on \(j.host) beside your copy of the game, now or any time with:")
-                CommandWell(text: "ggd open")
-                    .padding(.horizontal, 44)
-            } else {
-                StepHead(step: .done, title: "Your studio is up", line: "Open it, or invite someone to join.")
-                InviteSomeone().padding(.horizontal, 44)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-private struct InviteSomeone: View {
-    @Environment(SetupModel.self) private var m
-
-    var body: some View {
-        @Bindable var m = m
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Invite someone").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
-            HStack(spacing: 8) {
-                TextField("Their Tailscale login, like name@example.com", text: $m.inviteLogin)
-                    .textFieldStyle(.plain).font(.system(size: 12.5)).foregroundStyle(GG.ink)
-                    .padding(.horizontal, 9).padding(.vertical, 7).well(radius: 7)
-                    .onSubmit { Task { await m.invite() } }
-                Picker("Role", selection: $m.inviteRole) {
-                    Text("Dev").tag("dev")
-                    Text("Viewer").tag("viewer")
-                }
-                .labelsHidden()
-                .frame(width: 92)
-                Button(m.inviting ? "Inviting…" : "Invite") { Task { await m.invite() } }
-                    .buttonStyle(GraphiteKey(compact: true))
-                    .disabled(!m.inviteOK || m.inviting)
-            }
-            if let n = m.inviteNote {
-                Text(n).font(.system(size: 12)).foregroundStyle(m.inviteLine == nil ? GG.amber : GG.ink2)
-            }
-            if let l = m.inviteLine { CommandWell(text: l) }
-        }
-        .padding(16)
-        .raised()
     }
 }

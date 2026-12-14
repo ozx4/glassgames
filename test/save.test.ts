@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { changes, gitBin, history, save, sync } from "../src/save.ts";
+import { changes, ghBin, gitBin, history, save, sync } from "../src/save.ts";
 
 // No one's own git settings: a name only where a test gives one.
 const empty = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gg-save-cfg-")), "gitconfig");
@@ -160,6 +160,13 @@ test("git: the copy GlassGames carries comes first, then GGD_GIT, then the PATH'
   assert.equal(gitBin({ GGD_GIT: "/opt/git" }, "/x/ggd", () => true), "/opt/git");
   assert.equal(gitBin({}, "/x/ggd", (p) => p === path.join("/x", "git", "cmd", process.platform === "win32" ? "git.exe" : "git")), path.join("/x", "git", "cmd", process.platform === "win32" ? "git.exe" : "git"));
   assert.equal(gitBin({}, "/x/ggd", () => false), "git");
+});
+
+test("gh: GH_BIN first, then the copy GlassGames carries (the Windows installer's gh\\bin), then the PATH's", () => {
+  const exe = process.platform === "win32" ? "gh.exe" : "gh";
+  assert.equal(ghBin({ GH_BIN: "/opt/gh" }, "/x/ggd", () => true), "/opt/gh");
+  assert.equal(ghBin({}, "/x/ggd", (p) => p === path.join("/x", "gh", "bin", exe)), path.join("/x", "gh", "bin", exe));
+  assert.equal(ghBin({}, "/x/ggd", () => false), "gh");
 });
 
 test("save leaves out what looks like a secret, and says so", async () => {

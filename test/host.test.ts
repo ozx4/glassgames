@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { parseConfig, loadConfig } from "../src/config.ts";
-import { buildArgs, buildStatus, containerCommand, containerConfig, decide, gameOf, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, runArgs, runKey, type RunSettings } from "../src/host_core.ts";
+import { buildArgs, buildStatus, windowsMountPath, containerCommand, containerConfig, decide, gameOf, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, runArgs, runKey, type RunSettings } from "../src/host_core.ts";
 import { hostCommand, type HostDeps } from "../src/host.ts";
-import type { Run, RunResult } from "../src/host_run.ts";
+import { dockerDesktopExe, dockerEnv, dockerPath, openCommand, type Run, type RunResult } from "../src/host_run.ts";
 import { cleanDevices, hostDir, readState, writeState, type HostState } from "../src/host_state.ts";
 import { tick } from "../src/host_supervisor.ts";
 
@@ -252,7 +252,10 @@ test("the status is one line per part, then ok or what to do, and the same for s
   const down = buildStatus({ ...input, docker: { up: false }, container: { state: "missing" }, service: { ...input.service, running: false, loaded: "not installed", answers: false } });
   assert.match(down.lines[1], /not reachable/);
   assert.match(down.lines[2], /unknown/);
-  assert.equal(buildStatus({ ...input, people: 0 }).ok, false);
+  // Nobody allowed yet is healthy: the host opens the studio on their own computer (found live, 2026-12-13).
+  const nobody = buildStatus({ ...input, people: 0 });
+  assert.equal(nobody.ok, true);
+  assert.ok(nobody.lines.some((l) => /people\s+nobody may join yet \(ggd host people add LOGIN ROLE\)/.test(l)), nobody.lines.join("\n"));
 });
 
 test("the tailnet policy lines name the tag or the machine, and the people", () => {
@@ -481,13 +484,16 @@ test("status says when the studio runs older code, in the text and in --json; up
   assert.equal(await hostCommand(["status"], { config: t.configFile }, newer), 0, t.out.join("\n"));
 });
 
-test("host people keep the list in the host state and restart a running container to apply it", async () => {
+const applied = (calls: string[][]) => calls.some((c) => c[0] === "docker" && c[1] === "exec" && c.join(" ").includes("install -o root -g studio -m 440 /root/secrets/hub.json /run/hub/hub.json"));
+
+test("host people keep the list in the host state and apply it to a running studio without ending anyone's session", async () => {
   const t = setup();
   await hostCommand(["up"], { config: t.configFile }, t.deps);
   const n = t.f.calls.length;
   await hostCommand(["people", "add", "New@GitHub", "dev"], { config: t.configFile }, t.deps);
   assert.deepEqual(readState(t.dir).people, { "owner@github": "owner", "new@github": "dev" });
-  assert.ok(t.f.calls.slice(n).some((c) => c[1] === "restart"));
+  assert.ok(applied(t.f.calls.slice(n)), "the new config is copied into the running studio");
+  assert.ok(!t.f.calls.slice(n).some((c) => c[1] === "restart"), "and nobody's session ends");
   assert.ok(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).people["new@github"] === "dev");
   await hostCommand(["people", "remove", "new@github"], { config: t.configFile }, t.deps);
   assert.deepEqual(Object.keys(readState(t.dir).people), ["owner@github"]);
@@ -606,7 +612,7 @@ test("host devices: kept in the host state, applied to a running container, gone
   t.out.length = 0;
   await hostCommand(["devices", "add", "tag:Owner-Mac", "Owner@GitHub"], { config: t.configFile }, t.deps);
   assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" });
-  assert.ok(t.f.calls.slice(n).some((c) => c[1] === "restart"), "a running container is restarted to apply it");
+  assert.ok(applied(t.f.calls.slice(n)) && !t.f.calls.slice(n).some((c) => c[1] === "restart"), "applied to the running studio, no restart");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).devices, { "tag:owner-mac": "owner@github" });
   assert.match(t.out.join("\n"), /"src": \["tag:owner-mac"\]/, "the policy lines name the tag, not the login");
   t.out.length = 0;
@@ -689,4 +695,616 @@ test("the service's mirror folder: a GitHub host's definition is as before, and 
   assert.match(text, /hub-mirror\/example-game/);
   for (const bad of [".", "..", ".hidden", "a/b", "x y"]) assert.throws(() => svc.definition({ config: "/x/hub.json", game: bad, home, platform: "linux" }), /folder name for the mirror/, bad);
   assert.doesNotMatch(svc.definition({ config: "/x/hub.json", home, platform: "linux" }).text, /--mirror/, "no game: no mirror");
+});
+
+// ---------- Windows (Docker Desktop with WSL 2) ----------
+
+const WIN_RUN: RunSettings = { ...SETTINGS, platform: "win32", mirrorRoot: "C:\\Users\\me\\hub-mirror", hubJson: "C:\\Users\\me\\.config\\glassgames\\host\\hub.json", tokenFile: "D:\\data\\bridge.token", authKeyFile: "C:\\Users\\me\\.config\\glassgames\\host\\ts-authkey" };
+
+test("win32 mounts: --mount with forward-slash drive paths, no -v for a path, the Mac's bridge name and hardening", () => {
+  const a = runArgs(WIN_RUN);
+  const mounts = a.flatMap((w, i) => (w === "--mount" ? [a[i + 1]] : []));
+  assert.deepEqual(mounts, [
+    "type=bind,source=C:/Users/me/hub-mirror,target=/mirror,readonly",
+    "type=bind,source=C:/Users/me/.config/glassgames/host/hub.json,target=/root/secrets/hub.json,readonly",
+    "type=bind,source=D:/data/bridge.token,target=/root/secrets/bridge-token,readonly",
+    "type=bind,source=C:/Users/me/.config/glassgames/host/ts-authkey,target=/root/secrets/ts-authkey,readonly",
+  ]);
+  assert.ok(!a.some((w) => /^[A-Za-z]:[\\/]/.test(w) && !w.startsWith("type=bind")), "no bare drive path");
+  assert.ok(a.includes("host.docker.internal:host-gateway"), "the Mac's way to the host");
+  assert.ok(!a.some((w) => w.includes("/run/bridge")), "no socket folder: that is Linux");
+  assert.ok(a.includes("glassgames-data:/data"), "volumes stay -v");
+  assert.notEqual(runKey(WIN_RUN), runKey({ ...WIN_RUN, mirrorRoot: "C:\\Users\\me\\other" }));
+  // a Mac's arguments are as they were
+  assert.ok(runArgs(SETTINGS).includes("/m/hub-mirror:/mirror:ro"));
+  assert.ok(!runArgs(SETTINGS).includes("--mount"));
+});
+
+test("win32 mount paths: a drive letter is needed, and a comma, quote, extra colon, line break or UNC path is refused", () => {
+  assert.equal(windowsMountPath("x", "C:\\Users\\Me Too\\a b"), "C:/Users/Me Too/a b");
+  assert.equal(windowsMountPath("x", "c:/already/forward"), "c:/already/forward");
+  for (const bad of ["\\\\server\\share\\x", "relative\\x", "C:relative", "C:\\a,b", "C:\\a\"b", "C:\\a:b", "C:\\a\nb", "C:\\a|b", ""]) {
+    // On this computer a plain absolute path stands in for a drive, so these are all checked as Windows paths.
+    assert.throws(() => windowsMountPath("the config", bad), /the config must be an absolute path on a drive/, JSON.stringify(bad));
+  }
+  assert.throws(() => runArgs({ ...WIN_RUN, hubJson: "C:\\x,y\\hub.json" }), /comma/);
+});
+
+test("win32 uses the Mac's bridge address, builds without a uid, and finds docker.exe", () => {
+  assert.equal((containerConfig(ownerConfig(), { people: {}, hostname: "glassgames", platform: "win32", port: 8791 }).shared as { bridge: string }).bridge, "http://host.docker.internal:8791");
+  assert.deepEqual(buildArgs({ image: "glassgames:1", context: "C:\\src", contextHash: "abc", platform: "win32", uid: -1 }), ["build", "-t", "glassgames:1", "--label", "dev.glassgames.context=abc", "C:\\src"]);
+  const env = { Path: "C:\\Windows\\System32;C:\\tools", ProgramFiles: "C:\\Program Files" };
+  assert.equal(dockerPath(env, "win32"), "C:\\Windows\\System32;C:\\tools;C:\\Program Files\\Docker\\Docker\\resources\\bin");
+  assert.equal(dockerPath({ ...env, Path: `${env.Path};c:\\program files\\docker\\docker\\resources\\bin\\` }, "win32"), `${env.Path};c:\\program files\\docker\\docker\\resources\\bin\\`, "not added twice");
+  const e = dockerEnv(env, "win32");
+  assert.deepEqual(Object.keys(e).filter((k) => k.toUpperCase() === "PATH"), ["Path"], "one PATH, under the key Windows already has");
+  assert.equal(dockerDesktopExe({ ProgramFiles: "D:\\Apps" }), "D:\\Apps\\Docker\\Docker\\Docker Desktop.exe");
+  assert.deepEqual(openCommand("win32", "https://x.example/a?b=1&c=2", {}), ["C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", "https://x.example/a?b=1&c=2"]]);
+  assert.deepEqual(openCommand("darwin", "u"), ["open", ["u"]]);
+  assert.deepEqual(openCommand("linux", "u"), ["xdg-open", ["u"]]);
+});
+
+function winSetup() {
+  const t = setup();
+  t.deps.platform = "win32";
+  t.deps.env = { ...t.deps.env, ProgramFiles: "C:\\Program Files" };
+  return t;
+}
+
+test("win32 host up: Docker missing names Docker Desktop for Windows and its page; stopped Docker Desktop is started detached and waited for", async () => {
+  const m = winSetup();
+  const inner = m.deps.run;
+  m.deps.run = async (cmd, args, o) => (cmd === "docker" && args[0] === "info" ? { ok: false, out: "", err: "spawn docker ENOENT", missing: true } : inner(cmd, args, o));
+  await assert.rejects(hostCommand(["up"], { config: m.configFile }, m.deps), /Docker Desktop for Windows \(https:\/\/www\.docker\.com\/products\/docker-desktop\/; it uses WSL 2\)/);
+
+  const t = winSetup();
+  const launched: string[][] = [];
+  let up = false;
+  const real = t.deps.run;
+  t.deps.run = async (cmd, args, o) => (cmd === "docker" && args[0] === "info" && !up ? { ok: false, out: "", err: "error during connect: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified." } : real(cmd, args, o));
+  t.deps.exists = (f) => f === "C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe";
+  t.deps.launch = (cmd, args) => (launched.push([cmd, ...args]), (up = true));
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.deepEqual(launched, [["C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe"]]);
+  assert.match(t.out.join("\n"), /Docker Desktop isn't running: starting it/);
+  const run = t.f.calls.find((c) => c[1] === "run")!;
+  assert.ok(run.includes("--mount"), "win32 containers are made with --mount");
+  assert.ok(!t.f.calls.some((c) => c[0] === "open" || c[0] === "xdg-open"), "nothing from another platform");
+  assert.equal(readState(t.dir).enabled, true);
+
+  // never comes up: Docker's own words (WSL 2 missing shows up there) are passed on, and so is the way out
+  const w = winSetup();
+  w.deps.exists = () => true;
+  w.deps.launch = () => undefined;
+  const real2 = w.deps.run;
+  w.deps.run = async (cmd, args, o) => (cmd === "docker" && args[0] === "info" ? { ok: false, out: "", err: "WSL 2 installation is incomplete.\nsecond line" } : real2(cmd, args, o));
+  await assert.rejects(hostCommand(["up"], { config: w.configFile }, w.deps), /Docker said: WSL 2 installation is incomplete\..*wsl --install/);
+  // Docker Desktop's program isn't where it installs: a plain error, nothing launched
+  const n = winSetup();
+  n.deps.exists = () => false;
+  n.deps.launch = () => assert.fail("not launched");
+  const real3 = n.deps.run;
+  n.deps.run = async (cmd, args, o) => (cmd === "docker" && args[0] === "info" ? { ok: false, out: "", err: "no engine" } : real3(cmd, args, o));
+  await assert.rejects(hostCommand(["up"], { config: n.configFile }, n.deps), /Docker Desktop isn't at C:\\Program Files\\Docker\\Docker\\Docker Desktop\.exe/);
+});
+
+test("win32 host down stops the container and keeps the service; status shows the scheduled task", async () => {
+  const t = winSetup();
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  t.out.length = 0;
+  assert.equal(await hostCommand(["down"], { config: t.configFile }, t.deps), 0);
+  assert.equal(readState(t.dir).enabled, false);
+  assert.ok(t.f.calls.some((c) => c.join(" ") === "docker stop glassgames-host"));
+  t.out.length = 0;
+  t.deps.service = { ...t.deps.service, probe: async () => ({ loaded: "running", running: true, answers: true, where: "127.0.0.1:8791", logs: "x", task: "GlassGames Bridge" }) };
+  await hostCommand(["status"], { config: t.configFile }, t.deps);
+  assert.match(t.out.join("\n"), /service\s+running \(scheduled task "GlassGames Bridge"\), answering on 127\.0\.0\.1:8791/);
+});
+
+test("the Windows scheduled task: at logon, this user, limited rights, a hidden conhost, the right command and a log of its own", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const env = { USERNAME: "me", USERDOMAIN: "PC1", SystemRoot: "C:\\Windows" };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-task-"));
+  const { file, text } = svc.definition({ config: "C:\\Users\\me\\My Hub\\hub.json", game: "example-game", home, platform: "win32", env });
+  assert.equal(file, path.join(home, "AppData", "Local", "glassgames", "bridge-task.xml"));
+  assert.match(text, /<LogonTrigger>\s*<Enabled>true<\/Enabled>\s*<UserId>PC1\\me<\/UserId>/);
+  assert.match(text, /<LogonType>InteractiveToken<\/LogonType>\s*<RunLevel>LeastPrivilege<\/RunLevel>/);
+  assert.doesNotMatch(text, /HighestAvailable|S4U|Password/);
+  assert.match(text, /<Command>C:\\Windows\\System32\\conhost\.exe<\/Command>/);
+  const args = text.match(/<Arguments>(.*)<\/Arguments>/)![1];
+  assert.match(args, /^--headless .*bridge-serve --config "C:\\Users\\me\\My Hub\\hub\.json" --port 8791 --mirror .*example-game --log .*bridge\.log$/);
+  assert.match(text, /<RestartOnFailure>/);
+  assert.match(text, /<ExecutionTimeLimit>PT0S<\/ExecutionTimeLimit>/);
+  assert.match(text, /^<\?xml version="1.0" encoding="UTF-16"\?>/);
+  // the installing shell's config folder is a flag (a task has no environment of its own)
+  const keep = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = path.join(home, "cfg");
+  try {
+    assert.match(svc.definition({ config: "/x/hub.json", home, platform: "win32", env }).text, /--config-home /);
+  } finally {
+    if (keep === undefined) delete process.env.XDG_CONFIG_HOME;
+    else process.env.XDG_CONFIG_HOME = keep;
+  }
+  // hostile characters in a name are escaped in the XML, and a % or line break in a path is refused
+  assert.match(svc.definition({ config: "C:\\a&b\\hub.json", home, platform: "win32", env: { ...env, USERNAME: "a<b" } }).text, /a&lt;b/);
+  assert.throws(() => svc.definition({ config: "C:\\100%\\hub.json", home, platform: "win32", env }), /% can't go in a scheduled task/);
+  assert.throws(() => svc.definition({ config: "C:\\a\nb\\hub.json", home, platform: "win32", env }), /line break/);
+  // CommandLineToArgvW quoting
+  assert.equal(svc.winQuote("plain"), "plain");
+  assert.equal(svc.winQuote("C:\\Program Files\\ggd.exe"), '"C:\\Program Files\\ggd.exe"');
+  assert.equal(svc.winQuote("C:\\dir with space\\"), '"C:\\dir with space\\\\"');
+  assert.equal(svc.winQuote('say "hi"'), '"say \\"hi\\""');
+  assert.equal(svc.winQuote(""), '""');
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+/** A fake Task Scheduler: states follow /Run and /End (after `stopsAfter` polls for the End), and the registered action is what /Create was given. */
+function fakeScheduler(o: { stopsAfter?: number; never?: "start" | "stop"; sid?: string } = {}) {
+  const f = { calls: [] as string[][], state: "none", polls: 0, sleeps: [] as number[], action: undefined as { execute: string; args: string } | undefined, xmlSeen: "" };
+  const exec = (c: string, a: string[]): string => {
+    f.calls.push([c, ...a]);
+    if (/whoami\.exe$/i.test(c)) return o.sid ? `"PC1\\me","${o.sid}"\r\n` : "";
+    if (/powershell\.exe$/i.test(c)) {
+      if (a.at(-1)!.includes(".Actions[0]")) {
+        if (!f.action) throw new Error("no task");
+        return `${f.action.execute}\r\n${f.action.args}\r\n`;
+      }
+      if (f.state === "none") throw new Error("not found");
+      if (f.state === "Stopping") {
+        if (++f.polls > (o.stopsAfter ?? 0)) f.state = "Ready";
+        return "Running\r\n";
+      }
+      return `${f.state}\r\n`;
+    }
+    if (/schtasks\.exe$/i.test(c)) {
+      if (a[0] === "/Create") {
+        f.state = "Ready";
+        const x = fs.readFileSync(a[a.indexOf("/XML") + 1]).subarray(2).toString("utf16le");
+        f.xmlSeen = x;
+        f.action = { execute: /<Command>(.*)<\/Command>/.exec(x)![1], args: /<Arguments>(.*)<\/Arguments>/.exec(x)![1] };
+      }
+      if (a[0] === "/Run") f.state = o.never === "start" ? "Ready" : "Running";
+      if (a[0] === "/End") (f.state = o.never === "stop" ? "Running" : "Stopping"), (f.polls = 0);
+    }
+    return "";
+  };
+  return { f, exec, sleep: (ms: number) => void f.sleeps.push(ms) };
+}
+
+test("the Windows task: install writes UTF-16 XML and registers it at limited rights, ensure leaves a current one alone, uninstall removes it", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const env = { USERNAME: "me", USERDOMAIN: "PC1", SystemRoot: "C:\\Windows" };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-task-"));
+  const k = fakeScheduler({ sid: "S-1-5-21-1-2-3-1001" });
+  const exists = () => true;
+  const o = { config: "C:\\x\\hub.json", game: "r", port: 1, home, exec: k.exec, sleep: k.sleep, exists, platform: "win32" as const, env };
+  const file = svc.install(o);
+  const bytes = fs.readFileSync(file);
+  assert.deepEqual([bytes[0], bytes[1]], [0xff, 0xfe], "UTF-16 LE with a byte order mark");
+  assert.match(bytes.subarray(2).toString("utf16le"), /<Task version="1\.2"/);
+  const create = k.f.calls.find((c) => /schtasks\.exe$/.test(c[0]) && c[1] === "/Create")!;
+  assert.deepEqual(create, ["C:\\Windows\\System32\\schtasks.exe", "/Create", "/TN", "GlassGames Bridge", "/XML", file, "/F"]);
+  assert.ok(!create.includes("/RU") && !create.includes("/RL"), "no other user, no elevation asked for");
+  assert.ok(k.f.calls.every((c) => /^C:\\Windows\\System32\\/.test(c[0])), "every Windows tool by absolute path: " + k.f.calls.map((c) => c[0]).join(" "));
+  assert.ok(!k.f.calls.some((c) => c[1] === "/End"), "not running: nothing to end");
+  assert.equal(k.f.state, "Running");
+  assert.ok(k.f.calls.some((c) => /icacls\.exe$/.test(c[0]) && c[1] === path.dirname(file) && c.at(-1)!.endsWith(":(OI)(CI)(F)")), "the task's folder is locked to the user");
+  // running: ended, waited for, then run with the new definition
+  const before = k.f.calls.length;
+  svc.install({ ...o, config: "C:\\y\\hub.json" });
+  assert.deepEqual(k.f.calls.slice(before).filter((c) => /schtasks/.test(c[0])).map((c) => c[1]), ["/Create", "/End", "/Run"]);
+  // ensure: the same definition, running, registered as the XML says: left alone
+  const n = k.f.calls.length;
+  assert.equal(await svc.ensure({ ...o, config: "C:\\y\\hub.json" }), "unchanged");
+  assert.ok(!k.f.calls.slice(n).some((c) => /schtasks/.test(c[0])));
+  assert.equal(await svc.ensure(o), "installed", "a different definition is installed");
+  // status words
+  const probe = (s: string) => ((k.f.state = s), svc.probe({ ...o, port: 1 }));
+  assert.deepEqual([(await probe("Running")).loaded, (await probe("Ready")).loaded, (await probe("none")).loaded], ["running", "installed, not running (Ready)", "not installed"]);
+  const p = await probe("Running");
+  assert.equal(p.task, "GlassGames Bridge");
+  assert.equal(p.logs, path.join(home, "AppData", "Local", "glassgames", "bridge.log"));
+  assert.match(await svc.status({ ...o, port: 1 }), /bridge service: running; nothing answering on 127\.0\.0\.1:1/);
+  // uninstall
+  k.f.calls.length = 0;
+  svc.uninstall({ home, exec: k.exec, platform: "win32", env });
+  assert.deepEqual(k.f.calls, [["C:\\Windows\\System32\\schtasks.exe", "/End", "/TN", "GlassGames Bridge"], ["C:\\Windows\\System32\\schtasks.exe", "/Delete", "/TN", "GlassGames Bridge", "/F"]]);
+  assert.ok(!fs.existsSync(file));
+  assert.doesNotThrow(() => svc.uninstall({ home, exec: () => { throw new Error("no such task"); }, platform: "win32" }));
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("replacing a running Windows task waits for it to stop, then for it to start, and says plainly when it doesn't", async () => {
+  {
+    const m = await import("../src/bridge_service.ts");
+    const env = { USERNAME: "me", SystemRoot: "C:\\Windows" };
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-race-"));
+    const base = { config: "C:\\x\\hub.json", home, platform: "win32" as const, env };
+    // stays Running for a few polls after /End: /Run waits for it
+    const k = fakeScheduler({ stopsAfter: 3 });
+    m.install({ ...base, exec: k.exec, sleep: k.sleep });
+    k.f.calls.length = 0;
+    k.f.sleeps.length = 0;
+    m.install({ ...base, exec: k.exec, sleep: k.sleep });
+    const verbs = k.f.calls.filter((c) => /schtasks/.test(c[0])).map((c) => c[1]);
+    assert.deepEqual(verbs, ["/Create", "/End", "/Run"]);
+    const endAt = k.f.calls.findIndex((c) => c[1] === "/End");
+    const runAt = k.f.calls.findIndex((c) => c[1] === "/Run");
+    const polls = k.f.calls.slice(endAt + 1, runAt).filter((c) => /powershell/.test(c[0])).length;
+    assert.ok(polls >= 4, `polled the state ${polls} times before /Run`);
+    assert.ok(k.f.sleeps.length >= 3 && k.f.sleeps.every((ms) => ms <= 500), "short waits, bounded");
+    // never stops: a plain error naming ggd host status, and no /Run on top of the old one
+    const stuck = fakeScheduler({ never: "stop" });
+    m.install({ ...base, exec: stuck.exec, sleep: stuck.sleep });
+    stuck.f.calls.length = 0;
+    assert.throws(() => m.install({ ...base, exec: stuck.exec, sleep: stuck.sleep }), /still stopping after 10 seconds.*ggd host status/);
+    assert.ok(!stuck.f.calls.some((c) => c[1] === "/Run"));
+    assert.ok(stuck.f.sleeps.length <= 21 && stuck.f.sleeps.length >= 19, "about ten seconds in all");
+    // never starts
+    const idle = fakeScheduler({ never: "start" });
+    assert.throws(() => m.install({ ...base, exec: idle.exec, sleep: idle.sleep }), /didn't start within 10 seconds.*ggd host status/);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("ensure reinstalls a Windows task whose registered action differs or whose ggd.exe is gone", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const env = { USERNAME: "me", SystemRoot: "C:\\Windows" };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-ens-"));
+  const k = fakeScheduler();
+  let there = true;
+  const o = { config: "C:\\x\\hub.json", home, exec: k.exec, sleep: k.sleep, exists: () => there, platform: "win32" as const, env };
+  svc.install(o);
+  assert.equal(await svc.ensure(o), "unchanged");
+  k.f.action = { ...k.f.action!, args: "--headless somewhere-else.exe bridge-serve" };
+  assert.equal(await svc.ensure(o), "installed", "another command is registered: put right");
+  assert.equal(await svc.ensure(o), "unchanged");
+  there = false;
+  assert.equal(await svc.ensure(o), "installed", "the program it runs is gone");
+  there = true;
+  k.f.action = undefined;
+  k.f.state = "Running";
+  assert.equal(await svc.ensure(o), "installed", "the action can't be read");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("the Windows task is for the user's SID, repeats every five minutes as a backstop, and survives hostile names", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-sid-"));
+  const env = { USERNAME: "me", USERDOMAIN: "PC1", SystemRoot: "C:\\Windows" };
+  const exec = (c: string): string => (/whoami/.test(c) ? '"PC1\\me","S-1-5-21-1-2-3-1001"' : "");
+  const { text } = svc.definition({ config: "C:\\x\\hub.json", home, platform: "win32", env, exec });
+  assert.deepEqual([...text.matchAll(/<UserId>(.*?)<\/UserId>/g)].map((m) => m[1]), ["S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1001"], "the principal and the logon trigger");
+  assert.doesNotMatch(text, /PC1/);
+  assert.match(text, /<TimeTrigger>\s*<Repetition>\s*<Interval>PT5M<\/Interval>\s*<StopAtDurationEnd>false<\/StopAtDurationEnd>\s*<\/Repetition>/);
+  assert.doesNotMatch(text, /<Duration>/, "no end: indefinitely");
+  assert.match(text, /<MultipleInstancesPolicy>IgnoreNew<\/MultipleInstancesPolicy>/, "a repeat while it runs does nothing");
+  assert.match(text, /<RestartOnFailure>\s*<Interval>PT1M<\/Interval>/, "the faster path stays");
+  // no SID to be had: the account's name, escaped
+  const named = svc.definition({ config: "C:\\x\\hub.json", home, platform: "win32", env: { ...env, USERNAME: "A&B <x>", USERDOMAIN: 'PC"1' }, exec: () => "" }).text;
+  assert.match(named, /<UserId>PC"1\\A&amp;B &lt;x&gt;<\/UserId>/);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("the task's command line reads back as the program and arguments asked for (a reference CommandLineToArgvW)", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  // The reference parser (post-2008 rules) the review used.
+  function parse(s: string): string[] {
+    const out: string[] = [];
+    let i = 0;
+    const n = s.length;
+    while (i < n) {
+      while (s[i] === " " || s[i] === "\t") i++;
+      if (i >= n) break;
+      let cur = "";
+      let inq = false;
+      while (i < n) {
+        let bs = 0;
+        while (s[i] === "\\") (bs++, i++);
+        if (s[i] === '"') {
+          cur += "\\".repeat(bs >> 1);
+          if (bs & 1) (cur += '"', i++);
+          else if (inq && s[i + 1] === '"') (cur += '"', (i += 2));
+          else (inq = !inq, i++);
+          continue;
+        }
+        cur += "\\".repeat(bs);
+        if (i >= n) break;
+        const c = s[i];
+        if (!inq && (c === " " || c === "\t")) break;
+        cur += c;
+        i++;
+      }
+      out.push(cur);
+    }
+    return out;
+  }
+  for (const a of ["C:\\Program Files\\x y\\", 'a"b', 'C:\\a b\\"c', "C:\\x\\", "\\\\srv\\share dir\\", 'a\\\\"b c', "Tom & Jerry <x>", "it's", "C:\\Users\\O'Brien\\a b\\ggd.exe"]) {
+    assert.deepEqual(parse(svc.winQuote(a)), [a], JSON.stringify(a));
+  }
+  const x = svc.taskXml({ node: "C:\\Users\\A&B <x>\\Prog rams\\ggd.exe", config: "C:\\Users\\A&B <x>\\.config\\hub.json", port: 8791, home: "C:\\Users\\A&B <x>", log: "C:\\Users\\A&B <x>\\bridge.log", configHome: "C:\\Users\\A&B <x>\\.config" }, { USERNAME: "u", SystemRoot: "C:\\Windows" });
+  const args = x.match(/<Arguments>(.*)<\/Arguments>/)![1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  const argv = parse(args);
+  assert.equal(argv[0], "--headless");
+  assert.equal(argv[1], "C:\\Users\\A&B <x>\\Prog rams\\ggd.exe");
+  const at = argv.indexOf("bridge-serve");
+  assert.deepEqual(argv.slice(at, at + 3), ["bridge-serve", "--config", "C:\\Users\\A&B <x>\\.config\\hub.json"]);
+});
+
+test("the Windows toast: a fixed script, the request text only in an environment variable, never in a command line", async () => {
+  const { toastCommand, notifyHost, TOAST_SCRIPT } = await import("../src/bridge.ts");
+  const hostile = "Join request: a\"b' $(calc.exe) `whoami` ${env:X} ; & | > x\r\nline two %PATH% <script>";
+  const c = toastCommand(hostile, {});
+  assert.equal(c.file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  assert.deepEqual(c.args.slice(0, 5), ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand"]);
+  assert.equal(c.args.length, 6);
+  const script = Buffer.from(c.args[5], "base64").toString("utf16le");
+  assert.equal(script, TOAST_SCRIPT);
+  for (const bad of ["calc.exe", "whoami", "line two", "<script>", "Join request"]) {
+    assert.ok(!c.args.join(" ").includes(bad) && !script.includes(bad), `${bad} is not on the command line or in the script`);
+  }
+  assert.equal(c.env.GLASSGAMES_TOAST_TEXT, hostile, "it travels in the environment");
+  assert.match(script, /\$env:GLASSGAMES_TOAST_TEXT/);
+  assert.match(script, /CreateTextNode\(\$t\)/, "a text node, so XML in the text is only text");
+  assert.match(script, /catch \{ \}/, "fails quietly");
+  assert.ok(toastCommand("x".repeat(5000), {}).env.GLASSGAMES_TOAST_TEXT!.length <= 600);
+  // notifyHost: win32 runs it, hidden, with that environment; the Mac still passes text as an argument; Linux does nothing
+  const seen: { file: string; args: string[]; opts: { env?: NodeJS.ProcessEnv; windowsHide?: boolean } }[] = [];
+  const exec = ((file: string, args: string[], opts: object) => void seen.push({ file, args, opts })) as unknown as typeof import("node:child_process").execFile;
+  notifyHost(hostile, { platform: "win32", exec, env: {} });
+  assert.match(seen[0].file, /^C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i);
+  assert.equal(seen[0].opts.windowsHide, true);
+  assert.equal(seen[0].opts.env!.GLASSGAMES_TOAST_TEXT, hostile);
+  notifyHost(hostile, { platform: "darwin", exec });
+  assert.equal(seen[1].file, "osascript");
+  assert.equal(seen[1].args.at(-1), hostile);
+  notifyHost(hostile, { platform: "linux", exec });
+  assert.equal(seen.length, 2);
+});
+
+test("icacls: secret files and folders are locked to the current user's SID on Windows, and the call fails closed", async () => {
+  const { restrictToUser, principal, aclArgs } = await import("../src/private.ts");
+  const calls: string[][] = [];
+  const exec = (c: string, a: string[]): string => (calls.push([c, ...a]), /whoami\.exe$/.test(c) ? '"PC1\\me","S-1-5-21-1-2-3-1001"\r\n' : "");
+  restrictToUser("C:\\Users\\me\\.config\\glassgames\\host\\hub.json", { platform: "win32", exec });
+  assert.deepEqual(calls.at(-1), ["C:\\Windows\\System32\\icacls.exe", "C:\\Users\\me\\.config\\glassgames\\host\\hub.json", "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1001:(F)"]);
+  restrictToUser("C:\\Users\\me\\.config\\glassgames\\host", { platform: "win32", exec, dir: true });
+  assert.equal(calls.at(-1)!.at(-1), "*S-1-5-21-1-2-3-1001:(OI)(CI)(F)");
+  const before = calls.length;
+  restrictToUser("/x", { platform: "linux", exec });
+  restrictToUser("/x", { platform: "darwin", exec });
+  assert.equal(calls.length, before, "nothing off Windows (the callers chmod)");
+  // no whoami: the account's name
+  const noWho = (c: string): string => { if (/whoami/.test(c)) throw new Error("gone"); return ""; };
+  assert.equal(principal(noWho, { USERNAME: "me", USERDOMAIN: "PC1" }), "PC1\\me");
+  assert.equal(principal(noWho, { USERNAME: "me" }), "me");
+  assert.throws(() => principal(noWho, {}), /which Windows user/);
+  assert.throws(() => principal(noWho, { USERNAME: "a:(F)" }), /which Windows user/);
+  assert.deepEqual(aclArgs("f", "u", false), ["f", "/inheritance:r", "/grant:r", "u:(F)"]);
+  // icacls failing is an error: a secret that can't be locked down isn't left open
+  const failing = (c: string): string => { if (/icacls/.test(c)) throw Object.assign(new Error("failed"), { stderr: "Access is denied.\n" }); return '"x","S-1-5-21-9"'; };
+  assert.throws(() => restrictToUser("C:\\f", { platform: "win32", exec: failing }), /couldn't restrict C:\\f to your Windows account.*Access is denied/);
+});
+
+test("on Windows a private file is locked down before its secret is written, and the host's folder gets the folder grant", async () => {
+  const { writePrivate, ensureDir } = await import("../src/host_state.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-acl-"));
+  const file = path.join(dir, "ts-authkey");
+  const seen: { call: string[]; size: number }[] = [];
+  const exec = (c: string, a: string[]): string => {
+    if (/icacls/.test(c)) seen.push({ call: [c, ...a], size: fs.statSync(a[0]).size });
+    return '"PC1\\me","S-1-5-21-5"';
+  };
+  writePrivate(file, SECRET, { platform: "win32", exec });
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].call[1].startsWith(file) && seen[0].call[1].endsWith(".tmp"), "the temporary file, before it is renamed");
+  assert.equal(seen[0].size, 0, "empty when locked: the secret is never in an open file");
+  assert.equal(fs.readFileSync(file, "utf8"), SECRET);
+  ensureDir(path.join(dir, "host"), { platform: "win32", exec });
+  assert.equal(seen[1].call.at(-1), "*S-1-5-21-5:(OI)(CI)(F)");
+  // a failed lock-down leaves no file behind
+  const bad = path.join(dir, "bad");
+  assert.throws(() => writePrivate(bad, SECRET, { platform: "win32", exec: (c) => { if (/icacls/.test(c)) throw new Error("no"); return '"a","S-1-5-21-5"'; } }), /couldn't restrict/);
+  assert.ok(!fs.existsSync(bad) && fs.readdirSync(dir).every((n) => !n.endsWith(".tmp")));
+  // off Windows nothing calls icacls and the mode is 0600 as before
+  const c: string[] = [];
+  writePrivate(path.join(dir, "plain"), "x", { platform: "linux", exec: (x) => (c.push(x), "") });
+  assert.deepEqual(c, []);
+  assert.equal(fs.statSync(path.join(dir, "plain")).mode & 0o777, 0o600);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("the bridge's own log (Windows: a hidden console has none), and the key file's mode check on Windows", async () => {
+  const { logToFile } = await import("../src/logfile.ts");
+  const { keyFileWarning } = await import("../src/setup_tailscale.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-log-"));
+  const file = path.join(dir, "sub", "bridge.log");
+  const saved = { log: console.log, error: console.error, info: console.info, warn: console.warn };
+  try {
+    logToFile(file, { now: () => new Date("2026-12-13T10:00:00Z"), proc: { on: () => process } as never });
+    console.log("bridge: up %s", "now");
+    console.error("mirror: failed");
+  } finally {
+    Object.assign(console, saved);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), "2026-12-13T10:00:00.000Z bridge: up now\n2026-12-13T10:00:00.000Z mirror: failed\n");
+  const key = path.join(dir, "key");
+  fs.writeFileSync(key, "k", { mode: 0o644 });
+  assert.match(keyFileWarning(key, "linux")!, /chmod 600/);
+  assert.equal(keyFileWarning(key, "win32"), undefined, "Windows reports 0666 for every file: nothing true to say");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------- the independent review's follow-ups ----------
+
+test("Windows system tools come from %SystemRoot%\\System32 by absolute path, and a SystemRoot that isn't a local drive path is refused", async () => {
+  const { systemRoot, winTool, powershellExe } = await import("../src/winsys.ts");
+  assert.equal(winTool("schtasks.exe", {}), "C:\\Windows\\System32\\schtasks.exe", "no SystemRoot: C:\\Windows");
+  assert.equal(winTool("icacls.exe", { SystemRoot: "D:\\WINDOWS\\" }), "D:\\WINDOWS\\System32\\icacls.exe");
+  assert.equal(powershellExe({ SystemRoot: "C:\\Windows" }), "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  for (const bad of ["\\\\server\\share\\Windows", "Windows", ".\\Windows", "C:Windows", "C:\\Windows\\..\\Evil", "\\\\?\\C:\\Windows", "C:\\a|b", "/usr"]) assert.throws(() => systemRoot({ SystemRoot: bad }), /SystemRoot isn't an absolute path on a local drive/, bad);
+  // every Windows tool ggd runs is named through winTool: no bare schtasks, icacls, whoami, clip, conhost or rundll32
+  for (const [file, re] of [["bridge_service.ts", /exec\("(schtasks|icacls|whoami|powershell)/], ["private.ts", /\("(whoami|icacls)"/], ["setup.ts", /\["clip"/], ["host_run.ts", /\["rundll32"/]] as const) {
+    assert.doesNotMatch(fs.readFileSync(path.join(import.meta.dirname, "..", "src", file), "utf8"), re, file);
+  }
+});
+
+test("docker.exe is looked up in absolute PATH folders and Docker Desktop's, never the current folder or a relative entry", async () => {
+  const { findDocker } = await import("../src/host_run.ts");
+  const there = new Set(["C:\\tools\\docker.exe", "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe", ".\\docker.exe", "docker.exe", "evil\\docker.exe", "\\\\srv\\share\\docker.exe"]);
+  const exists = (f: string) => there.has(f);
+  assert.equal(findDocker({ Path: "C:\\tools;C:\\other", ProgramFiles: "C:\\Program Files" }, exists), "C:\\tools\\docker.exe");
+  assert.equal(findDocker({ Path: ".;;evil;\\\\srv\\share;C:\\nothing", ProgramFiles: "C:\\Program Files" }, exists), "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe", "relative and UNC entries are skipped");
+  there.delete("C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe");
+  assert.equal(findDocker({ Path: ".;evil", ProgramFiles: "C:\\Program Files" }, exists), undefined, "a docker.exe only in the current or a relative folder isn't used");
+});
+
+test("a private file replaced while something holds it open: retried, then a sibling, then in place only after the lock, in that order", async () => {
+  const { writePrivate } = await import("../src/host_state.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-held-"));
+  const file = path.join(dir, "hub.json");
+  fs.writeFileSync(file, "old");
+  const events: string[] = [];
+  const held = () => Object.assign(new Error("busy"), { code: "EBUSY" });
+  const exec = (c: string, a: string[]): string => {
+    if (/icacls/.test(c)) events.push(`lock ${path.basename(a[0])} while ${fs.statSync(a[0]).size} bytes: ${fs.readFileSync(a[0], "utf8") || "(empty)"}`);
+    return '"a","S-1-5-21-7"';
+  };
+  const base = { platform: "win32" as const, exec, sleep: (ms: number) => void events.push(`sleep ${ms}`) };
+  // 1: held for two tries, then free: the retry wins, no sibling, no in-place write
+  let n = 0;
+  writePrivate(file, "new1", { ...base, rename: (a, b) => (events.push(`rename ${path.basename(a)}`), ++n <= 2 ? (() => { throw held(); })() : fs.renameSync(a, b)) });
+  assert.equal(fs.readFileSync(file, "utf8"), "new1");
+  assert.deepEqual(events.filter((e) => e.startsWith("sleep")), ["sleep 100", "sleep 100"]);
+  assert.equal(events.filter((e) => e.startsWith("lock")).length, 1, "one lock: the temporary file's");
+  // 2: held through all 5 retries: the sibling is made (locked while empty) and renamed
+  events.length = 0;
+  n = 0;
+  let sibling = 0;
+  writePrivate(file, "new2", { ...base, rename: (a, b) => (events.push(`rename ${path.basename(a)}`), a.endsWith(".2.tmp") ? (sibling++, fs.renameSync(a, b)) : (() => { throw held(); })()) });
+  assert.equal(fs.readFileSync(file, "utf8"), "new2");
+  assert.equal(events.filter((e) => e === "sleep 100").length, 5);
+  assert.deepEqual(events.filter((e) => e.startsWith("rename")).length, 1 + 5 + 1, "the first try, five more, then the sibling's");
+  assert.ok(events.some((e) => /^lock .*\.2\.tmp while 0 bytes/.test(e)), "the sibling is locked while empty");
+  assert.equal(sibling, 1);
+  // 3: held even for the sibling: the file itself is locked FIRST (still holding its old bytes), then written
+  events.length = 0;
+  writePrivate(file, "new3", { ...base, rename: (a) => (events.push(`rename ${path.basename(a)}`), (() => { throw held(); })()) });
+  assert.equal(fs.readFileSync(file, "utf8"), "new3");
+  const lockOfFile = events.findIndex((e) => e.startsWith("lock hub.json while"));
+  assert.ok(lockOfFile >= 0, events.join("\n"));
+  assert.match(events[lockOfFile], /: new2$/, "locked before the new bytes were written: the old content was still there");
+  assert.ok(events.indexOf("sleep 100") < lockOfFile);
+  assert.deepEqual(fs.readdirSync(dir), ["hub.json"], "no temporary file left");
+  // another error isn't swallowed
+  assert.throws(() => writePrivate(file, "x", { ...base, rename: () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); } }), /full/);
+  assert.deepEqual(fs.readdirSync(dir), ["hub.json"]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("the log rotates past its size (checked every few lines), logs a crash with its stack, and its folder is locked on Windows", async () => {
+  const { logToFile } = await import("../src/logfile.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-rot-"));
+  const file = path.join(dir, "gg", "bridge.log");
+  const saved = { log: console.log, error: console.error, info: console.info, warn: console.warn };
+  const handlers: Record<string, (e: unknown) => void> = {};
+  const exits: number[] = [];
+  const locks: string[][] = [];
+  try {
+    logToFile(file, { maxBytes: 300, every: 10, now: () => new Date(0), platform: "win32", exec: (c, a) => (locks.push([c, ...a]), '"a","S-1-5-21-3"'), proc: { on: ((ev: string, h: (e: unknown) => void) => ((handlers[ev] = h), process)) as never }, exit: (c) => void exits.push(c) });
+    assert.equal(locks.length, 2, "whoami and the folder's icacls");
+    assert.equal(locks[1][1], path.dirname(file));
+    assert.ok(locks[1].at(-1)!.endsWith(":(OI)(CI)(F)"));
+    for (let i = 0; i < 25; i++) console.log("line %d %s", i, "x".repeat(20));
+    handlers.uncaughtException(new Error("boom"));
+    handlers.unhandledRejection("plain reason");
+  } finally {
+    Object.assign(console, saved);
+  }
+  assert.ok(fs.existsSync(`${file}.1`), "moved aside once it passed 300 bytes at a check");
+  const now = fs.readFileSync(file, "utf8");
+  assert.match(now, /uncaught exception: Error: boom\n\s+at /, "message and stack");
+  assert.match(now, /unhandled rejection: plain reason/);
+  assert.deepEqual(exits, [1, 1]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a port another program holds is reported as that, not taken for the bridge because it answers 401", async () => {
+  const http = await import("node:http");
+  const svc = await import("../src/bridge_service.ts");
+  const mk = (headers: Record<string, string>) => new Promise<{ port: number; close: () => void }>((r) => {
+    const s = http.createServer((_q, res) => res.writeHead(401, headers).end());
+    s.listen(0, "127.0.0.1", () => r({ port: (s.address() as { port: number }).port, close: () => s.close() }));
+  });
+  const stranger = await mk({});
+  const ours = await mk({ "x-glassgames-bridge": "1" });
+  try {
+    const notRunning = (state: string) => (c: string) => (/powershell/.test(c) ? state : "");
+    const o = (port: number, state: string) => ({ port, platform: "win32" as const, exec: notRunning(state), home: os.tmpdir(), env: { SystemRoot: "C:\\Windows" } });
+    const a = await svc.probe(o(stranger.port, "Ready"));
+    assert.deepEqual([a.answers, a.foreign], [false, true]);
+    assert.match(await svc.status(o(stranger.port, "Ready")), new RegExp(`port ${stranger.port} is in use by another program \\(it isn't the bridge\\)`));
+    // the service says it runs and a 401 without the header answers: a bridge from before the header existed
+    assert.equal((await svc.probe(o(stranger.port, "Running"))).answers, true);
+    // ours, with the header
+    const b = await svc.probe(o(ours.port, "Running"));
+    assert.deepEqual([b.answers, b.foreign], [true, undefined]);
+    assert.match(await svc.status(o(ours.port, "Ready")), /something else is answering/);
+    // nothing there
+    const none = await svc.probe(o(1, "Ready"));
+    assert.deepEqual([none.answers, none.foreign], [false, undefined]);
+    // host status says it in its own line, and what to do
+    const r = buildStatus({ service: { loaded: "installed, not running (Ready)", running: false, answers: false, foreign: true, where: "127.0.0.1:8791", task: "GlassGames Bridge" }, docker: { up: true }, container: { state: "missing" }, people: 0, enabled: false, now: 0 } as never);
+    assert.ok(r.lines.some((l) => /^service\s+installed, not running \(Ready\) \(scheduled task "GlassGames Bridge"\); port 8791 is in use by another program/.test(l)), r.lines.join("\n"));
+    assert.ok(r.json && !r.ok);
+  } finally {
+    stranger.close();
+    ours.close();
+  }
+});
+
+test("a tool that can't be started is Unavailable with a plain hint: not installed, or on Windows a .cmd shim (EINVAL)", async () => {
+  const { toolGone, goneHint, Unavailable, GlassWitnessCli } = await import("../src/project/provider.ts");
+  const code = (c: string) => Object.assign(new Error(c), { code: c });
+  assert.equal(toolGone(code("ENOENT"), "win32"), true);
+  assert.equal(toolGone(code("EACCES"), "linux"), true);
+  assert.equal(toolGone(code("EINVAL"), "win32"), true);
+  assert.equal(toolGone(code("EINVAL"), "linux"), false, "EINVAL means this only on Windows");
+  assert.equal(toolGone(code("ETIMEDOUT"), "win32"), false);
+  assert.match(goneHint("gh", "GH_BIN", code("EINVAL"), "win32"), /\.cmd or \.bat shim.*set GH_BIN to the program's own \.exe/);
+  assert.equal(goneHint("gh", "GH_BIN", code("ENOENT"), "win32"), "gh isn't installed here");
+  assert.ok(Unavailable.prototype instanceof Error);
+  assert.equal(typeof GlassWitnessCli, "function");
+});
+
+test("windowsMountPath refuses .. segments, in either slash", () => {
+  for (const bad of ["C:\\Users\\a\\..\\b", "C:/Users/a/../b", "C:\\..\\x", "D:\\x\\.."]) assert.throws(() => windowsMountPath("t", bad), /\.\. segment/, bad);
+  assert.equal(windowsMountPath("t", "C:\\Users\\a..b\\x"), "C:/Users/a..b/x", "a name that merely contains dots is fine");
+  assert.equal(windowsMountPath("t", "c:/ok"), "c:/ok");
+  assert.throws(() => windowsMountPath("t", "/tmp/a/../b"), /absolute path on a drive/, "also on this computer's stand-in paths");
+});
+
+test("on Windows the token's folder is locked to the user before the token file exists", async () => {
+  const { makeTokenFile } = await import("../src/bridge.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-tok-"));
+  const token = path.join(dir, "data", "bridge.token");
+  const events: string[] = [];
+  const exec = (c: string, a: string[]): string => {
+    if (/icacls/.test(c)) events.push(`${a.at(-1)!.endsWith("(OI)(CI)(F)") ? "folder" : "file"} ${path.basename(a[0])} (token file there: ${fs.existsSync(token)})`);
+    return '"a","S-1-5-21-2"';
+  };
+  makeTokenFile(token, { platform: "win32", exec });
+  assert.deepEqual(events, ["folder data (token file there: false)", `file ${path.basename(token)}.${process.pid}.tmp (token file there: false)`]);
+  assert.ok(fs.readFileSync(token, "utf8").length >= 32);
+  // an existing token is left as it is (the folder is locked again, harmlessly)
+  events.length = 0;
+  const before = fs.readFileSync(token, "utf8");
+  makeTokenFile(token, { platform: "win32", exec });
+  assert.deepEqual(events, ["folder data (token file there: true)"]);
+  assert.equal(fs.readFileSync(token, "utf8"), before);
+  // a Mac or Linux: no icacls, the file is 0600
+  const mac = path.join(dir, "mac", "bridge.token");
+  makeTokenFile(mac, { platform: "darwin", exec: () => assert.fail("no icacls") });
+  assert.equal(fs.statSync(mac).mode & 0o777, 0o600);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

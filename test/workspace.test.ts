@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { AGENTS, choices, findSpec, hubMcpConfig } from "../src/workspace/agents.ts";
+import { needsStandUp, STAND_UP_PROMPT, starterFiles } from "../src/stage.ts";
 import { drawCard, fitLabel } from "../src/workspace/card.ts";
 import { Grid, hex, wrap } from "../src/workspace/grid.ts";
 import { cleanText, phaseAt, strip, titleLine, visibleWidth } from "../src/workspace/emblem.ts";
@@ -13,6 +14,7 @@ import { fitBox, frameBytes, kittyPlace, kittyRemove, loadMark, MarkDisplay, sca
 import { decodePng } from "../src/view/draw.ts";
 import { paneLayout } from "../src/workspace/pane.ts";
 import { keyLine, noteFor, paneEnded, paneInit, paneKey, paneScreen, runCommand, settingsOnRun, TERMINAL_RESET } from "../src/workspace/pane.ts";
+import { loadWindowRecord } from "../src/workspace/guard.ts";
 import { closeOpened, isGitCheckout, onboard, projectInfo, resolveRepo, runWorkspace } from "../src/workspace/run.ts";
 import { isRemote, parseRemote, forgetDefault, loadSettings, loadState, saveSettings, saveState, statePath, type LayoutName } from "../src/workspace/saved.ts";
 import { effectiveBypass, initial, parseKeys, press, result } from "../src/workspace/select.ts";
@@ -138,7 +140,8 @@ test("the saved default starts at once the first time, and is dropped if it is n
 test("agent pane screen: the picker's shape, fits any size, clean text", () => {
   const { state } = paneInit(list(), {});
   const text = paneScreen(state, { w: 100, h: 40, phase: 0.4, project: "Example Game" }).map(strip).join("\n");
-  for (const want of ["E X A M P L E   G A M E", "S T U D I O", "agent workspace", "Choose who works on the game with you.", "1  Claude Code", "works in the game's folder", "[ ] Bypass permissions mode", "[ ] Make this the default", keyLine(7)]) assert.ok(text.includes(want), want);
+  for (const want of ["E X A M P L E   G A M E", "S T U D I O", "agent workspace", "Choose who works on the game with you.", "1  Claude Code", "works in the game's folder", "b  [ ] Enable bypass permissions mode", "d  [ ] Make Claude Code my default", keyLine(7)]) assert.ok(text.includes(want), want);
+  assert.equal(text.split("\n").filter((l) => /^\s*─{20,}$/.test(l)).length, 2, "the list sits between two rules, as in the other selectors");
   assert.match(text, /Hermes .*not installed|Shell .*a plain shell in the game folder/);
   for (const [w, h] of [[20, 8], [40, 14], [60, 24], [100, 40], [200, 60]]) {
     const lines = paneScreen(state, { w, h, phase: 0.1, project: "Example Game\x1b[2J" });
@@ -148,7 +151,7 @@ test("agent pane screen: the picker's shape, fits any size, clean text", () => {
   }
   const ended = paneEnded(state, "Codex");
   assert.ok(paneScreen(ended, { w: 100, h: 40, phase: 0, project: "P" }).join("\n").includes("\x1b[38;2;224;176;90m"), "amber notice");
-  assert.equal(noteFor({ spec: findSpec("hermes")!, installed: false }), "not installed (no hermes on PATH)");
+  assert.equal(noteFor({ spec: findSpec("hermes")!, installed: false }), "not installed (no hermes on PATH): press i to install it");
 });
 
 test("presets: Minimal has 2 panes, Standard 3, Verbose 6; commands use --pane VIEW", () => {
@@ -393,6 +396,7 @@ test("workspace: first run onboards then builds; later runs build from the setti
   assert.equal(await runWorkspace({}, { name: "Example Game", repo: "/game" }, deps), 0);
   const first = f.calls.filter((c) => c[0] === "split");
   assert.equal(first.length, 3, "standard in half mode: 1 beside you + 2 nested");
+  assert.ok(!f.calls.some((c) => c.includes("--own-window")), "beside the person's own pane the window is theirs: no guard");
   assert.deepEqual(first[0].slice(0, 6), ["split", "-b", B(90), "--split=right", "--ratio", "50"]);
   const st = loadState(settingsFile)!;
   assert.deepEqual(st.blocks, [B(1), B(2), B(3)]);
@@ -605,6 +609,49 @@ test("only Claude Code gets the hub's MCP config; the other notes are honest", (
   assert.equal(noteFor(c("codex"), true), "works in the game's folder");
 });
 
+test("the selector's default: named after the agent picked, ticked with d, and it starts by itself next time; a new game says who starts on its brief", () => {
+  const { state } = paneInit(list(), {});
+  const screen = (s: typeof state, standUp = false) => paneScreen(s, { w: 110, h: 40, phase: 0, project: "Example Game", hubTools: true, standUp }).map(strip).join("\n");
+  let s = paneKey(state, "down").state;
+  assert.ok(screen(s).includes("d  [ ] Make Codex my default"), "follows the agent picked");
+  s = paneKey(s, { char: "d" }).state;
+  assert.ok(screen(s).includes("d  [x] Make Codex my default  (starts by itself next time)"));
+  const run = paneKey(s, "enter").action as Extract<ReturnType<typeof paneKey>["action"], { kind: "run" }>;
+  assert.equal(run.agent, "codex");
+  const saved = settingsOnRun(run, {})!;
+  assert.deepEqual(saved, { agent: "codex", bypass: false, default: true });
+  assert.deepEqual(paneInit(list(), saved).action, { kind: "run", agent: "codex", bypass: false, makeDefault: true }, "the next time the pane opens, the default starts by itself");
+  assert.equal(paneInit(list(), {}).action, undefined, "with no default the selector waits for the person");
+  // a new game: Claude Code and Codex start on the brief, the others are told where it is
+  const fresh = screen(state, true);
+  assert.ok(fresh.includes("A new game: choose who builds it with you."));
+  assert.match(fresh, /Claude Code\s+starts on the game's brief, with the hub's tools/);
+  assert.match(fresh, /Codex\s+starts on the game's brief/);
+  assert.match(fresh, /Gemini CLI\s+ask it to read AGENTS\.md/);
+  assert.match(fresh, /Shell\s+a plain shell in the game folder/);
+});
+
+test("a new game's agent starts on its brief until it is stood up: the prompt goes first for Claude Code (--mcp-config takes every value after it), last for Codex", () => {
+  const mcp = hubMcpConfig("/n", "/c.ts");
+  assert.deepEqual(findSpec("claude")!.launch(true, mcp, STAND_UP_PROMPT).argv, ["claude", STAND_UP_PROMPT, "--mcp-config", mcp, "--dangerously-skip-permissions"]);
+  assert.deepEqual(findSpec("codex")!.launch(true, undefined, STAND_UP_PROMPT).argv, ["codex", "--dangerously-bypass-approvals-and-sandbox", STAND_UP_PROMPT]);
+  assert.deepEqual(findSpec("gemini")!.launch(false, undefined, STAND_UP_PROMPT).argv, ["gemini"], "an agent with no prompt on its command line reads AGENTS.md itself");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-standup-"));
+  try {
+    assert.equal(needsStandUp(dir), false, "no AGENTS.md: an ordinary repo");
+    for (const [f, t] of Object.entries(starterFiles("star-fall"))) {
+      fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(dir, f), t);
+    }
+    assert.equal(needsStandUp(dir), true, "a new game");
+    fs.writeFileSync(path.join(dir, "AGENTS.md"), "# star-fall\n\nBuild with godot --headless --export.\n");
+    assert.equal(needsStandUp(dir), false, "the agent replaced the brief with the game's notes");
+    assert.equal(needsStandUp(undefined), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("onboarding: a slow popup isn't a closed one, and a save is seen by the file's content", async () => {
   let inspects = 0;
   let content = "same";
@@ -788,14 +835,19 @@ test("workspace --remote saves the remote and repo, runs panes over ssh, and --l
   saveSettings({ layout: "standard", window: "full" }, settingsFile);
   const f = fake(1);
   const rex = (a: string[]) => (a[0] === "whoami" ? "{}" : f.rex(a));
-  const deps = { rex, env: { REX_BLOCK: B(90) }, settingsFile, out: () => {}, cwd: "/work/game", isGit: (d: string) => d === "/work/game" || d === "/me/game" };
+  const deps = { rex, env: { REX_BLOCK: B(90) }, settingsFile, out: () => {}, cwd: "/work/game", isGit: (d: string) => d === "/work/game" || d === "/me/game", newId: () => "00000000000000aa" };
   const info = { name: "Example Game", repo: "/ignored", configFile: "/ignored/hub.json" };
   await runWorkspace({ remote: "studio@glassgames", repo: "/me/game" }, info, deps);
   assert.deepEqual(loadSettings(settingsFile), { layout: "standard", window: "full", remote: "studio@glassgames", repo: "/me/game" });
   const cmds = f.calls.filter((c) => c.includes("--")).map((c) => c.slice(c.indexOf("--") + 1));
   assert.ok(cmds.some((c) => c.join(" ") === "ssh -t -- studio@glassgames pane activity"));
   assert.ok(cmds.some((c) => c.join(" ") === "ssh -t -- studio@glassgames"));
-  assert.ok(cmds.some((c) => c.includes("agent-pane") && c.join(" ").endsWith("--repo /me/game") && !c.includes("--config")), "the agent pane takes the repo, not the hub's config");
+  assert.ok(cmds.some((c) => c.includes("agent-pane") && c.join(" ").endsWith("--repo /me/game --own-window 00000000000000aa") && !c.includes("--config")), "the agent pane takes the repo, not the hub's config");
+  // A window of its own: recorded for the agent pane's guard, the agent first.
+  const rec = loadWindowRecord("00000000000000aa", settingsFile)!;
+  assert.equal(rec.mux, "rex");
+  assert.equal(rec.blocks.length, 3);
+  assert.equal(rec.blocks[0], B(1), "the agent's pane (the window's first) leads");
   // the next run needs no flags
   f.calls.length = 0;
   await runWorkspace({}, info, deps);
@@ -814,4 +866,22 @@ test("workspace --remote saves the remote and repo, runs panes over ssh, and --l
   assert.ok(!f.calls.some((c) => c.includes("ssh")));
   assert.ok(f.calls.some((c) => c.includes("studio") && c.includes("--pane")), "local studio panes");
   fs.rmSync(home, { recursive: true });
+});
+
+test("workspace on a game: the game's own layout over the workspace's, and every pane opens on that game", async () => {
+  const home = tmp();
+  const settingsFile = path.join(home, "workspace.json");
+  saveSettings({ layout: "minimal", window: "half" }, settingsFile);
+  saveSettings({ layout: "standard" }, path.join(home, "games", "moon-base.json"));
+  const f = fake(1);
+  const rex = (a: string[]) => (a[0] === "whoami" ? "{}" : f.rex(a));
+  await runWorkspace({ game: "moon-base" }, { name: "Moon Base", repo: "/moon", configFile: "/h/hub.json" }, { rex, env: { REX_BLOCK: B(90) }, settingsFile, out: () => {} });
+  assert.equal(f.calls.filter((c) => c[0] === "split").length, 3, "standard (the game's), not minimal (the workspace's)");
+  const commands = f.calls.filter((c) => c[0] === "split").map((c) => c.join(" "));
+  assert.ok(commands.every((c) => c.includes("--game moon-base")), "each pane is told its game");
+  // Without a game: the workspace's own.
+  const g = fake(1);
+  await runWorkspace({}, { name: "Moon Base", repo: "/moon", configFile: "/h/hub.json" }, { rex: (a) => (a[0] === "whoami" ? "{}" : g.rex(a)), env: { REX_BLOCK: B(90) }, settingsFile, out: () => {} });
+  assert.equal(g.calls.filter((c) => c[0] === "split").length, 2, "minimal, the workspace's own");
+  assert.ok(!g.calls.some((c) => c.join(" ").includes("--game")));
 });

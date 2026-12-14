@@ -4,6 +4,8 @@
 // Everything that comes back (titles, bodies, comments, names) is written by people and is treated as plain text:
 // the studio's text functions take out control and escape characters before anything reaches the terminal.
 import { execFile } from "node:child_process";
+import { ghBin } from "../save.ts";
+import { goneHint, toolGone, Unavailable } from "./provider.ts";
 
 export interface Thread {
   kind: "issue" | "pr";
@@ -32,8 +34,8 @@ type Exec = (args: string[]) => Promise<string>;
 const gh: Exec = (args) =>
   new Promise((resolve, reject) =>
     // The person's own gh, with their environment (its config and keyring). It never runs repo code.
-    execFile(process.env.GH_BIN ?? "gh", args, { timeout: 30_000, maxBuffer: 16 << 20, encoding: "utf8", env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } }, (err, stdout, stderr) =>
-      err ? reject(new Error((stderr || err.message).trim().split("\n")[0].slice(0, 200))) : resolve(stdout),
+    execFile(ghBin(), args, { timeout: 30_000, maxBuffer: 16 << 20, encoding: "utf8", env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } }, (err, stdout, stderr) =>
+      err ? reject(toolGone(err) ? new Unavailable(`GitHub CLI: ${goneHint("gh", "GH_BIN", err)}`) : new Error((stderr || err.message).trim().split("\n")[0].slice(0, 200))) : resolve(stdout),
     ),
   );
 

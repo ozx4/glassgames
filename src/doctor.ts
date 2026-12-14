@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig } from "./config.ts";
+import { ghBin } from "./save.ts";
 import { version } from "./self.ts";
 
 export type Run = (cmd: string, args: string[]) => Promise<{ ok: boolean; out: string }>;
@@ -30,6 +31,8 @@ export interface DoctorDeps {
   service?: () => Promise<string>;
   /** The host-mode line (ggd host), or undefined where there is none (Windows). */
   host?: () => Promise<string>;
+  /** A line when a newer GlassGames is known (from the daily check); nothing otherwise. */
+  update?: () => Promise<string | undefined>;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -46,6 +49,8 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
   let ok = true;
   const line = (mark: "ok" | "!!" | "--", text: string) => lines.push(`${mark.padEnd(3)}${text}`);
   line("ok", `ggd ${version()}`);
+  const newer = await d.update?.().catch(() => undefined);
+  if (newer) line("--", newer);
 
   const major = Number(process.versions.node.split(".")[0]);
   if (major >= 24) line("ok", `node ${process.versions.node}`);
@@ -53,13 +58,13 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
 
   const git = await run("git", ["--version"]);
   if (git.ok) line("ok", git.out);
-  else (ok = false), line("!!", "git: not found (the hub reads the game's repo with it)");
+  else (ok = false), line("!!", "git: not found (the hub reads the game's repo with it; ggd deps install git sets it up, after asking)");
 
   // Sign-in state only: the command's own output (which names the account) is not shown.
-  const gh = await run(env.GH_BIN ?? "gh", ["auth", "status"]);
+  const gh = await run(ghBin(env), ["auth", "status"]);
   if (gh.ok) line("ok", "gh: signed in");
-  else if ((await run(env.GH_BIN ?? "gh", ["--version"])).ok) line("--", "gh: installed, not signed in (gh auth login): GitHub bugs and pull requests stay off in the studio");
-  else line("--", "gh: not installed: GitHub bugs and pull requests stay off in the studio");
+  else if ((await run(ghBin(env), ["--version"])).ok) line("--", "gh: installed, not signed in (gh auth login): GitHub bugs and pull requests stay off in the studio");
+  else line("--", "gh: not installed (ggd deps install gh fetches it): GitHub bugs and pull requests stay off in the studio");
 
   if (!fs.existsSync(d.config)) line("--", `config: ${d.config} doesn't exist yet (ggd init)`);
   else {
@@ -78,7 +83,7 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
   lines.push("", "Optional tools:");
   for (const t of OPTIONAL) {
     const r = await run(env[t.env ?? ""] ?? t.bin, t.args);
-    line(r.ok ? "ok" : "--", `${t.bin}: ${r.ok ? "found" : "not found"}: ${t.unlocks}`);
+    line(r.ok ? "ok" : "--", `${t.bin}: ${r.ok ? "found" : `not found${t.bin === "tailscale" || t.bin === "docker" ? ` (ggd deps install ${t.bin} sets it up, after asking)` : ""}`}: ${t.unlocks}`);
   }
 
   if (d.service) {

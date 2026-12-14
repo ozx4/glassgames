@@ -39,16 +39,25 @@ import { findTheme, THEMES, UNSORTED } from "../project/themes.ts";
 import { brief, claudeCommand, type BriefInput } from "./brief.ts";
 import { findCharacter, NO_INPUT, World, type Input, type Sprites } from "./world.ts";
 import { kittyPlace } from "../workspace/mark.ts";
-import { LAYOUT_NAMES, loadSettings, saveSettings, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
-import { notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
-import { defaultConfig, selfArgv } from "../self.ts";
+import { LAYOUT_NAMES, loadSettings, saveSettings, STUDIO_TABS, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
+import { findGame, gamesOf, lastGame, type Game } from "../games.ts";
+import { autoImport, importGame } from "../import/index.ts";
+import { loadRecord, type ImportRecord } from "../import/record.ts";
+import { pickStart } from "./start.ts";
+import { applyTheme } from "./palettes.ts";
+import { requestSwitch, SWITCH_EXIT, takeSupervision } from "./switch.ts";
+
+/** Whether a ggd studio supervisor started this studio (read once, and out of the environment, so nothing it starts inherits it). */
+const supervision = takeSupervision();
+import { noteSplit, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
+import { defaultConfig, selfArgv, version } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
 import type { ProjectConfig } from "../config.ts";
 import { highlight, listCode, outline, readCode, readCodeSafely, type Symbol } from "./code.ts";
 import { at, BOLD, bg, C, clearRegion, fg, fit, fitZoom, parseKeys, picture, RESET, type Caps, type Key, type Region } from "./term.ts";
 
 type Mode = "overview" | "phases" | "claims" | "features" | "activity" | "github" | "assets" | "scenes" | "world" | "code" | "palette" | "checks" | "diff" | "live";
-const MODES: Mode[] = ["overview", "phases", "claims", "features", "activity", "github", "assets", "scenes", "world", "code", "palette", "checks", "diff", "live"];
+const MODES: Mode[] = [...STUDIO_TABS];
 const TITLES: Record<Mode, string> = { overview: "Overview", phases: "Phases", claims: "Claims", features: "Features", activity: "Activity", github: "GitHub", assets: "Assets", scenes: "Scenes", world: "World", code: "Code", palette: "Palette", checks: "Checks", diff: "Diff", live: "Live" };
 const TEXT_MODES = new Set<Mode>(["overview", "code", "phases", "claims", "features", "activity", "github"]);
 /**
@@ -127,6 +136,9 @@ const st = {
     estimating: 0,
   },
   features: { list: [] as Feature[], loaded: false, error: "" },
+  /** What the importer found in the game's repo (src/import), and the repo's short commit for the header. */
+  info: undefined as ImportRecord | undefined,
+  head: "",
   /** The timeline: what happened in the game's repo, its tasks, its ideas and on GitHub, newest first. */
   activity: { events: [] as { at: number; kind: string; text: string; detail: string; color: string }[], loaded: false, at: 0 },
   agents: {
@@ -164,6 +176,8 @@ function may(need: Role, what: string): boolean {
   return false;
 }
 let hubCfg: HubConfig | undefined;
+/** The terminal is set up and the first frame drawn: later answers may redraw. */
+let ready = false;
 /** Rex on this computer, when it runs the studio here (never in the shared studio's container). */
 let rex: RexLocal | undefined;
 let lastStatus = "";
@@ -221,6 +235,8 @@ const me = () => myName;
 let buildtime: Estimator | undefined;
 let sources: Sources;
 let srcId = "";
+/** The game this studio shows, and the others it could (only when the studio holds several). */
+let gameHere: { game: Game; index: number; all: Game[] } | undefined;
 let pngCache = new Map<string, Buffer>();
 
 // ---------- layout ----------
@@ -417,6 +433,7 @@ async function loadActivity() {
       // A source that isn't a git checkout has no commits to show.
     }
   }
+  if (st.info) ev.push({ at: Date.parse(st.info.importedAt), kind: "import", text: `Imported from the game's repo: ${st.info.stats.assets} assets, ${st.info.stats.tasks} tasks${st.info.stats.phases ? `, ${st.info.stats.phases} phases` : ""}`, detail: `${[st.info.info.engine, st.info.info.language].filter(Boolean).join(", ") || "The game"}${st.info.github?.repo ? `; GitHub issues from ${st.info.github.repo}` : ""}. Run ggd games import to look again.`, color: THEME.overview.color });
   for (const f of st.features.list) {
     for (const c of f.comments) ev.push({ at: Date.parse(c.at), kind: "comment", text: `${c.by} on “${f.title.slice(0, 60)}”: ${c.text}`, detail: `A comment in the Feature Dump (${f.placement.theme.name})`, color: THEME.features.color });
     if (f.updatedAt) ev.push({ at: Date.parse(f.updatedAt), kind: "idea", text: `${f.title} · ▲${f.likes} ▼${f.dislikes}`, detail: `An idea by ${f.by}, ${f.state === "backlog" ? "not in the plan yet" : `in the plan: ${STATE_LABEL[f.state]}`}`, color: THEME.features.color });
@@ -592,8 +609,11 @@ function rawRows(mode: Mode): Row[] {
       // A heading with nothing under it (the scenes' heading, here) is left out.
       return raw.filter((r, i) => !r.header || (raw[i + 1] && !raw[i + 1].header));
     }
-    case "scenes":
-      return scenes().map((s) => ({ label: s.name, key: s.key, note: `${(s.count / s.fps).toFixed(1)}s` }));
+    case "scenes": {
+      const list = scenes().map((s) => ({ label: s.name, key: s.key, note: `${(s.count / s.fps).toFixed(1)}s` }));
+      // Art that came from the importer's scanner (or any source) with no scenes says so, instead of an empty pane.
+      return list.length ? list : [{ label: st.loaded ? "No scenes yet" : sources?.find(srcId) ? "Loading…" : "No art source yet", key: "none" }];
+    }
     case "code": {
       const rows: Row[] = [];
       let dir = "";
@@ -744,7 +764,13 @@ function openEditor(file: string, line: number) {
   if (process.env.REX_BLOCK) {
     // $EDITOR may carry its own arguments ("code -w"): the shell splits it as the person wrote it; the file is passed
     // as arguments, never spliced into the command.
-    spawn("rex", ["split", "-b", process.env.REX_BLOCK, "--split=below", "--ratio", "55", `--label=${path.basename(file)}`, "--", "/bin/sh", "-c", `${editor} "$@"`, "sh", `+${line + 1}`, abs], { stdio: "ignore", detached: true }).unref();
+    // The pane it opens is noted, so the workspace window's guard keeps it (src/workspace/guard.ts).
+    const child = spawn("rex", ["split", "-b", process.env.REX_BLOCK, "--split=below", "--ratio", "55", `--label=${path.basename(file)}`, "--json", "--", "/bin/sh", "-c", `${editor} "$@"`, "sh", `+${line + 1}`, abs], { stdio: ["ignore", "pipe", "ignore"], detached: true });
+    let said = "";
+    child.stdout?.on("data", (d: Buffer) => (said += d.toString("utf8")));
+    child.on("error", () => {});
+    child.on("close", () => void noteSplit(said));
+    child.unref();
     st.status = `Opened ${file}:${line + 1} in ${editor} below.`;
   } else st.status = `Open it with: ${editor} +${line + 1} ${abs}`;
 }
@@ -1024,7 +1050,7 @@ function workItem(): { key: string; b: BriefInput; ion?: Ion } | undefined {
   if (st.mode === "claims") {
     const i = curIon();
     if (!i) return undefined;
-    return { key: `task:${i.id}`, ion: i, b: { project, kind: "task", ref: i.id, title: i.title, detail: i.nextAction, subtasks: i.children.filter((c) => c.state !== "done" && c.state !== "dropped").map((c) => c.title), files: i.files, person: session.name || me() } };
+    return { key: `task:${i.id}`, ion: i, b: { project, kind: "task", ref: i.id, title: i.title, detail: i.nextAction, subtasks: i.children.filter((c) => c.state !== "done" && c.state !== "dropped").map((c) => c.title), files: i.files, person: session.name || me(), imported: i.refs.some((r) => r.startsWith("import:")) } };
   }
   if (st.mode === "features") {
     const f = curFeature();
@@ -1325,7 +1351,7 @@ function inspectorLines(): string[] {
     }
     case "scenes": {
       const s = curScene();
-      if (!s) return ["Pick a scene."];
+      if (!s) return [scenes().length ? "Pick a scene." : st.loaded ? `${fg(C.muted)}No scenes yet. Scenes come from a game's own art command (docs/spec/assets-1.md); Assets has what the scanner found.${RESET}` : ""];
       const L = layout();
       const here = [...s.markers].reverse().find((m) => m.frame <= st.scene.frame);
       return [
@@ -1491,6 +1517,8 @@ function drawOverview() {
   const title = pick ? `${pick.id === "none" ? "" : `P${pick.id} `}${pick.name}` : cfg.name;
   s += `${at(T.row, T.col)}${fit(`${BOLD}${title}${RESET}  ${counts.done ?? 0} of ${sum(counts)} tasks done · ${counts.active ?? 0} in progress · ${counts.blocked ?? 0} waiting`, T.cols)}`;
 
+  const inf = st.info?.info;
+  if (inf) s += `${at(T.row + 1, T.col)}${fit(`${fg(C.muted)}${[[inf.engine, inf.language].filter(Boolean).join(", "), cfg.description ?? inf.description, inf.run && `play ${inf.run}`, inf.test && `test ${inf.test}`].filter(Boolean).join(" · ")}${RESET}`, T.cols)}`;
   // The big donut, and its legend beside it.
   const bigRows = Math.max(6, Math.min(14, Math.floor((T.rows - 4) * 0.42)));
   const bigCols = square(bigRows);
@@ -1674,7 +1702,7 @@ function drawHelp() {
     `${BOLD}World${RESET}   an isometric arena with the game's character: WASD move · Space jump · C crouch · F shoot · E use · R new arena`,
     `${BOLD}Live${RESET}    enter connects · s saves a PNG · :live HOST:PORT`,
     "",
-    `${BOLD}Commands${RESET}  :open ASSET · :at REF (art as a commit drew it; :at alone returns) · :diff FROM [TO] · :live HOST:PORT · :shot [FILE] · :task TITLE | NEXT · :sub TITLE · :feature TITLE | PITCH · :comment TEXT (on an idea, bug or PR) · :bug TITLE | WHAT HAPPENED · :source ID · :layout minimal|standard|verbose [half|full] · :q`,
+    `${BOLD}Commands${RESET}  :open ASSET · :at REF (art as a commit drew it; :at alone returns) · :diff FROM [TO] · :live HOST:PORT · :shot [FILE] · :task TITLE | NEXT · :sub TITLE · :feature TITLE | PITCH · :comment TEXT (on an idea, bug or PR) · :bug TITLE | WHAT HAPPENED · :source ID · :game [NAME] (switch games; ctrl+g for the next) · :layout minimal|standard|verbose [half|full] · :q`,
     "",
     `${fg(C.muted)}? or esc closes this${RESET}`,
   ];
@@ -1727,10 +1755,10 @@ function drawHeader(now = performance.now()) {
     const next = MODES[(i + 1) % MODES.length];
     tabs = `${fg(mix(THEME[prev].color, C.muted, 0.55))}‹ ${THEME[prev].glyph} ${TITLES[prev]} ${RESET}${tab(st.mode, i)}${fg(mix(THEME[next].color, C.muted, 0.55))} ${THEME[next].glyph} ${TITLES[next]} ›${RESET}`;
   }
-  const commit = st.loaded?.built.commit ?? "";
+  const commit = st.loaded?.built.commit ?? st.head;
   const here = session.shared ? ` · ${fg(C.green)}${session.name} (${session.role})${RESET}${fg(C.muted)}${presence.length ? ` · here: ${presence.map((p) => `${p.name} (${TITLES[p.mode]})`).join(", ")}` : " · nobody else here"}` : ` · ${caps.kitty ? "pixels" : "half blocks"}`;
   const spin = busy() ? `${fg(accent())}${SPIN[Math.floor(now / 90) % SPIN.length]}${RESET}` : `${fg(accent())}◆${RESET}`;
-  const title = `${spin}${BOLD} ${session.shared ? "Terminal Studio" : "Studio"}${RESET}${fg(C.muted)} · ${src?.name ?? ""} · ${st.at ? `at ${st.at}` : commit ? `${commit.slice(0, 7)}${commit.includes("+") ? "+" : ""}` : "…"}${here}${RESET}`;
+  const title = `${spin}${BOLD} ${session.shared ? "Terminal Studio" : "Studio"}${RESET}${fg(C.muted)} · ${gameHere ? `${gameHere.game.name} ${gameHere.index + 1}/${gameHere.all.length}` : (src?.name || st.project.cfg?.name || hubCfg?.name || "")} · ${st.at ? `at ${st.at}` : commit ? `${commit.slice(0, 7)}${commit.includes("+") ? "+" : ""}` : "…"}${here}${RESET}`;
   out.write(`\x1b[?2026h${at(0, 0)}${bg(C.panel)}${fit(`${title}  ${tabs}`, L.cols)}${RESET}\x1b[?2026l`);
 }
 
@@ -1806,6 +1834,37 @@ function render() {
 }
 
 // ---------- keys ----------
+
+/**
+ * Show another game: the studio starts again on it (its tasks, art and settings are the game's), once this one has put the
+ * terminal back. `key` names a game; `step` (1 or -1) goes to the next or the one before.
+ */
+function switchGame(key: string | undefined, step = 0): void {
+  if (session.shared) {
+    st.status = "The shared studio shows its host's first game.";
+    return render();
+  }
+  if (!gameHere) {
+    st.status = "This studio holds one game: ggd games add brings another.";
+    return render();
+  }
+  const { all, index } = gameHere;
+  const hit = step ? all[(index + step + all.length) % all.length] : all.find((g) => g.id === key?.toLowerCase() || g.name.toLowerCase() === key?.toLowerCase() || g.id.startsWith(key?.toLowerCase() ?? "\0"));
+  if (!hit) {
+    st.status = `No game "${(key ?? "").slice(0, 30)}". Games: ${all.map((g) => g.id).join(", ")}`;
+    return render();
+  }
+  if (hit.id === gameHere.game.id) {
+    st.status = `${hit.name} is the game open.`;
+    return render();
+  }
+  // The supervisor (ggd studio) starts the next studio once this one has exited and put the terminal back.
+  if (!requestSwitch(hit.id, supervision)) {
+    st.status = "Switching games needs the studio started by ggd studio.";
+    return render();
+  }
+  process.exit(SWITCH_EXIT);
+}
 
 function command(text: string) {
   const [cmd, ...rest] = text.trim().split(/\s+/);
@@ -1936,6 +1995,18 @@ function command(text: string) {
       }
       break;
     }
+    case "game": {
+      // Which game the studio shows (a studio can hold several): :game lists them, :game NAME switches.
+      if (!gameHere) {
+        st.status = "This studio holds one game: ggd games add brings another.";
+        break;
+      }
+      if (!arg) {
+        st.status = `Games: ${gameHere.all.map((g, i) => `${i === gameHere!.index ? "▸" : ""}${g.name}`).join(", ")}. :game NAME switches (ctrl+g for the next)`;
+        break;
+      }
+      return switchGame(arg);
+    }
     case "layout":
     case "window": {
       // The workspace's look: saved, then the workspace opens again with it (on this computer, in Rex).
@@ -2048,6 +2119,7 @@ function onKey(k: Key) {
   if (st.help && (k.name === "esc" || k.ch === "?")) return (st.help = false), render();
   const ch = k.name === "char" ? k.ch : undefined;
   if (k.ctrl && ch === "c") process.exit(0);
+  if (k.ctrl && ch === "g" && !pane) return switchGame(undefined, 1);
   if (ch === "q") process.exit(0);
   const goTo = (m: Mode) => {
     st.mode = m;
@@ -2377,10 +2449,63 @@ function tick() {
 async function main(): Promise<void> {
   if (!out.isTTY || !inp.isTTY) {
     console.error('The studio needs a terminal. In Rex: rex split -b "$REX_BLOCK" --split=right --ratio 60 -- ggd studio');
+    // Which GlassGames the studio runs, for the joiner's ggd to compare with its own (src/setup.ts: studioVersionOf).
+    console.error(`GlassGames studio ${version()}`);
     process.exit(2);
   }
-  const cfg = loadConfig(flag("--config") ?? defaultConfig());
+  const cfgFile = flag("--config") ?? defaultConfig();
+  let cfgAll = loadConfig(cfgFile);
+  // A game that already exists and has nothing configured yet is filled from what its repo has (src/import): its name, art,
+  // plan and thumbnail. Once, on the first open, with a deadline; ggd games import does it again on demand.
+  if (!pane && !session.shared && !args.includes("--no-import")) {
+    try {
+      const all = gamesOf(cfgAll);
+      const g = flag("--game") ? findGame(all, flag("--game")!) : lastGame(all);
+      if (g.repo && !loadRecord(cfgAll.dataDir, g.id) && (!g.sources.length || !g.project?.phases.length)) {
+        // A game that already has art commands of its own gets only its empty name and description filled.
+        await Promise.race([autoImport(cfgFile, g.id, {}, { infoOnly: g.sources.length > 0 }), new Promise((r) => setTimeout(r, 25_000))]);
+        cfgAll = loadConfig(cfgFile);
+      }
+    } catch {
+      // the studio opens as it is
+    }
+  }
+  // The studio shows one game of those it holds: --game, else the one this person opened last. A studio with one game
+  // is that game's, as it has always been (src/studio/start.ts).
+  const start = pickStart(cfgAll, { game: flag("--game"), shared: session.shared, mode: flag("--mode"), open: flag("--open"), pane: !!pane });
+  const { game, cfg } = start;
+  const gameList = start.all;
+  if (game) gameHere = { game, index: start.index, all: gameList };
+  if (start.theme) applyTheme(start.theme, C as unknown as Record<string, string>, THEME);
   hubCfg = cfg;
+  {
+    const g = (game ?? gamesOf(cfg)[0]) as Game;
+    st.info = loadRecord(cfg.dataDir, g.id);
+    // The header shows the repo's short commit when no art source gives one.
+    const repo = g.repo ?? cfg.project?.repo;
+    if (repo) {
+      void (async () => {
+        try {
+          const head = (await runCapped(["git", "--no-optional-locks", "-C", repo, "rev-parse", "--short=7", "HEAD"], repo, { timeoutMs: 10_000, maxBytes: 1024 })).trim();
+          const dirty = (await runCapped(["git", "--no-optional-locks", "-C", repo, "status", "--porcelain"], repo, { timeoutMs: 10_000, maxBytes: 1 << 20 })).trim();
+          st.head = /^[0-9a-f]{7,40}$/.test(head) ? `${head}${dirty ? "+" : ""}` : "";
+          if (ready) render();
+        } catch {
+          // not a git checkout
+        }
+      })();
+      // Work the repo gained since the last import (a new checklist, an issue) is looked for again, in the background.
+      if (st.info && st.info.mode !== "info" && !session.shared && !pane && !args.includes("--no-import") && Date.now() - Date.parse(st.info.importedAt) > 10 * 60_000) {
+        void importGame({ config: cfgFile, game: g.id, thumbnail: false })
+          .then((r) => {
+            st.info = loadRecord(cfg.dataDir, g.id);
+            if (r.config.phases.length) st.status = "New phases were imported: reopen the studio to see them.";
+            void loadProject();
+          })
+          .catch(() => undefined);
+      }
+    }
+  }
   shotsDir = path.join(cfg.dataDir, "shots");
   sources = new Sources(cfg);
   srcId = flag("--source") ?? cfg.sources[0]?.id ?? "";
@@ -2437,10 +2562,11 @@ async function main(): Promise<void> {
     process.on("exit", () => out.write(osc7501({ state: "clear", id: "studio" })));
   }
   // The shared studio reaches the owner's Mac only through the bridge, as the person at the keys.
-  const bridge = session.shared && cfg.shared ? new BridgeClient(cfg.shared.bridge, fs.readFileSync(cfg.shared.tokenFile, "utf8").trim(), session.person) : undefined;
+  const bridge = session.shared && cfg.shared ? new BridgeClient(cfg.shared.bridge, fs.readFileSync(cfg.shared.tokenFile, "utf8").trim(), session.person, game?.id) : undefined;
   if (session.shared) {
     st.live.target = sharedLive()[0];
-    presenceDir = path.join(cfg.dataDir, "presence");
+    // Who is here is per game: the games of one studio have their own people on their own tabs.
+    presenceDir = path.join(cfg.dataDir, "presence", ...(game ? [game.id] : []));
     beat();
     setInterval(() => (beat(), render()), 5_000);
     process.on("exit", () => fs.rmSync(path.join(presenceDir, `${process.pid}.json`), { force: true }));
@@ -2471,6 +2597,8 @@ async function main(): Promise<void> {
       // The ten-second look still catches it.
     }
   }
+  // The game's own default tab, when nothing asked for another.
+  if (start.tab) st.mode = start.tab;
   if (src) await reload();
   const open = flag("--open");
   if (open) selectKey(open.startsWith("scene") ? "scenes" : "assets", open.replace(/^scene:/, "scene/"));
@@ -2478,6 +2606,7 @@ async function main(): Promise<void> {
     const first = rows("code").find((r) => !r.header);
     if (first) selectKey("code", first.key);
   }
+  ready = true;
   render();
   // Live: rebuild a moment after the source's files change (not while viewing a fixed commit).
   if (src && !args.includes("--no-watch")) {

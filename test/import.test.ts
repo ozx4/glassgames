@@ -300,3 +300,72 @@ test("the Assets list has a row for every font sample and the BMP, and no pictur
   const big = shrinkToFit({ w: 400, h: 50, rgb: new Uint8Array(400 * 50 * 3) }, 100, 80);
   assert.ok(big.w <= 100 && big.h <= 80);
 });
+
+// ---------- the scanner as a source, on the host and in the container ----------
+
+import { spawnSync } from "node:child_process";
+import { containerCommand } from "../src/host_core.ts";
+import { resolveCommand, Sources } from "../src/sources.ts";
+import { selfArgv } from "../src/self.ts";
+import { scanArgs } from "../src/import/scan.ts";
+
+test("the scanner source is stored as `ggd scan`, with no path that can go stale", async () => {
+  const repo = artRepo();
+  const file = hub(repo);
+  await importGame({ config: file, thumbnail: false }, { gh: noGh, run: async () => ({ ok: false, out: "", err: "" }) });
+  const cmd = loadConfig(file).sources[0].command;
+  assert.deepEqual(cmd.slice(0, 3), ["ggd", "scan", "{repo}"]);
+  assert.ok(cmd.every((c) => !path.isAbsolute(c)), "no absolute path in the stored command");
+});
+
+test("`ggd scan` resolves to this running ggd on the host and in the container, and nothing else is rewritten", () => {
+  const stored = ["ggd", ...scanArgs()];
+  assert.deepEqual(resolveCommand(stored), selfArgv(["scan", "{repo}", "--rev", stored[4]]));
+  assert.deepEqual(resolveCommand(["node", "art.js", "{repo}"]), ["node", "art.js", "{repo}"]);
+  assert.deepEqual(resolveCommand(["ggd", "other"]), ["ggd", "other"]);
+  // The container's config keeps the same form; the container's own hub resolves it to /app/src/cli.ts at run time.
+  assert.deepEqual(containerCommand(stored), stored);
+  assert.deepEqual(containerCommand(["/Users/x/.dotnet/dotnet", "run"]), ["dotnet", "run"]);
+});
+
+test("a source with the stored scan command builds a valid manifest through Sources", async () => {
+  const repo = artRepo();
+  for (const a of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.email=a@b.c", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]]) spawnSync("git", ["-C", repo, ...a]);
+  const dataDir = tmp();
+  const sources = new Sources({ dataDir, sources: [{ id: "g", name: "g", repo, command: ["ggd", ...scanArgs()] }] });
+  const built = await sources.manifest("g");
+  const m = validateManifest(JSON.parse(zlib.gunzipSync(built.gz).toString("utf8")));
+  assert.ok(m.groups.length >= 3);
+});
+
+// ---------- a studio that already has its own art command ----------
+
+test("import never replaces or shadows a person's art command", async () => {
+  const repo = artRepo();
+  const file = hub(repo, { sources: [{ id: "mine", name: "Mine", repo, command: ["node", "tools/art.mjs", "{repo}"] }] });
+  const r = await importGame({ config: file, thumbnail: false }, deps);
+  assert.equal(r.config.source, "kept");
+  const cfg = loadConfig(file);
+  assert.deepEqual(cfg.sources.map((s) => s.id), ["mine"]);
+  assert.deepEqual(cfg.sources[0].command, ["node", "tools/art.mjs", "{repo}"]);
+  const again = await importGame({ config: file, thumbnail: false }, deps);
+  assert.equal(again.config.source, "kept");
+  assert.equal(r.codeDrawn.task, "none");
+});
+
+test("first open of a game with its own art command fills only its empty name and description", async () => {
+  const repo = path.join(tmp(), "slime-farm");
+  put(repo, "README.md", "# Slime Farm\n\nA farming game.\n\n- [ ] Not imported\n");
+  put(repo, "art/a.png", png(8, 8, [1, 2, 3, 255]));
+  fs.mkdirSync(path.join(repo, ".git"));
+  const file = hub(repo, { sources: [{ id: "mine", name: "Mine", repo, command: ["node", "art.mjs", "{repo}"] }] });
+  const rep = await autoImport(file, undefined, deps, { infoOnly: true, thumbnail: false });
+  assert.ok(rep);
+  assert.equal(rep.config.description, "A farming game.");
+  assert.equal(rep.tasks.added, 0);
+  const cfg = loadConfig(file);
+  assert.deepEqual(cfg.sources.map((s) => s.id), ["mine"]);
+  assert.equal(cfg.project!.phases.length, 0);
+  assert.equal(flatten(await workProvider(cfg).list(cfg.project!.refs)).length, 0);
+  assert.equal(loadRecord(cfg.dataDir, "slime-farm")!.mode, "info");
+});

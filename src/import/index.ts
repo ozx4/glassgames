@@ -13,7 +13,6 @@ import { findGame, gamesOf, readRaw, slugId, withGame, writeRaw, type Game, type
 import { ensureThumb } from "../game_thumb.ts";
 import { flatten, workProvider } from "../project/work.ts";
 import { tidy, type Ion, type State } from "../project/provider.ts";
-import { selfArgv } from "../self.ts";
 import { pngOf } from "../view/draw.ts";
 import { githubCandidates, markdownCandidates, realGh, type GhResult, type GhRun, type PhaseCand, type TaskCand } from "./data.ts";
 import { detectGame, listRepo, type GameInfo } from "./detect.ts";
@@ -44,6 +43,8 @@ export interface ImportOptions {
   dryRun?: boolean;
   /** Try to capture a screenshot of the running game (see capture()). Never automatic: it runs the game. */
   screenshot?: boolean;
+  /** Fill only the game's empty name and description: no art source, no tasks or phases (what the studio does on first open of a game that already has art commands). */
+  infoOnly?: boolean;
   /** The thumbnail is redrawn from what was imported (off in tests that don't build art). */
   thumbnail?: boolean;
 }
@@ -175,13 +176,15 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
   const files = listRepo(repo);
   const info = detectGame(repo, files);
   const scan: ScanResult = scanRepo(repo, { noCache: o.dryRun === true });
-  const md = markdownCandidates(files);
+  const md = o.infoOnly ? { tasks: [], phases: [], files: 0, notes: [] } : markdownCandidates(files);
   let gh: GhResult = { tasks: [], phases: [], files: 0, notes: [], skipped: "offline" };
-  if (!o.offline) {
+  if (o.infoOnly) gh = { tasks: [], phases: [], files: 0, notes: [], skipped: "info only" };
+  else if (!o.offline) {
     const repoSlug = game.github ?? (await githubFromRemote(repo, deps));
     gh = await githubCandidates(repoSlug, deps.gh ?? realGh);
     if (gh.skipped) notes.push(`GitHub issues and milestones weren't imported: ${gh.skipped}.`);
   } else notes.push("GitHub issues and milestones weren't imported (--offline).");
+  if (o.infoOnly) notes.length = 0;
   for (const n of [...scan.notes, ...md.notes, ...gh.notes]) notes.push(n);
 
   // ---- the picture: a screenshot the repo carries, or one captured on request ----
@@ -232,11 +235,12 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
   const mine = old?.source ? sourcesRaw.find((s) => s.id === old.source!.id) : undefined;
   const ids: string[] = Array.isArray(entry?.sources) ? (entry!.sources as string[]) : sourcesRaw.map((s) => String(s.id));
   const others = ids.filter((id) => id !== old?.source?.id);
-  const hasArt = scan.entries.length > 0 || !!picture;
+  const hasArt = !o.infoOnly && (scan.entries.length > 0 || !!picture);
   let source = old?.source;
-  const cmdBase = deps.scanCommand?.() ?? selfArgv(scanArgs());
+  const cmdBase = deps.scanCommand?.() ?? ["ggd", ...scanArgs()];
   const command = shot ? [...cmdBase, "--shot", shot, "--shot-at", String(Math.round(fs.statSync(shot).mtimeMs))] : cmdBase;
-  if (others.length) {
+  if (o.infoOnly) cfgReport.source = undefined;
+  else if (others.length) {
     if (mine) {
       // They set their own art command: ours steps aside.
       raw.sources = sourcesRaw.filter((s) => s !== mine);
@@ -289,7 +293,7 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
 
   // ---- tasks ----
   const cands: TaskCand[] = [...gh.tasks, ...md.tasks];
-  const codeDrawn = info.codeDrawn && others.length === 0;
+  const codeDrawn = info.codeDrawn && others.length === 0 && !o.infoOnly;
   const artKey = ART_TASK_KEY;
   if (codeDrawn) cands.push({ key: artKey, title: "Add a GlassGames art command", state: "ready", next: artCommandBrief() });
   const sub = withGame(cfg, game.id);
@@ -368,6 +372,7 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
     ...(source ? { source } : {}),
     phases: Object.fromEntries([...phaseIds].filter(([k]) => phaseCands.some((p) => p.key === k) || old?.phases[k])),
     tasks,
+    ...(o.infoOnly ? { mode: "info" as const } : {}),
     ...(picture ? { picture } : {}),
     ...(gh.repo ? { github: { repo: gh.repo, issues: gh.tasks.length, ...(gh.skipped ? { skipped: gh.skipped } : {}) } } : {}),
     stats: { assets: scan.entries.length, fonts: stats.fonts, images: stats.images, audio: stats.audio, models: stats.models, tasks: Object.keys(tasks).length, phases: phaseCands.length, mgcb: stats.mgcb, capped: scan.notes },

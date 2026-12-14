@@ -135,7 +135,7 @@ own data. The MCP tool `game_import` does the same (`dry_run` looks first).
 - **Info:** name and description (README title and first paragraph, project files), engine and language, and the
   build, run, test and demo commands (`run.sh`, `test.sh`, npm scripts, dotnet, cargo, Godot, Unity). They show in the
   studio's Overview and in the import record.
-- **Assets:** with no art command, a built-in scanner (`ggd scan`) becomes the game's art source. It reads PNG, JPEG,
+- **Assets:** with no art command, a built-in scanner becomes the game's art source. It is stored as the command `ggd scan {repo}`, which each studio (the host's, or the shared studio's container) runs with its own ggd, so hub.json holds no path that goes stale. It reads PNG, JPEG,
   GIF (animated), BMP and Aseprite files as sprites (a sheet is cut only when its name says how: `walk_32x32.png`,
   `run-strip8.png`); `.spritefont` and `.ttf` fonts as a sample line; WAV as a waveform (other audio gets an icon);
   glTF, GLB and OBJ models as a 3/4-view thumbnail from a software rasterizer (FBX, DAE and others get an icon);

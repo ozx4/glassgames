@@ -2462,7 +2462,8 @@ async function main(): Promise<void> {
       const all = gamesOf(cfgAll);
       const g = flag("--game") ? findGame(all, flag("--game")!) : lastGame(all);
       if (g.repo && !loadRecord(cfgAll.dataDir, g.id) && (!g.sources.length || !g.project?.phases.length)) {
-        await Promise.race([autoImport(cfgFile, g.id), new Promise((r) => setTimeout(r, 25_000))]);
+        // A game that already has art commands of its own gets only its empty name and description filled.
+        await Promise.race([autoImport(cfgFile, g.id, {}, { infoOnly: g.sources.length > 0 }), new Promise((r) => setTimeout(r, 25_000))]);
         cfgAll = loadConfig(cfgFile);
       }
     } catch {
@@ -2494,7 +2495,7 @@ async function main(): Promise<void> {
         }
       })();
       // Work the repo gained since the last import (a new checklist, an issue) is looked for again, in the background.
-      if (st.info && !session.shared && !pane && !args.includes("--no-import") && Date.now() - Date.parse(st.info.importedAt) > 10 * 60_000) {
+      if (st.info && st.info.mode !== "info" && !session.shared && !pane && !args.includes("--no-import") && Date.now() - Date.parse(st.info.importedAt) > 10 * 60_000) {
         void importGame({ config: cfgFile, game: g.id, thumbnail: false })
           .then((r) => {
             st.info = loadRecord(cfg.dataDir, g.id);

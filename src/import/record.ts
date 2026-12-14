@@ -23,6 +23,8 @@ export interface ImportRecord {
   info: GameInfo;
   /** The values it filled in itself: a re-import replaces a field only while it still holds this. */
   set: { name?: string; description?: string };
+  /** "info": only the name and description were filled (the game already had its own art commands); a refresh leaves it so. */
+  mode?: "info";
   /** The art source it added (an id in hub.json) and the command it gave it. */
   source?: { id: string; command: string[] };
   /** Phases it added or reused, by key: their id in hub.json's project.phases, and whether the importer created it. */

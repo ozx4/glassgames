@@ -68,6 +68,13 @@ import { Sources } from "./sources.ts";
 import { png, type Ground } from "./view/draw.ts";
 
 
+/** A command in a floating Rex window over the pane this runs in (ggd manage --popout, ggd join CODE --popout). */
+async function rexPopout(command: string[], label: string): Promise<number> {
+  const { execFileSync } = await import("node:child_process");
+  execFileSync(process.env.REX_BIN ?? "rex", ["api", "call", "-s", process.env.REX_BLOCK!, "session.new_layer", JSON.stringify({ bounds: [0.1, 0.08, 0.8, 0.84], focus: true, layout: { block: { flavor: "com.superlogical.terminal.shell", label, options: { command, cwd: process.cwd() } } } })], { stdio: ["ignore", "ignore", "pipe"], timeout: 15_000 });
+  return 0;
+}
+
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
@@ -266,12 +273,7 @@ export async function main(argv: string[]): Promise<number> {
   // `ggd manage [--popout]`: the host's management screen; in Rex, --popout floats it over the workspace.
   if (cmd === "manage") {
     const config = path.resolve(str(opt.config) ?? defaultConfig());
-    if (opt.popout === true && process.env.REX_BLOCK) {
-      const { execFileSync } = await import("node:child_process");
-      const command = selfArgv(["manage", "--config", config]);
-      execFileSync(process.env.REX_BIN ?? "rex", ["api", "call", "-s", process.env.REX_BLOCK, "session.new_layer", JSON.stringify({ bounds: [0.1, 0.08, 0.8, 0.84], focus: true, layout: { block: { flavor: "com.superlogical.terminal.shell", label: "GlassGames manage", options: { command, cwd: process.cwd() } } } })], { stdio: ["ignore", "ignore", "pipe"], timeout: 15_000 });
-      return 0;
-    }
+    if (opt.popout === true && process.env.REX_BLOCK) return rexPopout(selfArgv(["manage", "--config", config]), "GlassGames manage");
     const { runManage } = await import("./manage.ts");
     const { hostCommand, realDeps } = await import("./host.ts");
     const { settingsCommand } = await import("./workspace/saved.ts");
@@ -296,6 +298,8 @@ export async function main(argv: string[]): Promise<number> {
   // `ggd join CODE`: setup for joining, with the studio, the repo and the share link taken from an invite code.
   if (cmd === "join") {
     if (pos.length !== 1) throw new Error("ggd join CODE: the invite code your host sent (XXXX-XXXX-XXXX-XXXX)");
+    // In Rex, --popout runs the join in a floating window over the agent, where the person sees it wait for the host.
+    if (opt.popout === true && process.env.REX_BLOCK) return rexPopout(selfArgv(["join", pos[0]]), "GlassGames join");
     opt.code = pos[0];
     pos.length = 0;
     cmd = "setup";

@@ -190,7 +190,9 @@ On a Mac, the studio comes back after a restart if Docker Desktop starts at sign
 | `ggd host status [--json]` | One line each: the service, Docker, the container (and its uptime and image), Tailscale (online, its name, or sign-in needed), the mirror's last commit, how many people may join. Then ok, or what to do. |
 | `ggd host people add LOGIN ROLE` | Let a person in (viewer, dev or owner). Restarts the container to apply it, which ends every session. |
 | `ggd host people remove LOGIN` | The same, the other way (their claimed devices too). Also unshare the machine. |
-| `ggd host invite ROLE [--email ADDR] [--github USER]` | Bring a co-dev in with one line (see Invite a co-dev, below). `invite list` shows what is waiting; `invite revoke ID` takes one back. |
+| `ggd host invite [ROLE] [--hours N] [--github USER]` | An invite code for one person (see Invite a co-dev, below). `invite list` shows what is waiting; `invite revoke ID` takes one back. `--link` makes the older Tailscale link instead. |
+| `ggd host requests`, `ggd host approve ID [--role R]`, `ggd host deny ID` | Who is waiting with a code, and your answer. |
+| `ggd manage [--popout]` | Requests, invites, people, the studio and the workspace settings on one screen. |
 | `ggd host devices add TAG LOGIN` | Devices tagged `TAG` count as that person (see Tagged devices, below). `remove TAG`, `list`. |
 | `ggd host logs [--follow]` | The container's log. |
 | `ggd host context` | Prints the folder the image is built from (a packaged `ggd` extracts its embedded context there first). |
@@ -333,11 +335,56 @@ the current terminal and prints the agent pane's command. See the
 
 ## Invite a co-dev
 
+### With an invite code
+
+```sh
+ggd host invite            # a dev; ggd host invite viewer for a viewer
+```
+
+This prints a code like `K7QM-2DXR-9PFA-3HWE`, the line the co-dev runs (`ggd join CODE`), and a line to paste
+into their coding agent, which points it at [ggd-agents-join.md](ggd-agents-join.md). Your coding agent can make one
+too, with the glassgames MCP server's `make_invite` tool.
+
+**A code lets someone ask to join, and nothing more.** When they run `ggd join CODE`, the studio's door asks Tailscale
+who they are, then records a join request for you. Nobody comes in until you approve that exact request:
+
+- **Who is waiting:** `ggd host requests` shows each request: who it is (a Tailscale login, or a machine's name and
+  tags), the role it asks for, and a four-character check value that the joiner also sees. Ask them to read theirs if
+  you aren't sure the request is theirs.
+- **Answer:** `ggd host approve ID` lets them in (`--role viewer` gives another role). `ggd host deny ID` turns them
+  down.
+- **The same from anywhere:**
+  - your coding agent: the `join_requests`, `approve_join` and `deny_join` tools, which it should only use on your word;
+  - `ggd manage`, a screen with requests, invites, people and settings (`--popout` floats it in Rex);
+  - the Mac app's Manage studio window.
+  - A Mac also shows a notification when someone knocks.
+- **Approving applies at once,** to the running studio, without ending anyone's session.
+- **A tagged machine,** such as a build server with no person's login, is approved as that one machine, by its
+  Tailscale node ID. Another machine with the same tags stays out. `ggd host people remove machine:NAME` takes it out
+  again.
+
+What keeps a code safe:
+
+- **One use, and short-lived.** Approving one request uses the code up. It expires after 24 hours (`--hours N` for
+  longer, up to a week). `ggd host invite revoke ID` withdraws it.
+- **Nothing readable is stored.** The code's first six characters are its id. The rest never leaves your computer and
+  theirs. glassgames.dev keeps only a sealed box under the id, which can't be opened without the whole code, and
+  deletes it once the code is used or revoked. Your computer keeps the id and a hash of the join token, never the code.
+- **A leaked code buys a stranger a request.** You see who they are and turn them down.
+- **Joiners on another tailnet.** By default a code works for someone on your tailnet. For someone on another one, make
+  it with `--tailscale-api-key-file KEYFILE`. The code then carries a one-use Tailscale share link that lets them reach
+  the studio's door, and the door still asks you.
+
+### With a Tailscale link (older)
+
+`ggd host invite ROLE --link` is the earlier way. Whoever accepts the link is let in, with no request for you to
+approve, so prefer codes.
+
 By hand you share the machine in the admin console and must know the co-dev's exact Tailscale login. An invite link does
 both in one command, and learns the login for you:
 
 ```sh
-ggd host invite dev --github alex-dev --tailscale-api-key-file ~/.config/ts-api-key
+ggd host invite dev --link --github alex-dev --tailscale-api-key-file ~/.config/ts-api-key
 ```
 
 Running it is your explicit consent to what it does: it makes a single-use Tailscale share invite for the studio's
@@ -356,8 +403,8 @@ curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo
 - **Acceptance.** The invite is kept as pending (`ggd host invite list`). When the co-dev accepts it, their exact Tailscale
   login is added to the people with the invite's role and applied the way `ggd host people add` applies it. ggd looks at
   pending invites in `ggd host status`, in `invite list`, and (every two minutes at most, one read per pending invite)
-  in the background service, which logs what it did. **Applying it restarts the container, which ends every session in
-  the studio.** A login that isn't a valid one is refused, and nobody is added.
+  in the background service, which logs what it did. It applies to the running studio without ending anyone's session.
+  A login that isn't a valid one is refused, and nobody is added.
 - **Whoever holds the link gets in.** An invite is a bearer link: if it is forwarded, whoever accepts it joins with that
   role. Send it only to the person it is for. `invite owner` warns, because an owner can do everything; use `dev` unless
   you mean it. With `--email`, ggd warns (output or service log) when the login that accepted differs from that address
@@ -374,8 +421,9 @@ invites when it finishes.
 
 ## Day to day
 
-- Add a person: `ggd host invite ROLE --github USER` (or `ggd host people add LOGIN ROLE`, and, if they are on another
-  tailnet, share the machine; invite them on GitHub). The Mac app's Invite someone does the same.
+- Add a person: `ggd host invite`, send them the code, and approve their request (`ggd host requests`, then
+  `ggd host approve ID`). Or `ggd host people add LOGIN ROLE` if you know their login (and, if they are on another
+  tailnet, share the machine; invite them on GitHub). The Mac app's Manage studio window does the same.
 - Remove a person: `ggd host people remove LOGIN`, and unshare the machine. Their next connection is refused.
 - Is it up? `ggd host status`. Look at the container's log: `ggd host logs --follow`.
 - The bridge's log: `~/Library/Logs/glassgames-bridge.log` on a Mac, `journalctl --user -u glassgames-bridge` on Linux. It

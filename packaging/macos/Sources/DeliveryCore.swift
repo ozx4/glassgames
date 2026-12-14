@@ -96,11 +96,15 @@ enum EngineInstall {
         return n
     }
 
-    /// A development build can point ggd at a local store (never a release build: ggd itself refuses anything but loopback, and
-    /// then needs the test key for its manifest).
+    /// A build whose store is on this Mac (a test build) tells ggd so: GGD_ENGINE_STORE changes only where ggd asks. ggd still
+    /// trusts only the release key and Drycraf's platform signature, so nothing is weakened. A development build may also give a
+    /// test key (GG_ENGINE_TEST_PUBKEY, a file), which ggd treats as TEST MODE.
     private static func devArgs() -> (env: [String: String], args: [String]) {
-        guard EngineLicense.bakedStore.isEmpty, let key = Env.process["GG_ENGINE_TEST_PUBKEY"], !key.isEmpty else { return ([:], []) }
-        return (["GGD_ENGINE_STORE": EngineLicense.storeURL.absoluteString], ["--test-pubkey", key])
+        let store = EngineLicense.storeURL
+        guard let host = store.host, ["127.0.0.1", "localhost"].contains(host), store.scheme == "http" else { return ([:], []) }
+        var args: [String] = []
+        if EngineLicense.bakedStore.isEmpty, let key = Env.process["GG_ENGINE_TEST_PUBKEY"], !key.isEmpty { args = ["--test-pubkey", key] }
+        return (["GGD_ENGINE_STORE": store.absoluteString], args)
     }
 
     static func status() async -> EngineStatus? {

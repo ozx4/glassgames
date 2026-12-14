@@ -421,10 +421,16 @@ test("the store setting: production by default; a test store only when loopback 
   const say: string[] = [];
   assert.equal(storeConfig({}, undefined, (l) => say.push(l)).base, PRODUCTION_STORE);
   assert.equal(storeConfig({}, undefined, () => {}).trust, PRODUCTION);
-  assert.throws(() => storeConfig({ GGD_ENGINE_STORE: "http://127.0.0.1:8801" }, undefined, () => {}), /go together/);
-  assert.throws(() => storeConfig({}, "k.pem", () => {}, () => PUB), /go together/);
+  // a local store alone: only the address changes; the release key and the platform-signature policy stay
+  const local = storeConfig({ GGD_ENGINE_STORE: "http://127.0.0.1:8795" }, undefined, (l) => say.push(l));
+  assert.equal(local.base, "http://127.0.0.1:8795");
+  assert.equal(local.trust, PRODUCTION);
+  assert.equal(local.testMode, false);
+  assert.throws(() => storeConfig({}, "k.pem", () => {}, () => PUB), /goes with GGD_ENGINE_STORE/);
+  assert.throws(() => storeConfig({ GGD_ENGINE_STORE: "https://evil.example" }, undefined, () => {}), /plain http/);
+  assert.throws(() => storeConfig({ GGD_ENGINE_STORE: "http://evil.example" }, undefined, () => {}), /plain http/);
   for (const bad of ["https://evil.example", "http://evil.example", "http://127.0.0.1.evil.example", "http://user@127.0.0.1:1", "http://127.0.0.1:1/path", "ftp://127.0.0.1"]) {
-    assert.throws(() => storeConfig({ GGD_ENGINE_STORE: bad }, "k.pem", () => {}, () => PUB), /tests and must be|isn't a URL/, bad);
+    assert.throws(() => storeConfig({ GGD_ENGINE_STORE: bad }, "k.pem", () => {}, () => PUB), /plain http|isn.t a URL/, bad);
   }
   const c = storeConfig({ GGD_ENGINE_STORE: "http://127.0.0.1:8801" }, "k.pem", (l) => say.push(l), () => PUB);
   assert.equal(c.base, "http://127.0.0.1:8801");

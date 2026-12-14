@@ -105,13 +105,25 @@ public static class EngineInstall
     public static int? Percent(string line) =>
         line.StartsWith("Downloading ", StringComparison.Ordinal) && line.EndsWith('%') && int.TryParse(line.AsSpan(12, line.Length - 13), out var n) ? n : null;
 
+    /// <summary>
+    /// A build whose store is on this PC (a test build) tells ggd so: GGD_ENGINE_STORE changes only where ggd asks; ggd still trusts only
+    /// the release key and Drycraf's platform signature.
+    /// </summary>
+    private static IReadOnlyDictionary<string, string>? StoreEnv()
+    {
+        var s = EngineLicense.StoreUrl;
+        if (s.Scheme != Uri.UriSchemeHttp || !(s.Host is "127.0.0.1" or "localhost")) return null;
+        var e = new Dictionary<string, string>(ChildEnv.Build()) { ["GGD_ENGINE_STORE"] = s.GetLeftPart(UriPartial.Authority) };
+        return e;
+    }
+
     public static async Task<EngineStatus?> StatusAsync() =>
-        File.Exists(Ggd.Exe) ? EngineStatus.Parse((await Runner.RunAsync(Ggd.Exe, ["engine", "status", "--json"], timeout: TimeSpan.FromMinutes(1))).Out) : null;
+        File.Exists(Ggd.Exe) ? EngineStatus.Parse((await Runner.RunAsync(Ggd.Exe, ["engine", "status", "--json"], env: StoreEnv(), timeout: TimeSpan.FromMinutes(1))).Out) : null;
 
     /// <summary>install or update. The failure text, or null on success.</summary>
     public static async Task<string?> RunAsync(string verb, Action<string> line)
     {
-        var r = await Runner.RunAsync(Ggd.Exe, ["engine", verb, "--yes", "--json"], line: line, timeout: TimeSpan.FromMinutes(15));
+        var r = await Runner.RunAsync(Ggd.Exe, ["engine", verb, "--yes", "--json"], line: line, env: StoreEnv(), timeout: TimeSpan.FromMinutes(15));
         return Result(r.Out, r.Err);
     }
 

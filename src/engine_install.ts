@@ -236,11 +236,16 @@ export interface Timing {
 export const TIMING: Timing = { headersMs: 30_000, stallMs: 60_000 };
 const timing = (cfg: StoreCfg): Timing => ({ ...TIMING, ...cfg.timing });
 
-/** Production, unless GGD_ENGINE_STORE names a loopback store AND a test public key file is given: then TEST MODE. */
+/**
+ * Production by default. GGD_ENGINE_STORE names a different store, only ever a loopback http address (a store run on this
+ * computer). Alone it changes WHERE ggd asks and nothing about what it trusts: the manifest must still be signed by the release
+ * key and a Mac or Windows build must still carry Drycraf's platform signature. With --test-pubkey as well it is TEST MODE:
+ * that key replaces the release key and platform signatures are not required (announced loudly, as install.sh does).
+ */
 export function storeConfig(env: NodeJS.ProcessEnv, testPubkeyFile: string | undefined, say: (l: string) => void, read: (f: string) => string = (f) => fs.readFileSync(f, "utf8")): StoreCfg {
   const raw = env.GGD_ENGINE_STORE;
   if (!raw && !testPubkeyFile) return { base: PRODUCTION_STORE, trust: PRODUCTION, testMode: false };
-  if (!raw || !testPubkeyFile) throw new Refused("GGD_ENGINE_STORE and --test-pubkey go together, and only for tests against a local store.");
+  if (!raw) throw new Refused("--test-pubkey goes with GGD_ENGINE_STORE, and only for tests against a local store.");
   let u: URL;
   try {
     u = new URL(raw);
@@ -248,7 +253,11 @@ export function storeConfig(env: NodeJS.ProcessEnv, testPubkeyFile: string | und
     throw new Refused("GGD_ENGINE_STORE isn't a URL.");
   }
   if (u.protocol !== "http:" || !LOOPBACK.test(u.hostname) || u.username || u.password || (u.pathname !== "/" && u.pathname !== "") || u.search || u.hash) {
-    throw new Refused("GGD_ENGINE_STORE is for tests and must be a plain http://127.0.0.1:PORT address. A release install uses only its built-in store and key.");
+    throw new Refused("GGD_ENGINE_STORE is for a store on this computer and must be a plain http://127.0.0.1:PORT address. A release install uses only its built-in store.");
+  }
+  if (!testPubkeyFile) {
+    say(`Using the local store at ${u.origin}. Trust is unchanged: the manifest must be signed by the GlassGames release key.`);
+    return { base: u.origin, trust: PRODUCTION, testMode: false };
   }
   say(`WARNING: TEST MODE. Using the store at ${u.origin} and trusting the key in ${testPubkeyFile}, not the release store and key.`);
   return { base: u.origin, trust: { ...PRODUCTION, keyPem: read(testPubkeyFile), requirePlatformSignature: false }, testMode: true };

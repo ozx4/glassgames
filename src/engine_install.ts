@@ -175,6 +175,22 @@ export function describeLicense(raw: string, source: string): LicenseInfo {
   return { text, kind: text.startsWith("ggm1.") ? "membership" : "engine", source, ...(exp !== undefined ? { exp } : {}) };
 }
 
+/** What a license's payload says about itself (unverified, for a screen's License row): purchase id, plan, issue and end times. Never the key. */
+export function licenseDetails(l: LicenseInfo): { purchase?: string; plan?: string; issuedAt?: number; expires?: number } {
+  try {
+    const p = JSON.parse(Buffer.from(l.text.split(".")[1], "base64url").toString("utf8"));
+    const id = typeof p?.purchase === "string" ? p.purchase : typeof p?.member === "string" ? p.member : undefined;
+    return {
+      ...(id && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? { purchase: id } : {}),
+      ...(typeof p?.plan === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(p.plan) ? { plan: p.plan } : {}),
+      ...(Number.isInteger(p?.iat) ? { issuedAt: p.iat } : {}),
+      ...(Number.isInteger(p?.exp) ? { expires: p.exp } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /** The app's saved licenses: macOS ~/Library/Application Support/GlassGames, Windows %LOCALAPPDATA%\GlassGames, else ~/.config/glassgames. */
 export function savedLicenseFiles(platform: NodeJS.Platform, home: string, env: NodeJS.ProcessEnv): { kind: LicenseKind; file: string }[] {
   const dir =
@@ -782,6 +798,11 @@ export interface Status {
   path?: string;
   license: "valid" | "expired" | "invalid" | "none" | "unavailable";
   licenseKind?: LicenseKind;
+  /** From the license's payload, unverified, for display only (the store decides what it entitles). */
+  purchase?: string;
+  plan?: string;
+  issuedAt?: number;
+  expires?: number;
   latest?: string;
   updateAvailable?: boolean;
   mcp: boolean;
@@ -799,6 +820,7 @@ export async function engineStatus(e: EngineEnv, o: { cfg: StoreCfg; licenseFile
     return { ...s, message: (err as Error).message };
   }
   s.licenseKind = lic.kind;
+  Object.assign(s, licenseDetails(lic));
   const { ent, manifest } = await entitlement(o.cfg, e.fetch, lic, Math.floor(e.now() / 1000));
   s.license = ent.state;
   if ("message" in ent) s.message = ent.message;
@@ -844,4 +866,29 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
       fs.rmdirSync(l.root);
     } catch {}
   });
+}
+
+// ---------- unlock: save a pasted license ----------
+
+/** Saves a license the store accepts where the apps keep theirs. Nothing is saved for an expired, invalid or unchecked one. The key is never in a message. */
+export async function unlockLicense(e: EngineEnv, o: { cfg: StoreCfg; licenseFile?: string }): Promise<{ ok: boolean; action: "unlocked" | "refused"; kind?: LicenseKind; message: string }> {
+  let lic: LicenseInfo;
+  try {
+    if (o.licenseFile === undefined) throw new Refused("Give the license with --license-file FILE (or - to read it from stdin).");
+    lic = await findLicense({ licenseFile: o.licenseFile, stdin: e.stdin, platform: e.platform, home: e.home, env: e.env, nowSec: Math.floor(e.now() / 1000) });
+  } catch (err) {
+    return { ok: false, action: "refused", message: (err as Error).message.replace(/ Nothing was installed\.$/, " Nothing was saved.") };
+  }
+  const { ent } = await entitlement(o.cfg, e.fetch, lic, Math.floor(e.now() / 1000));
+  if (ent.state !== "valid") return { ok: false, action: "refused", kind: lic.kind, message: ent.message.replace(/ Nothing was installed\.$/, "") + " Nothing was saved." };
+  const file = savedLicenseFiles(e.platform, e.home, e.env).find((c) => c.kind === lic.kind)!.file;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, lic.text + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    return { ok: false, action: "refused", kind: lic.kind, message: `Couldn't save the license (${(err as NodeJS.ErrnoException).code ?? "error"}).` };
+  }
+  return { ok: true, action: "unlocked", kind: lic.kind, message: lic.kind === "membership" ? "GlassGames Member unlocked." : "GlassGames Engine unlocked." };
 }

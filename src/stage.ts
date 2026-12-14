@@ -41,15 +41,17 @@ ${STAND_UP_MARK}
 GlassGames started this repo for a new game, and nothing is in it yet. Stand the game up with the person:
 
 1. Bring in what the team has first: \`ggd sync\`. If someone has already started the game, build on what is there.
-2. Ask what they want to make, in a sentence or two, and where people should play it: on PC, in a browser, on
-   phones, or on consoles later. Then agree on a language and engine. If they have no preference, suggest one that
-   fits the idea and where it ships, and say why. "Choosing a language and engine" below is the short version,
-   guides/languages-and-engines.md the full one, and guides/agent-routing.md says which routes suit you as a coding
-   agent.
-3. Make the project for that engine with one small playable thing in it, like something on screen that moves when
-   they press a key. Run it, and show them how to run it.
-4. Save it for the team: \`ggd save "Stand up the game"\`, then \`ggd sync\`.
-5. Replace this section and "Choosing a language and engine", the marker line above included, with the game's own
+2. Ask two things: what they want to make, in a sentence or two, and where people should play it: on PC, in a
+   browser, on phones, or on consoles later.
+3. Then show them the whole menu, not only what this computer has: every row of "Choosing a language and engine"
+   below, one line each with the engine, what it suits and whether it is installed here, and Unity or Unreal (not
+   FOSS) if they ask. Never leave an option out because it isn't installed: installing it is part of standing the
+   game up. Recommend the one that fits their idea and where it ships, and say why. guides/languages-and-engines.md
+   has more on each, and guides/agent-routing.md says which routes suit you as a coding agent.
+4. Make the project for the engine they choose, with one small playable thing in it, like something on screen that
+   moves when they press a key. Run it, and show them how to run it.
+5. Save it for the team: \`ggd save "Stand up the game"\`, then \`ggd sync\`.
+6. Replace this section and "Choosing a language and engine", the marker line above included, with the game's own
    notes for agents: the language and engine you chose and why, how to build, run and test it, and the conventions
    you chose. The next agent starts from those notes. Keep guides/: it says how to publish when the game is ready.
 

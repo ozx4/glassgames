@@ -43,4 +43,8 @@ test("the brief's language section: pros, cons and FOSS for each language, to be
   assert.ok(rows.length >= 8, String(rows.length));
   for (const r of rows) assert.equal(r.split("|").length - 2, 4, `four columns: ${r}`);
   assert.match(brief, /guides\/README\.md/, "the notes that stay point to the guides");
+  // found live: the agent offered only the engines this computer had, and never asked where the game should run
+  assert.match(brief, /where people should play it/);
+  assert.match(brief, /show them the whole menu, not only what this computer has: every row/);
+  assert.match(brief, /Never leave an option out because it isn't installed/);
 });

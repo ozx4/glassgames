@@ -1,0 +1,510 @@
+using System.Text.Json;
+using GlassGames.Engine;
+using GlassGames.Setup;
+
+namespace GlassGames.ViewModels;
+
+/// <summary>What the person answered, kept between launches so the app can pick up where setup stands.</summary>
+public sealed class Answers
+{
+    public Side? Side { get; set; }
+    public string Github { get; set; } = "";
+    public string JoinLine { get; set; } = "";
+    public string CloneDir { get; set; } = "";
+    /// <summary>The host's game: "local" (a name, in ~\GlassGames\NAME) or "github" (OWNER/NAME in <see cref="Github"/>).</summary>
+    public string? GameKind { get; set; }
+    public string? LocalName { get; set; }
+    /// <summary>The line setup printed for co-devs, when this window ran it.</summary>
+    public string? HostLine { get; set; }
+}
+
+/// <summary>The setup flow: welcome, host or join, the game or the invite, then Setting up (the Mac's SetupModel).</summary>
+public sealed class SetupModel
+{
+    public enum Step { Welcome, Side, Game, Invite, Run, Done }
+
+    /// <summary>Something structural changed (a step, a card): the view draws again.</summary>
+    public event Action? Changed;
+    /// <summary>Only text was typed: the keys' state may change, the fields must not be redrawn.</summary>
+    public event Action? Edited;
+
+    private readonly AppSettings _settings;
+    public readonly bool Fake = Mode.Fake;
+    public Answers A { get; private set; } = new();
+
+    public Step CurrentStep { get; set; } = Step.Welcome;
+    /// <summary>Setup is complete and the Manage window is the app's home; false while setup runs (or runs again).</summary>
+    public bool Home { get; set; }
+    /// <summary>The first look at where setup stands, before anything is drawn.</summary>
+    public bool Launching { get; set; }
+
+    public string? BundledVersion { get; set; }
+    public string? InstalledVersion { get; set; }
+    public bool Installing { get; private set; }
+    public IReadOnlyList<Tool> Tools { get; set; } = [];
+    private bool _openedWhenInstalled;
+
+    public SetupReport? Report { get; set; }
+    /// <summary>The step running now (by id), or "all" for a whole run.</summary>
+    public string? Running { get; set; }
+    public string? Current { get; set; }
+    public List<string> Log { get; } = [];
+    public string? Failure { get; set; }
+    public bool ShowLog { get; set; }
+    /// <summary>The studio's Tailscale sign-in link, once setup has printed it; each distinct link is opened once.</summary>
+    public string? SignInUrl { get; set; }
+    private readonly HashSet<string> _openedUrls = [];
+    /// <summary>Waiting for the person to approve the studio in the browser: setup runs again by itself until it is.</summary>
+    public bool Approving { get; set; }
+    public bool WaitingForTools { get; set; }
+    public bool StartingDocker { get; set; }
+
+    /// <summary>Asked for a folder (the app shows the picker); null in a test.</summary>
+    public Func<string, string, Task<string?>>? ChooseFolder { get; set; }
+
+    public SetupModel(AppSettings settings)
+    {
+        _settings = settings;
+        Launching = !Fake;
+        if (!Fake && settings.Get("answers") is { } json)
+        {
+            try { A = JsonSerializer.Deserialize<Answers>(json, Json) ?? new(); } catch (JsonException) { }
+        }
+        if (A.CloneDir.Length == 0) A.CloneDir = GgEnv.Home;
+    }
+
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
+    public void Save()
+    {
+        if (!Fake) _settings.Set("answers", JsonSerializer.Serialize(A, Json));
+    }
+
+    public void Notify() => Ui.Post(() => Changed?.Invoke());
+
+    /// <summary>A typed answer: saved, and the keys' state looked at again.</summary>
+    public void Edit(Action change)
+    {
+        change();
+        Save();
+        Ui.Post(() => Edited?.Invoke());
+    }
+
+    /// <summary>"Open when installed": when setup finishes in this window, the studio opens in a terminal window by itself.</summary>
+    public bool OpenWhenInstalled
+    {
+        get => _settings.GetBool("openWhenInstalled") ?? true;
+        set { if (!Fake) _settings.SetBool("openWhenInstalled", value); _openWhenFake = value; }
+    }
+    private bool _openWhenFake = true;
+    public bool OpenWhenInstalledShown => Fake ? _openWhenFake : OpenWhenInstalled;
+
+    /// <summary>ggd is installed when there's none in its place, or one that isn't this app's.</summary>
+    public bool NeedsInstall => InstalledVersion is null || (BundledVersion is not null && InstalledVersion != BundledVersion);
+
+    public IEnumerable<Tool> MissingTools =>
+        Tools.Where(t => !t.Found && (t.Need == Tool.Needs.Required || (t.Need == Tool.Needs.Host && A.Side != Side.Join)));
+
+    /// <summary>Only what a person chooses has a screen: the side, the game (or the co-dev's line). The rest runs by itself.</summary>
+    public IReadOnlyList<Step> Flow => [Step.Welcome, Step.Side, A.Side == Side.Join ? Step.Invite : Step.Game, Step.Run];
+
+    public int At => Math.Max(0, Flow.ToList().IndexOf(CurrentStep));
+
+    public JoinLine? Join => JoinLine.Parse(A.JoinLine);
+
+    // MARK: Moving
+
+    public void Go(Step to)
+    {
+        Failure = null;
+        Approving = false;
+        CurrentStep = to;
+        Notify();
+        _ = ArriveAsync();
+    }
+
+    public void Next()
+    {
+        switch (CurrentStep)
+        {
+            case Step.Run when Report?.Complete != true: _ = SetUpAsync(); break;
+            case Step.Done: OpenStudio(); break;
+            default: Go(Flow[Math.Min(At + 1, Flow.Count - 1)]); break;
+        }
+    }
+
+    public void Back() => Go(Flow[Math.Max(At - 1, 0)]);
+
+    /// <summary>"Run Setup Again…": the setup flow from its start, for a change or a repair. It ends at home again.</summary>
+    public void RunSetupAgain()
+    {
+        Home = false;
+        Go(Step.Welcome);
+    }
+
+    // MARK: The host's game
+
+    public string LocalFolder => GameName.Folder(A.LocalName ?? "");
+
+    public bool GameOK => Fake || A.GameKind switch
+    {
+        "local" => LocalFolder.Length > 0,
+        "github" => GameName.IsRepo(A.Github.Trim()),
+        _ => false,
+    };
+
+    public void ChooseGame(string kind)
+    {
+        A.HostLine = null;
+        A.GameKind = kind;
+        Save();
+        Notify();
+    }
+
+    public bool CanContinue
+    {
+        get
+        {
+            if (Running is not null || Installing || Approving || WaitingForTools || StartingDocker) return false;
+            switch (CurrentStep)
+            {
+                case Step.Run: return Report?.Complete == true || Failure is not null || Stuck;
+                case Step.Side: return A.Side is not null;
+                case Step.Game: return GameOK;
+                case Step.Invite:
+                    return Join is { InviteOK: true } j && (j.NewWorkspace || j.FromStudio is not null || (j.RepoOK && A.CloneDir.Length > 0));
+                default: return true;
+            }
+        }
+    }
+
+    public string ContinueTitle => CurrentStep switch
+    {
+        Step.Welcome => "Get Started",
+        Step.Run => Report?.Complete == true ? "Continue" : (Failure is not null || Stuck ? "Try Again" : "Setting Up…"),
+        _ => "Continue",
+    };
+
+    /// <summary>Where the app opens: at home (Manage studio) when setup is complete, else at the start.</summary>
+    public async Task LaunchAsync()
+    {
+        try
+        {
+            if (Fake) return;
+            BundledVersion = await Installer.BundledVersionAsync();
+            InstalledVersion = await Ggd.VersionAsync();
+            Tools = Engine.Tools.Look(A.Side);
+            if (InstalledVersion is null || A.Side is null || !(A.Side == Side.Join || GameOK)) return;
+            try { Report = await Ggd.StatusAsync(AnswerFlags); } catch (GgdException) { return; }
+            if (Report.Complete) { CurrentStep = Step.Done; Home = true; }
+        }
+        finally { Launching = false; Notify(); }
+    }
+
+    /// <summary>What each step looks at when it is shown.</summary>
+    public async Task ArriveAsync()
+    {
+        if (Fake) return;
+        switch (CurrentStep)
+        {
+            case Step.Side or Step.Welcome: Tools = Engine.Tools.Look(A.Side); break;
+            case Step.Run: await SetUpAsync(); break;
+        }
+    }
+
+    // MARK: Install
+
+    public async Task InstallAsync()
+    {
+        Installing = true;
+        Failure = null;
+        Notify();
+        try
+        {
+            await Task.Run(() => { Installer.Install(); if (!Installer.OnPath) Installer.AddToPath(); });
+            InstalledVersion = await Ggd.VersionAsync();
+            if (InstalledVersion is null) Failure = $"ggd was copied to {Installer.Installed} but doesn't run.";
+        }
+        catch (Exception e) when (e is GgdException or IOException or UnauthorizedAccessException) { Failure = e.Message; }
+        finally { Installing = false; Notify(); }
+    }
+
+    // MARK: The answers, as ggd setup's flags
+
+    /// <summary>
+    /// The answers as setup's flags. A value that starts with a dash would be read by ggd as an option, so a set of answers
+    /// with one is refused outright (no flags at all), and so is a clone folder that isn't a drive path.
+    /// </summary>
+    public IReadOnlyList<string> AnswerFlags => Guard(BuildFlags());
+
+    private static readonly string[] ValueOptions = ["--name", "--github", "--join", "--repo", "--dir", "--invite", "--only"];
+
+    public static IReadOnlyList<string> Guard(IReadOnlyList<string> f)
+    {
+        for (var i = 0; i + 1 < f.Count; i++)
+            if (ValueOptions.Contains(f[i]) && (f[i + 1].Length == 0 || f[i + 1].StartsWith('-'))) return [];
+        return f;
+    }
+
+    private IReadOnlyList<string> BuildFlags()
+    {
+        switch (A.Side)
+        {
+            case Side.Host:
+            {
+                // Only the game, and whether the agent is added: the rest of setup has its defaults.
+                var f = new List<string> { "--host", "--no-open" };
+                if (A.GameKind == "local") f.AddRange(["--new-workspace", "--name", LocalFolder]);
+                else if (A.GameKind == "github") f.AddRange(["--github", A.Github.Trim()]);
+                var claude = Engine.Tools.ClaudeInstalled || (Fake && Tools.Any(t => t.Id == "claude" && t.Found));
+                f.Add(claude ? "--add-claude-mcp" : "--no-agent");
+                return f;
+            }
+            case Side.Join:
+            {
+                if (Join is not { } j || !j.InviteOK) return [];
+                var f = new List<string> { "--join", j.Host };
+                if (j.NewWorkspace) f.Add("--new-workspace");
+                else if (j.FromStudio is not null) f.AddRange(["--repo", j.Repo]);
+                else
+                {
+                    if (!(A.CloneDir.Length > 2 && char.IsAsciiLetter(A.CloneDir[0]) && A.CloneDir[1] == ':' && A.CloneDir[2] is '\\' or '/')) return [];
+                    f.AddRange(["--repo", j.Repo, "--dir", Path.Combine(A.CloneDir, j.Repo.Split('/').Last())]);
+                }
+                if (j.Invite.Length > 0) f.AddRange(["--invite", j.Invite]);
+                return f;
+            }
+            default: return [];
+        }
+    }
+
+    // MARK: Running setup
+
+    public async Task RefreshAsync()
+    {
+        if (Fake || Running is not null) return;
+        try { Report = await Ggd.StatusAsync(AnswerFlags); } catch (GgdException e) { Failure = e.Message; }
+        Notify();
+    }
+
+    public async Task RunAllAsync()
+    {
+        await PerformAsync("all", []);
+        await WaitForApprovalAsync();
+    }
+
+    /// <summary>
+    /// Everything, by itself, from the moment the Setting up screen shows: ggd installed (or updated to this app's), any
+    /// missing program waited for, then setup run, and run again while the studio waits for its approval. Only an approval, a
+    /// program to install or a failure needs the person.
+    /// </summary>
+    public async Task SetUpAsync()
+    {
+        if (Fake || Running is not null || Installing || WaitingForTools || Approving) return;
+        Failure = null;
+        BundledVersion ??= await Installer.BundledVersionAsync();
+        InstalledVersion = await Ggd.VersionAsync();
+        if (NeedsInstall)
+        {
+            await InstallAsync();
+            if (Failure is not null) return;
+        }
+        Tools = Engine.Tools.Look(A.Side);
+        if (MissingTools.Any())
+        {
+            WaitingForTools = true;
+            Notify();
+            try
+            {
+                while (MissingTools.Any())
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3));
+                    if (CurrentStep != Step.Run) return;
+                    Tools = Engine.Tools.Look(A.Side);
+                    Notify();
+                }
+            }
+            finally { WaitingForTools = false; }
+        }
+        // A host's studio runs in Docker: installed but not running, it is started rather than left to stop setup.
+        if (A.Side == Side.Host && DockerEngine.Cli is not null && !await DockerEngine.RunningAsync())
+        {
+            StartingDocker = true;
+            Notify();
+            try
+            {
+                DockerEngine.Start();
+                for (var i = 0; i < 40; i++)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3));
+                    if (CurrentStep != Step.Run) return;
+                    if (await DockerEngine.RunningAsync()) break;
+                }
+            }
+            finally { StartingDocker = false; }
+        }
+        await RefreshAsync();
+        if (CurrentStep != Step.Run || Failure is not null) return;
+        if (Report?.Complete == true) { Finished(); return; }
+        await RunAllAsync();
+    }
+
+    /// <summary>What the Setting up screen says is happening, in the person's words.</summary>
+    public string Phase
+    {
+        get
+        {
+            if (Installing) return "Installing GlassGames on this PC";
+            if (WaitingForTools) return $"Waiting for {string.Join(" and ", MissingTools.Select(t => t.Name))} to be installed";
+            if (StartingDocker) return "Starting Docker";
+            if (ApprovalPending) return "Waiting for you to approve the studio in your browser";
+            if (Failure is not null) return "Setup stopped";
+            var id = Current ?? Report?.Steps.FirstOrDefault(s => s.Status == "needed")?.Id;
+            return id switch
+            {
+                "repo" => "Getting your game ready",
+                "tasks" or "config" or "service" => "Getting the studio ready",
+                "people" or "devices" => "Setting who can join",
+                "host-up" => "Starting your studio",
+                "agent" => "Connecting Claude Code",
+                "finish" => "Checking everything",
+                "tailscale" => "Checking Tailscale",
+                "host-reachable" => "Finding the studio on your tailnet",
+                "clone" => "Getting your copy of the game",
+                "workspace" or "ssh-check" => "Connecting to the studio",
+                _ => Report?.Complete == true ? "All set" : "Setting up",
+            };
+        }
+    }
+
+    /// <summary>Setup ran and stopped short of done with nothing running or waited on: the key runs it again.</summary>
+    public bool Stuck => Report is not null && !Report.Complete && Running is null && !Installing && !WaitingForTools && !StartingDocker && !Approving;
+
+    /// <summary>How far setup is: the steps done or not needed, of all of them.</summary>
+    public double Progress
+    {
+        get
+        {
+            if (Report?.Steps is not { Count: > 0 } steps) return Installing ? 0.05 : 0;
+            return (double)steps.Count(s => s.Status is "done" or "skipped") / steps.Count;
+        }
+    }
+
+    /// <summary>The studio waits for its approval in the browser: the one thing setup needs from a host.</summary>
+    public bool ApprovalPending => A.Side == Side.Host && SignInUrl is not null && Report?.Complete != true && Report?.Step("host-up")?.Status != "done";
+
+    /// <summary>Setup is complete: on to the end, and the workspace opens ("Open when installed").</summary>
+    public void Finished()
+    {
+        if (CurrentStep != Step.Run) return;
+        Go(Step.Done);
+        Home = true;
+        if (OpenWhenInstalled && !_openedWhenInstalled)
+        {
+            _openedWhenInstalled = true;
+            OpenStudio();
+        }
+        Notify();
+    }
+
+    /// <summary>
+    /// The studio's machine signs in to Tailscale by a browser approval. When setup stopped only for that, it runs again
+    /// every 10 seconds, for up to 15 minutes.
+    /// </summary>
+    private async Task WaitForApprovalAsync()
+    {
+        if (Fake || A.Side != Side.Host || SignInUrl is null || !StoppedForSignIn) return;
+        Approving = true;
+        Notify();
+        try
+        {
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(15);
+            while (Approving && StoppedForSignIn && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10));
+                if (!Approving || CurrentStep != Step.Run) return;
+                await PerformAsync("all", []);
+            }
+        }
+        finally { Approving = false; Notify(); }
+    }
+
+    /// <summary>The run ended without failing and left only the studio's start and check undone.</summary>
+    private bool StoppedForSignIn =>
+        Failure is null && Report is { Complete: false } r &&
+        r.Steps.Any(s => (s.Id is "host-up" or "finish") && s.Status is not ("done" or "skipped"));
+
+    /// <summary>A line setup printed on stderr: the studio's sign-in link (opened once each), and the line for co-devs.</summary>
+    private void Watch(string line)
+    {
+        if (SetupLines.SignInUrl(line) is { } u)
+        {
+            SignInUrl = u;
+            if (_openedUrls.Add(u)) Opener.Url(u);
+        }
+        else if (SetupLines.JoinLine(line) is { } l) A.HostLine = l;
+    }
+
+    public void OpenSignInAgain()
+    {
+        if (SignInUrl is { } u) Opener.Url(u);
+    }
+
+    /// <summary>One step's own key: <c>--only STEP</c> with the flag that lets it reach outside this PC.</summary>
+    public async Task PerformAsync(string id, IReadOnlyList<string> flags)
+    {
+        if (Fake || Running is not null) return;
+        Running = id;
+        Current = id == "all" ? null : id;
+        Failure = null;
+        Log.Add("");
+        Log.Add($"$ ggd setup {(id == "all" ? "" : $"--only {id} ")}{string.Join(' ', flags)}".TrimEnd());
+        Notify();
+        var wasComplete = Report?.Complete == true;
+        try
+        {
+            IEnumerable<string> only = id == "all" ? [] : ["--only", id];
+            Report = await Ggd.RunAsync([.. AnswerFlags, .. only, .. flags], line => Ui.Post(() =>
+            {
+                Log.Add(line);
+                Watch(line);
+                if (line.StartsWith("== ", StringComparison.Ordinal) && Report?.Steps.FirstOrDefault(s => s.Title == line[3..]) is { } s) Current = s.Id;
+                Changed?.Invoke();
+            }));
+        }
+        catch (GgdException e)
+        {
+            Failure = e.Message;
+            ShowLog = true;
+        }
+        Running = null;
+        Current = null;
+        // This run finished setup: on to the end, and with "Open when installed" the workspace opens.
+        if (!wasComplete && Report?.Complete == true) Finished();
+        Notify();
+    }
+
+    // MARK: Opening
+
+    /// <summary>
+    /// The workspace in the person's own terminal app, laid out with the agent beside the studio (<c>ggd workspace launch</c>).
+    /// With none of them, the studio in a PowerShell window, and for a host's new game the agent in another.
+    /// </summary>
+    public void OpenStudio()
+    {
+        if (Fake) return;
+        var side = A.Side;
+        var standUp = Report?.StandUp == true;
+        _ = Task.Run(async () =>
+        {
+            if ((await Runner.RunAsync(Installer.Installed, ["workspace", "launch", "--json"])).Code == 0) return;
+            Opener.Terminal([Installer.Installed, "open"], side == Side.Join ? "GlassGames workspace" : "GlassGames studio");
+            if (side == Side.Host && standUp) OpenAgent();
+        });
+    }
+
+    public void OpenAgent()
+    {
+        if (!Fake) Opener.Terminal([Installer.Installed, "workspace", "agent-pane"], "GlassGames agent");
+    }
+}

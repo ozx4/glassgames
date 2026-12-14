@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="GlassGames.App.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- GlassGames' one accent in Windows' own controls (switches, focus, selection): the mark's sage. -->
+            <Color x:Key="SystemAccentColor">#FFA9C8BC</Color>
+            <Color x:Key="SystemAccentColorLight1">#FFBFD6CC</Color>
+            <Color x:Key="SystemAccentColorLight2">#FFD2E3DB</Color>
+            <Color x:Key="SystemAccentColorLight3">#FFE4EEE9</Color>
+            <Color x:Key="SystemAccentColorDark1">#FF8FB3A6</Color>
+            <Color x:Key="SystemAccentColorDark2">#FF6F9486</Color>
+            <Color x:Key="SystemAccentColorDark3">#FF53726A</Color>
+            <FontFamily x:Key="GgWordmarkFont">ms-appx:///Assets/Fonts/Quantico-Bold.ttf#Quantico</FontFamily>
+
+            <!-- A key: a face with a rim, a light veil under the pointer, a dark one while pressed (the Mac's SilverKey,
+                 GraphiteKey and QuietKey share this template; each style sets its own face). -->
+            <Style x:Key="GgKeyBase" TargetType="Button">
+                <Setter Property="FontSize" Value="13.5" />
+                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="Padding" Value="18,0" />
+                <Setter Property="MinHeight" Value="34" />
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="Root">
+                                <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}" />
+                                <Border x:Name="Veil" Background="White" Opacity="0" CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False" />
+                                <ContentPresenter x:Name="Content" Padding="{TemplateBinding Padding}" Foreground="{TemplateBinding Foreground}"
+                                                  HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters><Setter Target="Veil.Opacity" Value="0.07" /></VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="Veil.Background" Value="Black" />
+                                                <Setter Target="Veil.Opacity" Value="0.12" />
+                                                <Setter Target="Content.Margin" Value="0,1,0,0" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters><Setter Target="Root.Opacity" Value="0.4" /></VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="GgSilverKey" TargetType="Button" BasedOn="{StaticResource GgKeyBase}">
+                <Setter Property="Foreground" Value="#FF131316" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FFF8F9FB" Offset="0" />
+                            <GradientStop Color="#FFE3E5EC" Offset="0.44" />
+                            <GradientStop Color="#FFC3C7D2" Offset="0.56" />
+                            <GradientStop Color="#FFD6D9E2" Offset="1" />
+                        </LinearGradientBrush>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="BorderBrush">
+                    <Setter.Value>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FFFFFFFF" Offset="0" />
+                            <GradientStop Color="#FF9A9EA9" Offset="1" />
+                        </LinearGradientBrush>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="GgGraphiteKey" TargetType="Button" BasedOn="{StaticResource GgKeyBase}">
+                <Setter Property="Foreground" Value="#FFE6E5EA" />
+                <Setter Property="Background">
+                    <Setter.Value>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FF232428" Offset="0" />
+                            <GradientStop Color="#FF1B1C1F" Offset="1" />
+                        </LinearGradientBrush>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="BorderBrush" Value="#2AFFFFFF" />
+            </Style>
+
+            <Style x:Key="GgCompactKey" TargetType="Button" BasedOn="{StaticResource GgGraphiteKey}">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Padding" Value="11,0" />
+                <Setter Property="MinHeight" Value="26" />
+                <Setter Property="CornerRadius" Value="7" />
+            </Style>
+
+            <Style x:Key="GgQuietKey" TargetType="Button" BasedOn="{StaticResource GgKeyBase}">
+                <Setter Property="Foreground" Value="#FFA3A2AC" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Padding" Value="4,2" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Background" Value="Transparent" />
+            </Style>
+
+            <!-- A bare button: its content, and a veil under the pointer (sidebar rows, the pill's parts). -->
+            <Style x:Key="GgBareButton" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}">
+                                <Border x:Name="Veil" Background="White" Opacity="0" CornerRadius="{TemplateBinding CornerRadius}" IsHitTestVisible="False" />
+                                <ContentPresenter Padding="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="Center" />
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="Veil.Opacity" Value="0.05" /></VisualState.Setters></VisualState>
+                                        <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="Veil.Opacity" Value="0.09" /></VisualState.Setters></VisualState>
+                                        <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="Root.Opacity" Value="0.4" /></VisualState.Setters></VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

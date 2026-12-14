@@ -921,7 +921,8 @@ enum Manage {
     }
 
     static func object(_ r: RunResult) throws -> [String: Any] {
-        let parsed = (try? JSONSerialization.jsonObject(with: Data(r.out.utf8))) as? [String: Any]
+        // Progress lines before the JSON (older ggd) don't matter: the last line that begins with { is the answer.
+        let parsed = GgdReply.object(r.out)
         if r.code != 0 {
             if let e = parsed?["error"] as? String, !e.isEmpty { throw EngineError.failed(plain(e)) }
             let line = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }

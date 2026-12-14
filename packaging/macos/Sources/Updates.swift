@@ -86,8 +86,8 @@ enum AppUpdate {
     }
 
     static func decode<T: Decodable>(_ type: T.Type, _ r: RunResult) -> T? {
-        guard let start = r.out.firstIndex(of: "{") else { return nil }
-        return try? JSONDecoder().decode(T.self, from: Data(r.out[start...].utf8))
+        guard let line = GgdReply.line(r.out) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: Data(line.utf8))
     }
 
     /// The ggd to ask: the one this app carries (its version is the app's), else the installed one.

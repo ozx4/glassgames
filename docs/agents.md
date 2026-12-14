@@ -60,8 +60,10 @@ Game tools, always on (the studio holds one game or several; see [Games](#games)
 | Tool | What it does |
 |---|---|
 | `games_list` | The games, as JSON: id, name, repo, GitHub repo, last activity, thumbnail path, hero, and the person's own settings |
-| `game_open` | Open the person's workspace on one game, with their settings for it. It opens windows on their computer: only when they ask |
-| `game_settings` | Read the person's settings for a game, or change one (layout, window, tab, theme, agent, bypass, default, hero) when they asked |
+| `game_open` | Open the person's workspace on one game, with their settings for it. It opens windows on their computer: only when they ask. From here it never starts an agent by itself, whatever the person saved: the agent pane opens on its selector |
+| `game_settings` | Read the person's settings for a game, or change one of `layout`, `window`, `tab`, `theme` and `hero` when they asked (`unset` goes back to the workspace's own) |
+
+The settings that decide what runs and with which permissions (`agent`, `bypass`, `default` and `ownWindows`) are set only by the person, in the Mac app or with `ggd games settings`; `game_settings` refuses them, so an agent can't turn on bypass and then open the game.
 
 `ggd mcp --game ID` serves the art and ideas of one game of a studio that holds several (the workspace starts each
 game's agent that way); without it, the first game's.

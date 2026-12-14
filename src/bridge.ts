@@ -26,7 +26,9 @@ import { loadConfig, type HubConfig } from "./config.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
 import { gameOf } from "./host_core.ts";
-import { hostDir, readState, recordMirror, withStateLock, writeState } from "./host_state.ts";
+import { hostDir, readState, recordMirror, withStateLock, writePrivate, writeState } from "./host_state.ts";
+import { logToFile } from "./logfile.ts";
+import { restrictToUser } from "./private.ts";
 import { applyPush, oneAtATime, parseUpdates, sweepIncoming, syncServed, watchShared, type Update } from "./shared_repo.ts";
 import { BuildTime, type Estimate, type EstimateInput, type Estimator } from "./project/buildtime.ts";
 import { GitHubCli, type GitHubProvider, type Thread, type ThreadDetail } from "./project/github.ts";
@@ -352,10 +354,43 @@ export function knockHere(k: Knock, dir = hostDir(), now = Math.floor(Date.now()
   return answer;
 }
 
-/** A notification on the host's Mac (nowhere else yet): the text goes in as an argument, never as script. */
-function notifyHost(text: string): void {
-  if (process.platform !== "darwin") return;
-  execFile("osascript", ["-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "GlassGames"', "-e", "end run", text], { timeout: 10_000 }, () => undefined);
+/**
+ * The Windows toast: a fixed script (run with -EncodedCommand) that reads the text from an environment variable and
+ * puts it in the toast's XML as a text node. The text is never part of the command line or the script, so no quote,
+ * `$()`, backtick or line break in it can run or change anything. Exported for the tests.
+ */
+export const TOAST_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "try {",
+  "  $t = $env:GLASSGAMES_TOAST_TEXT",
+  "  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+  "  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+  "  $x = New-Object Windows.Data.Xml.Dom.XmlDocument",
+  "  $x.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>GlassGames</text><text></text></binding></visual></toast>')",
+  "  [void]$x.GetElementsByTagName('text').Item(1).AppendChild($x.CreateTextNode($t))",
+  "  $n = [Windows.UI.Notifications.ToastNotification]::new($x)",
+  "  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($n)",
+  "} catch { }",
+].join("\n");
+
+/** What runs a toast: the program, its arguments (all fixed) and the environment that carries the text. */
+export function toastCommand(text: string, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+  return {
+    file: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(TOAST_SCRIPT, "utf16le").toString("base64")],
+    env: { ...env, GLASSGAMES_TOAST_TEXT: text.replace(/\0/g, "").slice(0, 600) },
+  };
+}
+
+/** A notification on the host's computer (a Mac, or Windows; nowhere else yet): the text goes in as an argument or the environment, never as script. */
+export function notifyHost(text: string, o: { platform?: NodeJS.Platform; exec?: typeof execFile; env?: NodeJS.ProcessEnv } = {}): void {
+  const platform = o.platform ?? process.platform;
+  const exec = o.exec ?? execFile;
+  if (platform === "darwin") exec("osascript", ["-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "GlassGames"', "-e", "end run", text], { timeout: 10_000 }, () => undefined);
+  else if (platform === "win32") {
+    const c = toastCommand(text, o.env);
+    exec(c.file, c.args, { timeout: 15_000, env: c.env, windowsHide: true }, () => undefined);
+  }
 }
 
 /** The socket file of a `unix:/path` bridge address, or undefined for an http one. */
@@ -584,6 +619,11 @@ export function mayShare(person: string, cfg: HubConfig, dir = hostDir()): boole
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const flag = (n: string) => (args.includes(n) ? args[args.indexOf(n) + 1] : undefined);
+  // A Windows task (no console, no environment of its own): its log file and the config folder come as flags.
+  const logFile = flag("--log");
+  if (logFile) logToFile(path.resolve(logFile));
+  const configHome = flag("--config-home");
+  if (configHome && path.isAbsolute(configHome)) process.env.XDG_CONFIG_HOME = configHome;
   const cfg: HubConfig = loadConfig(flag("--config") ?? defaultConfig());
   if (!cfg.project) {
     console.error("hub.json has no project: the bridge has nothing to serve.");
@@ -593,7 +633,7 @@ if (import.meta.main) {
   const tokenFile = flag("--token-file") ?? path.join(cfg.dataDir, "bridge.token");
   if (!fs.existsSync(tokenFile)) {
     fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(tokenFile, crypto.randomBytes(32).toString("base64url"), { mode: 0o600 });
+    writePrivate(tokenFile, crypto.randomBytes(32).toString("base64url")); // 0600, or locked to the user's account on Windows
   }
   // A token file a crash left empty would let "Bearer " in; one others can read isn't a secret.
   const token = fs.readFileSync(tokenFile, "utf8").trim();
@@ -601,7 +641,16 @@ if (import.meta.main) {
     console.error(`${tokenFile} holds no usable token: delete it and start the bridge again to make a new one.`);
     process.exit(1);
   }
-  if (process.platform !== "win32" && fs.statSync(tokenFile).mode & 0o077) {
+  if (process.platform === "win32") {
+    // No mode bits here: the file is locked to the user's account at every start (a file someone loosened is made
+    // right again). If that can't be done the token is not a secret, so the bridge doesn't start.
+    try {
+      restrictToUser(tokenFile);
+    } catch (e) {
+      console.error(`${(e as Error).message} (rotate the token: delete it, restart the bridge and the container).`);
+      process.exit(1);
+    }
+  } else if (fs.statSync(tokenFile).mode & 0o077) {
     console.error(`${tokenFile} can be read by others: chmod 600 it (and rotate it: delete it, restart the bridge and the container).`);
     process.exit(1);
   }

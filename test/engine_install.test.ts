@@ -28,9 +28,11 @@ function tmp(prefix = "ggeng-"): string {
 }
 
 /** A tar.gz holding a fake ggengine (a script that prints help with `version`), made by the system tar. */
-function bundle(version: string, extra?: (dir: string) => void): Buffer {
+function bundle(version: string, extra?: (dir: string) => void, asApp = false): Buffer {
   const d = tmp("ggbundle-");
-  fs.writeFileSync(path.join(d, "ggengine"), `#!/bin/sh\nif [ "$1" = help ]; then echo '{"type":"help","name":"ggengine","version":"${version}"}'; exit 0; fi\nif [ "$1" = mcp ]; then echo mcp-ok; fi\n`, { mode: 0o755 });
+  const exeDir = asApp ? path.join(d, "ggengine.app", "Contents", "MacOS") : d;
+  fs.mkdirSync(exeDir, { recursive: true });
+  fs.writeFileSync(path.join(exeDir, "ggengine"), `#!/bin/sh\nif [ "$1" = help ]; then echo '{"type":"help","name":"ggengine","version":"${version}"}'; exit 0; fi\nif [ "$1" = mcp ]; then echo mcp-ok; fi\n`, { mode: 0o755 });
   fs.mkdirSync(path.join(d, "pack"));
   fs.writeFileSync(path.join(d, "pack", "cards.jsonl"), "{}\n");
   extra?.(d);
@@ -58,6 +60,7 @@ interface Server {
   redirectTo?: string;
   expiredMembership?: boolean;
   omitPlatform?: boolean;
+  app?: boolean;
   issuedAt?: number;
   minVersion?: string;
   /** The body arrives in pieces, this many ms apart (a long download that keeps making progress). */
@@ -112,7 +115,7 @@ function fixture(over: Partial<Server> = {}, platform: NodeJS.Platform = "linux"
     if (auth.startsWith("License ggm1.") && srv.expiredMembership) return json(403, { error: "license expired" });
     if (u.pathname === "/api/engine/manifest") {
       const pid = platformId(platform, arch);
-      const plat = srv.omitPlatform ? {} : { [pid]: { file: `ggengine-${srv.version}-${pid}.tar.gz`, size: srv.bytes.length, sha256: srv.badHash ? "0".repeat(64) : sha(srv.bytes), exe: "ggengine", platformSignature: srv.entrySig } };
+      const plat = srv.omitPlatform ? {} : { [pid]: { file: `ggengine-${srv.version}-${pid}.tar.gz`, size: srv.bytes.length, sha256: srv.badHash ? "0".repeat(64) : sha(srv.bytes), exe: srv.app ? "ggengine.app/Contents/MacOS/ggengine" : "ggengine", ...(srv.app ? { app: "ggengine.app" } : {}), platformSignature: srv.entrySig } };
       const text = srv.manifestText ?? JSON.stringify({ v: 1, product: "glassgames-engine", version: srv.version, issuedAt: srv.issuedAt ?? NOW_SEC - 100, minVersion: srv.minVersion ?? "0.1.0", platforms: plat });
       return json(200, { manifest: text, signature: srv.signature ?? sign(srv.manifestText ?? text) });
     }
@@ -593,4 +596,30 @@ test("the signer must be exactly one O = Drycraf Inc. (update.ts's parser)", () 
   assert.ok(!signerMatches('CN=x, O="Drycraf Inc.", O=Evil', "Drycraf Inc."));
   assert.ok(!signerMatches('CN="x\\, O=Drycraf Inc."', "Drycraf Inc."));
   assert.ok(signerMatches('CN=x, O="Drycraf, Inc.", C=US', "Drycraf Inc."));
+});
+
+test("a Mac app bundle is checked whole: deep codesign with the team requirement, and Gatekeeper's verdict; the app is what runs", async () => {
+  const fx = fixture({ app: true, entrySig: "developer-id", bytes: bundle("0.1.0", undefined, true) }, "darwin", "arm64");
+  fs.mkdirSync(path.join(fx.home, "Library", "Application Support", "GlassGames"), { recursive: true });
+  fs.writeFileSync(path.join(fx.home, "Library", "Application Support", "GlassGames", "engine-license"), GOOD);
+  const base = fx.e.run;
+  fx.e.run = async (c, a, o) => (c === "/usr/bin/codesign" || c === "/usr/sbin/spctl" ? (fx.runs.push({ cmd: c, args: a }), { ok: true, out: "", err: "" }) : base(c, a, o));
+  const strict: StoreCfg = { ...CFG, trust: { ...TEST_TRUST, requirePlatformSignature: true } };
+  const r = await installEngine(fx.e, opts({ cfg: strict }));
+  assert.equal(r.ok, true, r.message);
+  const cs = fx.runs.filter((x) => x.cmd === "/usr/bin/codesign");
+  assert.ok(cs.length >= 2 && cs.every((x) => x.args.includes("--deep") && x.args.at(-1)!.endsWith("ggengine.app")));
+  assert.ok(cs.some((x) => x.args.some((a) => a.includes('"VL2TD4J8XF"') && a.includes("notarized"))));
+  assert.ok(fx.runs.some((x) => x.cmd === "/usr/sbin/spctl" && x.args.at(-1)!.endsWith("ggengine.app")), "Gatekeeper is asked about the app");
+  assert.ok(readCurrent(layout(fx.e.env, fx.home))!.exe.endsWith("ggengine.app/Contents/MacOS/ggengine"));
+});
+
+test("an app entry must be exactly ggengine.app with its own executable", () => {
+  const mk = (e: object) => JSON.stringify({ v: 1, product: "glassgames-engine", version: "0.1.0", issuedAt: NOW_SEC, minVersion: "0.1.0", platforms: { "osx-arm64": { file: "a.tar.gz", size: 5, sha256: "0".repeat(64), platformSignature: "developer-id", ...e } } });
+  const ok = mk({ exe: "ggengine.app/Contents/MacOS/ggengine", app: "ggengine.app" });
+  assert.ok(verifyManifest(TEST_TRUST, { manifest: ok, signature: sign(ok) }).platforms["osx-arm64"]!.app);
+  for (const bad of [{ exe: "ggengine.app/Contents/MacOS/ggengine" }, { exe: "ggengine", app: "ggengine.app" }, { exe: "ggengine.app/Contents/MacOS/ggengine", app: "other.app" }, { exe: "../x" }]) {
+    const t = mk(bad);
+    assert.throws(() => verifyManifest(TEST_TRUST, { manifest: t, signature: sign(t) }), /malformed/);
+  }
 });

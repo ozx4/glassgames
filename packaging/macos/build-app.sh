@@ -58,6 +58,13 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleName</key><string>GlassGames</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>dev.glassgames.engine</string>
+      <key>CFBundleURLSchemes</key><array><string>glassgames</string></array>
+    </dict>
+  </array>
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

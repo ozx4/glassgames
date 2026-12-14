@@ -6,6 +6,7 @@
 // `ggd setup status --json` for a host and a joiner with the answers the window passes, records a step as the run
 // step's keys do, and reads a host's line, a PowerShell line and a git config as the window does. The script sets
 // HOME-free overrides: GG_GGD, GG_PREFIX, GG_PROFILE, and XDG_CONFIG_HOME for ggd's own state.
+import CryptoKit
 import Foundation
 
 var failures = 0
@@ -135,6 +136,58 @@ struct CheckEngine {
         check(Manage.plain("the code is 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok") == "the code is [hidden] ok", "a long hex string is hidden")
         check(Manage.plain("Sam can't join: sams-laptop.tail1234.ts.net is offline") == "Sam can't join: sams-laptop.tail1234.ts.net is offline", "names and hosts are kept")
         check(Manage.when(1_000_000 + 2 * 3600, now: Date(timeIntervalSince1970: 1_000_000)) == "in 2 hours" && Manage.when(1_000_000 - 150, now: Date(timeIntervalSince1970: 1_000_000)) == "3 minutes ago", "times read as a person says them")
+
+        // The Game Engine license: signed with a key made here, checked as the app checks the store's.
+        let sk = Curve25519.Signing.PrivateKey()
+        let pk = sk.publicKey
+        func make(_ payload: String, key: Curve25519.Signing.PrivateKey = sk, prefix: String = "gge1.") -> String {
+            let body = prefix + EngineLicense.b64url(Data(payload.utf8))
+            return body + "." + EngineLicense.b64url(try! key.signature(for: Data(body.utf8)))
+        }
+        let good = #"{"v":1,"product":"glassgames-engine","sku":"engine","purchase":"0123456789abcdef","iat":1765540000}"#
+        let lic = make(good)
+        let parsed = EngineLicense.verify(lic, key: pk)
+        check(parsed?.purchase == "0123456789abcdef" && parsed?.iat == 1765540000 && parsed?.sku == "engine", "a license made in the test verifies, and its payload reads")
+        check(EngineLicense.verify("  \(lic)\n", key: pk) != nil, "a pasted license with spaces around it verifies")
+        let parts = lic.split(separator: ".").map(String.init)
+        let evil = EngineLicense.b64url(Data(good.replacingOccurrences(of: "0123456789abcdef", with: "fedcba9876543210").utf8))
+        check(EngineLicense.verify("gge1.\(evil).\(parts[2])", key: pk) == nil, "a tampered payload is refused")
+        check(EngineLicense.verify(String(lic.dropLast(8)), key: pk) == nil, "a truncated signature is refused")
+        check(EngineLicense.verify(lic + "AAAA", key: pk) == nil, "a lengthened signature is refused")
+        check(EngineLicense.verify(lic.replacingOccurrences(of: "gge1.", with: "gge2."), key: pk) == nil, "a wrong prefix is refused")
+        check(EngineLicense.verify(make(good, prefix: "gge2."), key: pk) == nil, "a license signed under another prefix is refused")
+        check(EngineLicense.verify(make(good.replacingOccurrences(of: "glassgames-engine", with: "other-thing")), key: pk) == nil, "the wrong product is refused, even when signed")
+        check(EngineLicense.verify(make(good.replacingOccurrences(of: "0123456789abcdef", with: "xyz")), key: pk) == nil, "a purchase id that isn't 16 hex characters is refused")
+        check(EngineLicense.verify(lic, key: Curve25519.Signing.PrivateKey().publicKey) == nil, "a license signed by another key is refused")
+        check(EngineLicense.verify("", key: pk) == nil && EngineLicense.verify("gge1.", key: pk) == nil && EngineLicense.verify("gge1.a.b.c", key: pk) == nil, "empty and malformed text is refused")
+        check(EngineLicense.publicKey(EngineLicense.b64url(pk.rawRepresentation))?.rawRepresentation == pk.rawRepresentation, "a public key reads from base64url")
+        check(EngineLicense.publicKey("") == nil && EngineLicense.publicKey("AAAA") == nil, "no key, or a short one, is no key")
+        let blob = Data((0..<256).map { UInt8($0) })
+        var roundTrips = true
+        for n in 0..<blob.count { let d = blob.prefix(n); roundTrips = roundTrips && EngineLicense.unb64url(EngineLicense.b64url(d)) == d || n == 0 }
+        check(roundTrips, "base64url without padding round-trips, for every length")
+        check(!EngineLicense.b64url(Data([0xfb, 0xff, 0xfe])).contains(where: { "+/=".contains($0) }) && EngineLicense.b64url(Data([0xfb, 0xff, 0xfe])) == "-__-", "base64url uses - and _, with no padding")
+        check(EngineLicense.unb64url("ab==") == nil && EngineLicense.unb64url("a+b/") == nil && EngineLicense.unb64url("a b") == nil, "base64 with padding or + and / is not base64url")
+
+        // The unlock link: the exact scheme, host and path, with a license; nothing else.
+        func link(_ s: String) -> String? { URL(string: s).flatMap(EngineLicense.license(fromUnlock:)) }
+        check(link("glassgames://engine/unlock?license=\(lic)") == lic, "the unlock link gives its license")
+        check(link("glassgames://engine/unlock?license=gge1.a%2Bb") == "gge1.a+b", "the license is read url-decoded")
+        for bad in ["http://engine/unlock?license=x", "glassgames2://engine/unlock?license=x", "glassgames://store/unlock?license=x", "glassgames://engine/unlock/x?license=x",
+                    "glassgames://engine/other?license=x", "glassgames://engine/unlock", "glassgames://engine/unlock?license=", "glassgames://engine/unlock?key=x",
+                    "glassgames://engine.evil/unlock?license=x", "glassgames://user@engine/unlock?license=x", "glassgames://engine:80/unlock?license=x", "GLASSGAMES2://engine/unlock?license=x"] {
+            check(link(bad) == nil, "refused: \(bad)")
+        }
+
+        // Storage: the license file is readable by its owner only, and reads back.
+        let store = tmp.appendingPathComponent("support/GlassGames/engine-license")
+        try! EngineLicense.save(lic, to: store)
+        try! EngineLicense.save(lic, to: store)
+        let mode = ((try? FileManager.default.attributesOfItem(atPath: store.path))?[.posixPermissions] as? Int) ?? 0
+        check(mode == 0o600, "the license file is mode 0600 (\(String(mode, radix: 8)))")
+        check(EngineLicense.stored(at: store) == lic && EngineLicense.verify(EngineLicense.stored(at: store) ?? "", key: pk) != nil, "the saved license reads back and verifies again")
+        EngineLicense.remove(at: store)
+        check(EngineLicense.stored(at: store) == nil, "a removed license is gone")
 
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)

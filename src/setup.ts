@@ -37,6 +37,7 @@ import { complete, invitees, plan, quote as shellArg, STEPS, type Answers, type 
 import { HujsonError, mergePolicyText, parseHujsonPolicy } from "./setup_hujson.ts";
 import { diffLines, getPolicy, keyFileWarning, mergePolicy, parseStrictPolicy, POLICY_PAGE, readKeyFile, setPolicy, validatePolicy, type Added, type Api, type Fetch } from "./setup_tailscale.ts";
 import { isRemote, loadSettings, parseRemote, saveSettings, settingsPath } from "./workspace/saved.ts";
+import { DEPS, installDep, realDepsEnv, type DepId, type DepsEnv } from "./deps.ts";
 import { codeId, inviteApi, openInvite, parseCode, TOKEN } from "./host_join.ts";
 
 export { INSTALL_URL };
@@ -113,6 +114,8 @@ export interface SetupDeps {
   /** The program an MCP client runs as `<ggd> mcp`. */
   ggd: string;
   service: { ensure: (t: { config: string; game?: string }) => Promise<"unchanged" | "installed">; probe: () => Promise<Probe> };
+  /** What `ggd deps` is given (tests replace the downloads and the vendors' installers). */
+  deps?: Partial<DepsEnv>;
   /** The hash of the code this ggd would build the studio from (host mode compares it with the running studio's). */
   contextHash: () => string;
   /** `ggd host up` and `ggd host status`, given the lines to print. */
@@ -377,6 +380,7 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   const ctx = { o, d, st, a, mode, say, interactive, urls, noteUrls, configFile };
 
   if (sub === "status") return report(ctx, await observe(ctx), true);
+  await provideMissing(ctx);
 
   // Run what is needed, one step at a time, looking again after each.
   const tried = new Set<string>();
@@ -457,6 +461,45 @@ const STUDIO_ANSWERED = /^The studio needs a terminal\./m;
 const NOT_LISTED = /^You're not on this hub's list\./m;
 /** ssh's own chatter (a host key learned the first time), which isn't the reason anything failed. */
 const sshNoise = (err: string): string => err.split(/\r?\n/).filter((l) => !/^Warning: Permanently added /.test(l)).join("\n");
+
+// ---------- what this computer lacks that GlassGames can put in place ----------
+
+/** `ggd deps` for this run: the real downloads and installers, with this run's programs, output and environment. */
+const depsEnv = (c: Ctx): DepsEnv => ({ ...realDepsEnv(c.say), platform: c.d.platform, home: c.d.home, env: c.d.env, run: c.d.run, tty: c.d.tty, ...c.d.deps });
+
+/** gh is only wanted for a game on GitHub: one to bring, one to make, or a repo to clone. */
+const needsGh = (c: Ctx): boolean => !!c.a.github || !!c.o.newGithub || (!!c.a.cloneRepo && !c.a.cloneRepo.startsWith("studio:"));
+
+/**
+ * Put in place what is missing and setup needs, once per run, and only with the person's yes: `--yes`, or a yes in a
+ * terminal (the question names what will run). Without either it says what to do and goes on; the steps that need the
+ * missing program then say so. A program that needs the person at an OS prompt (Apple's dialog, an administrator
+ * password) is started and left in their hands; run setup again when it is done.
+ */
+async function provideMissing(c: Ctx): Promise<void> {
+  const { d, say } = c;
+  const e = depsEnv(c);
+  const want: DepId[] = [];
+  const missing = async (cmd: string, args: string[]): Promise<boolean> => (await d.run(cmd, args, { timeoutMs: 10_000 })).missing === true;
+  if (d.platform === "darwin" ? (await d.run("/usr/bin/xcode-select", ["-p"], { timeoutMs: 10_000 })).ok === false : await missing("git", ["--version"])) {
+    if (d.platform === "darwin" || d.platform === "linux") want.push("git");
+  }
+  if ((await tailscale(c, ["version"])).missing && (d.platform === "darwin" || d.platform === "linux")) want.push("tailscale");
+  if (needsGh(c) && (await missing(d.env.GH_BIN ?? "gh", ["--version"]))) want.push("gh");
+  if (c.mode === "host" && d.platform === "linux" && (await missing("docker", ["--version"]))) want.push("docker");
+  for (const id of want) {
+    const dep = DEPS[id];
+    const plan = dep.plan({ platform: d.platform, arch: e.arch, exists: e.exists });
+    let yes = c.o.yes === true;
+    if (!yes && c.interactive) yes = await confirm(c, `${dep.name} isn't installed. ${plan.summary[0].toUpperCase()}${plan.summary.slice(1)}. Go ahead?`, true);
+    if (!yes) {
+      say(`${dep.name} isn't installed. ggd setup --yes installs it (or ggd deps install ${id}): ${plan.summary}.`);
+      continue;
+    }
+    const r = await installDep(id, e, { consent: true });
+    say(r.message);
+  }
+}
 
 // ---------- looking at the computer ----------
 

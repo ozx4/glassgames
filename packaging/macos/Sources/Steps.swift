@@ -302,12 +302,14 @@ private struct GitHubGame: View {
             switch m.gh {
             case .unknown:
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
+            case .fetching:
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Getting the GitHub command line tool…").font(.system(size: 12.5)).foregroundStyle(GG.ink2) }
+                    .frame(maxWidth: .infinity, minHeight: 60)
             case .missing:
-                Text("This needs the GitHub command line tool.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
-                HStack(spacing: 10) {
-                    Button("Get GitHub CLI") { NSWorkspace.shared.open(URL(string: "https://cli.github.com")!) }.buttonStyle(GraphiteKey(compact: true))
-                    Button("Check again") { Task { await m.checkGitHub() } }.buttonStyle(GraphiteKey(compact: true))
-                }
+                // It is fetched by ggd (a pinned download, checked), so there is nothing to go and get: only a try again.
+                Text("Couldn't get the GitHub command line tool.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+                if let n = m.ghNote, !n.isEmpty { Text(n).font(.system(size: 11.5)).foregroundStyle(GG.amber) }
+                Button("Try again") { Task { await m.checkGitHub() } }.buttonStyle(GraphiteKey(compact: true))
             case .signedOut:
                 Text("Sign in to GitHub so your repos can be listed.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
                 if let n = m.ghNote { Text(n).font(.system(size: 11.5)).foregroundStyle(GG.amber) }
@@ -649,6 +651,7 @@ private struct ToolsCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Install what's missing").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink).padding(.horizontal, 14)
             Text("Setup carries on by itself once it's installed.").font(.system(size: 12)).foregroundStyle(GG.ink2).padding(.horizontal, 14)
+            if let n = m.toolNote { Text(n).font(.system(size: 11.5)).foregroundStyle(GG.ink3).padding(.horizontal, 14) }
             ForEach(m.missingTools) { ToolRow(tool: $0) }
         }
         .padding(.vertical, 12)

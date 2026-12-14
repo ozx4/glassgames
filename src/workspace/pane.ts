@@ -3,7 +3,8 @@
 // The state machine and the render are pure; the runtime at the bottom drives a real terminal.
 import { spawn } from "node:child_process";
 import { needsStandUp, STAND_UP_PROMPT } from "../stage.ts";
-import { choices, findSpec, hubMcpConfig, onPath, type Choice } from "./agents.ts";
+import { choices, findSpec, hubMcpConfig, onPath, resolveLaunch, type Choice } from "./agents.ts";
+import { DEP_IDS, DEPS, installDep, realDepsEnv, type DepId } from "../deps.ts";
 import { selfArgv } from "../self.ts";
 import { bold, cleanText, COLORS, dim, paint, phaseAt, promptMark, titleLine, visibleWidth } from "./emblem.ts";
 import { withWindowGuard } from "./guard.ts";
@@ -15,7 +16,7 @@ export interface PaneState {
   sel: SelState;
   phase: "select" | "running";
 }
-export type PaneAction = { kind: "run"; agent: string; bypass: boolean; makeDefault: boolean } | { kind: "close" };
+export type PaneAction = { kind: "run"; agent: string; bypass: boolean; makeDefault: boolean } | { kind: "install"; agent: string } | { kind: "close" };
 
 /**
  * The first state, and (when the saved default is on and installed) the agent to start right away.
@@ -35,6 +36,7 @@ export function paneKey(s: PaneState, k: Key): { state: PaneState; action?: Pane
   if (s.phase !== "select") return { state: s };
   const sel = press(s.sel, k);
   if (sel.done === "quit") return { state: { sel: { ...sel, done: undefined }, phase: "select" }, action: { kind: "close" } };
+  if (sel.done === "install") return { state: { sel: { ...sel, done: undefined }, phase: "select" }, action: { kind: "install", agent: result(sel).agent } };
   if (sel.done === "confirm") {
     const r = result(sel);
     return { state: { sel: { ...sel, done: undefined }, phase: "running" }, action: { kind: "run", agent: r.agent, bypass: r.bypass, makeDefault: r.makeDefault } };
@@ -55,7 +57,7 @@ export function settingsOnRun(a: Extract<PaneAction, { kind: "run" }>, prev: Set
 
 export const noteFor = (c: Choice, hub = false, standUp = false): string =>
   !c.installed
-    ? `not installed (no ${cleanText(c.spec.bin)} on PATH)`
+    ? `not installed (no ${cleanText(c.spec.bin)} on PATH): press i to install it`
     : c.spec.name === "none"
       ? "a plain shell in the game folder"
       : standUp
@@ -67,7 +69,7 @@ export const noteFor = (c: Choice, hub = false, standUp = false): string =>
           : "works in the game's folder";
 
 /** The key line. */
-export const keyLine = (n: number) => `↑↓ choose · ↵ start · 1-${n} pick · b bypass · d default · q close this pane`;
+export const keyLine = (n: number) => `↑↓ choose · ↵ start · 1-${n} pick · b bypass · d default · i install · q close this pane`;
 
 /** The selector screen: `h` lines, each at most `w` visible columns. */
 type PaneScreenOpts = { w: number; h: number; phase: number; project: string; hubTools?: boolean; standUp?: boolean; img?: { cellW: number; cellH: number } };
@@ -215,6 +217,32 @@ export function runCommand(argv: string[], o: { cwd: string; env?: Record<string
   });
 }
 
+/**
+ * `i` on an agent that isn't installed: what installing it will do is shown, a yes is asked for (this is the person's own
+ * click; nothing here installs by itself), then the vendor's installer or the pinned download runs, in this terminal.
+ */
+export async function installAgent(agent: string, o: { ask: (q: string) => Promise<string>; out: (l: string) => void; install?: typeof installDep } = { ask: askLine, out: (l) => console.log(l) }): Promise<string> {
+  const spec = findSpec(agent);
+  const id = spec ? (DEP_IDS.find((i) => DEPS[i].bin === spec.bin) as DepId | undefined) : undefined;
+  if (!spec || !id) return `Nothing to install for ${agent}.`;
+  const e = { ...realDepsEnv(o.out) };
+  const plan = DEPS[id].plan({ platform: e.platform, arch: e.arch });
+  o.out(`\n${DEPS[id].name}: ${plan.summary}.`);
+  if (plan.kind === "manual") return `${spec.label}: ${plan.summary}: ${plan.url}`;
+  const yes = /^y(es)?$/i.test((await o.ask("Go ahead? [y/N] ")).trim());
+  const r = await (o.install ?? installDep)(id, e, { consent: yes });
+  return r.message;
+}
+
+const askLine = async (q: string): Promise<string> => {
+  const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(q);
+  } finally {
+    rl.close();
+  }
+};
+
 export async function runAgentPane(d: PaneDeps): Promise<number> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("The agent pane needs a terminal.");
   const list = choices(d.has ?? onPath);
@@ -236,13 +264,24 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
         process.stdout.write(TERMINAL_RESET);
         return 0;
       }
+      if (action.kind === "install") {
+        process.stdout.write(TERMINAL_RESET + "\x1b[2J\x1b[H");
+        const message = await installAgent(action.agent);
+        console.log(`\n${message}`);
+        await askLine("Press Enter to go back to the list. ");
+        const fresh = choices(d.has ?? onPath);
+        state = { phase: "select", sel: { ...state.sel, choices: fresh, done: undefined, message } };
+        action = undefined;
+        continue;
+      }
       const spec = findSpec(action.agent)!;
       const save = settingsOnRun(action, loadSettings(d.settingsFile));
       if (save) saveSettings(save, d.settingsFile);
       process.stdout.write("\x1b[2J\x1b[H");
       // A new game nobody has stood up yet: the agent starts on its brief (AGENTS.md), each time until it is stood up.
       const l = spec.launch(action.bypass, mcp, needsStandUp(d.repo) ? STAND_UP_PROMPT : undefined);
-      const how = await runCommand(l.argv, { cwd: d.repo, ...(l.env ? { env: l.env } : {}) });
+      const rl = resolveLaunch(l);
+      const how = await runCommand(rl.argv, { cwd: d.repo, ...(rl.env ? { env: rl.env } : {}) });
       process.stdout.write(TERMINAL_RESET);
       if (how === "terminated") return 0;
       state = paneEnded(state, spec.label, how);

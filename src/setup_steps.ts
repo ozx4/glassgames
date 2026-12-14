@@ -44,7 +44,7 @@ export const STEPS: StepDef[] = [
 /** Every flag `ggd setup` takes. */
 export const FLAGS: { flag: string; text: string }[] = [
   { flag: "--host | --join HOST", text: "which side: host a studio, or join one by its Tailscale machine name (without either, a terminal is asked)" },
-  { flag: "--yes", text: "no prompts: every answer comes from a flag, and nothing outward runs without its own flag" },
+  { flag: "--yes", text: "no prompts: every answer comes from a flag, and nothing outward runs without its own flag. It is also the yes to fetching or installing a program setup needs and the computer lacks (the GitHub CLI, Tailscale, git, Docker Engine on Linux: ggd deps says what each does); an agent asks the person first" },
   { flag: "--json", text: "print the result as JSON (setup status --json too); URLs a person must open are in \"urls\"" },
   { flag: "--only STEP", text: "run just one step (its id is in setup status)" },
   { flag: "--done STEP[,STEP]", text: "record a manual step as done (tailscale-policy, tailscale-share, people)" },
@@ -159,7 +159,7 @@ export const quote = (s: string): string => (/^[\w@./:=,-]+$/.test(s) ? s : `'${
  * download it: a missing one means a damaged install, and running the installer again puts it back.
  */
 export const ghMissing = (f: Pick<Facts, "platform">): string =>
-  f.platform === "win32" ? "gh is missing: the GlassGames installer carries it, so run GlassGames Setup (or its .msi) again to put it back" : "gh isn't installed (https://cli.github.com)";
+  f.platform === "win32" ? "gh is missing: the GlassGames installer carries it, so run GlassGames Setup (or its .msi) again to put it back" : "gh isn't installed: ggd setup --yes fetches the GitHub CLI itself (or ggd deps install gh)";
 
 export function plan(f: Facts): Step[] {
   const a = f.answers;
@@ -261,7 +261,7 @@ export function plan(f: Facts): Step[] {
 
   // join
   if (f.tailscale === "ok") add("tailscale", "done", "Tailscale is signed in");
-  else if (f.tailscale === "missing") add("tailscale", "blocked", "Tailscale isn't installed: https://tailscale.com/download");
+  else if (f.tailscale === "missing") add("tailscale", "blocked", f.platform === "win32" || f.platform === undefined ? "Tailscale isn't installed: https://tailscale.com/download" : "Tailscale isn't installed: ggd setup --yes starts its official installer (or ggd deps install tailscale)");
   else add("tailscale", "needed", "Tailscale isn't signed in", "tailscale up");
 
   if (f.hostReachable) add("host-reachable", "done", `${a.host} is on your tailnet`);

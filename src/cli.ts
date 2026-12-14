@@ -40,6 +40,8 @@
 //   ggd mcp                                              the MCP server, for agents
 //   ggd sources                                          the sources in hub.json
 //   ggd init [--game PATH] [--asset-command CMD]         write a starter hub.json (--people login=role,… --force)
+//   ggd deps [--json]                                    each program GlassGames uses, and whether it is here
+//   ggd deps install ID [--yes] [--json]                 put one in place (gh, git, tailscale, docker, claude, codex, gemini, opencode, hermes); it asks first
 //   ggd doctor                                           what this computer has: node, git, gh, the config, optional tools
 //   ggd save [MESSAGE] [--dir PATH]                      keep what you changed in the game folder (no git needed)
 //   ggd sync [--mine F|--theirs F] [--dir PATH]          save, bring in everyone's saves, share yours (the studio or GitHub)
@@ -255,6 +257,42 @@ export async function main(argv: string[]): Promise<number> {
     if (!Number.isInteger(n) || n < 1) throw new Error("ggd history [N]: how many saves to show");
     console.log(await g.history(dir, n));
     return 0;
+  }
+  if (cmd === "deps") {
+    const d = await import("./deps.ts");
+    const json = opt.json === true;
+    const out = (l: string): void => void (json ? process.stderr.write(`${l}\n`) : console.log(l));
+    const e = d.realDepsEnv(out);
+    const sub = pos[0] ?? "list";
+    if (sub === "list" || sub === "status") {
+      const rows = d.status(e);
+      if (json) console.log(JSON.stringify(rows));
+      else for (const r of rows) console.log(`${r.found ? "ok" : "--"}  ${r.name.padEnd(14)} ${r.found ? r.path : `missing: ${r.how}`}`);
+      return 0;
+    }
+    const id = pos[1] as import("./deps.ts").DepId | undefined;
+    if (!id || !(d.DEP_IDS as readonly string[]).includes(id)) throw new Error(`ggd deps ${sub} ID: one of ${d.DEP_IDS.join(", ")}`);
+    if (sub === "path") {
+      const p = d.find(id, e);
+      console.log(json ? JSON.stringify({ id, path: p ?? null }) : p ?? "");
+      return p ? 0 : 1;
+    }
+    if (sub !== "install") throw new Error("ggd deps [list] | install ID [--yes] | path ID");
+    // A yes is a flag, or a terminal's answer after the plan is shown: nothing installs without one.
+    let consent = opt.yes === true;
+    const plan = d.DEPS[id].plan({ platform: e.platform, arch: e.arch });
+    if (!consent && e.tty && !json && plan.kind !== "none" && plan.kind !== "manual" && !d.find(id, e)) {
+      const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        consent = /^y(es)?$/i.test((await rl.question(`${d.DEPS[id].name}: ${plan.summary}. Go ahead? [y/N] `)).trim());
+      } finally {
+        rl.close();
+      }
+    }
+    const r = await d.installDep(id, e, { consent });
+    if (json) console.log(JSON.stringify(r));
+    else console.log(r.message);
+    return r.ok || r.pending ? 0 : 1;
   }
   if (cmd === "doctor") {
     const { doctor } = await import("./doctor.ts");

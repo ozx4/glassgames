@@ -1,0 +1,317 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { agentPathDirs, DEPS, DEP_IDS, fetchVendor, find, GEMINI_VERSION, installDep, show, status, type DepsEnv } from "../src/deps.ts";
+import { ghBin } from "../src/save.ts";
+import { installed, TOOLS, type InstalledTool } from "../src/tools.ts";
+import { resolveLaunch } from "../src/workspace/agents.ts";
+import { installAgent, paneKey, noteFor } from "../src/workspace/pane.ts";
+import { findSpec, choices } from "../src/workspace/agents.ts";
+import { initial, press } from "../src/workspace/select.ts";
+
+const tmp = (): string => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-deps-"));
+const SCRIPT = Buffer.from("#!/bin/sh\necho installing\n");
+
+interface Fake {
+  e: DepsEnv;
+  runs: { cmd: string; args: string[]; inherit?: boolean }[];
+  said: string[];
+  fetched: { url: string; hosts: string[] }[];
+  ensured: string[];
+  scratchDirs: string[];
+  files: Set<string>;
+}
+
+/** A DepsEnv with no network, no programs and no real disk outside a throwaway home: everything it does is recorded. */
+function fake(o: { platform?: NodeJS.Platform; arch?: string; tty?: boolean; fetch?: (url: string) => Buffer; run?: (cmd: string, args: string[]) => { ok: boolean; out?: string; err?: string } | undefined; PATH?: string } = {}): Fake {
+  const home = tmp();
+  const f: Fake = { runs: [], said: [], fetched: [], ensured: [], scratchDirs: [], files: new Set(), e: undefined as unknown as DepsEnv };
+  f.e = {
+    platform: o.platform ?? "linux", arch: o.arch ?? "x64", home, env: { PATH: o.PATH ?? "/usr/bin", USER: "ada" }, tty: o.tty ?? true,
+    out: (l) => void f.said.push(l),
+    run: async (cmd, args, ro) => {
+      f.runs.push({ cmd, args, ...(ro?.inherit ? { inherit: true } : {}) });
+      const r = o.run?.(cmd, args);
+      return r ? { ok: r.ok, out: r.out ?? "", err: r.err ?? "" } : { ok: true, out: "", err: "" };
+    },
+    fetchVendor: async (url, hosts) => {
+      f.fetched.push({ url, hosts });
+      return (o.fetch ?? (() => SCRIPT))(url);
+    },
+    ensure: async (name) => {
+      f.ensured.push(name);
+      const p = path.join(home, ".glassgames", "tools", name, "1", name === "node" ? "node-v24/bin/node" : name);
+      return { path: p, dir: path.dirname(p), version: "1" } satisfies InstalledTool;
+    },
+    exists: (p) => f.files.has(p),
+    scratch: () => {
+      const d = tmp();
+      f.scratchDirs.push(d);
+      return d;
+    },
+  };
+  return f;
+}
+
+test("every dependency has a plan for each platform, and the table names what it fetches", () => {
+  for (const id of DEP_IDS) for (const platform of ["darwin", "linux", "win32"] as const) assert.ok(DEPS[id].plan({ platform, arch: "arm64", exists: () => false }).summary.length > 10, `${id} on ${platform}`);
+  for (const t of ["gh", "node", "codex"]) for (const k of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"] as const) assert.ok(TOOLS[t].assets[k], `${t} ${k}`);
+  assert.ok(TOOLS.gh.assets["win32-x64"]);
+  for (const t of ["gh", "node", "codex"]) for (const a of Object.values(TOOLS[t].assets)) assert.match(a!.url, /^https:\/\/(github\.com|nodejs\.org)\//);
+});
+
+test("a plan names its source, and a script's host is the vendor's own", () => {
+  const p = (id: keyof typeof DEPS, platform: NodeJS.Platform) => DEPS[id].plan({ platform, arch: "x64", exists: () => false });
+  assert.deepEqual(p("tailscale", "linux"), { kind: "script", url: "https://tailscale.com/install.sh", hosts: ["tailscale.com"], interpreter: "sh", args: [], sudo: true, summary: (p("tailscale", "linux") as { summary: string }).summary });
+  assert.equal(p("tailscale", "darwin").kind, "pkg");
+  assert.equal((p("tailscale", "darwin") as { teamId: string }).teamId, "W5364U7YZB");
+  assert.equal(p("docker", "linux").kind, "script");
+  assert.equal(p("docker", "darwin").kind, "none");
+  assert.equal(p("claude", "darwin").kind, "script");
+  assert.equal((p("claude", "darwin") as { sudo: boolean }).sudo, false);
+  assert.equal(p("git", "darwin").kind, "os");
+  assert.equal(p("gh", "linux").kind, "tool");
+  assert.equal(p("gemini", "linux").kind, "npm");
+  // Windows' Tailscale installer waits for the reviewed elevation path: it is a link, never a second elevation here.
+  assert.equal(p("tailscale", "win32").kind, "manual");
+  for (const id of DEP_IDS) for (const platform of ["darwin", "linux"] as const) {
+    const pl = p(id, platform);
+    if (pl.kind === "script" || pl.kind === "pkg") for (const h of pl.hosts) assert.ok(new URL(pl.url).hostname === h && pl.url.startsWith("https://"), `${id}: ${pl.url}`);
+  }
+});
+
+test("a package manager is found for git on Linux: one sudo command, shown whole", () => {
+  const pl = DEPS.git.plan({ platform: "linux", arch: "x64", exists: (f) => f === "/usr/bin/dnf" });
+  assert.deepEqual(pl.kind === "sudo" && pl.command, ["sudo", "/usr/bin/dnf", "install", "-y", "git"]);
+  assert.equal(DEPS.git.plan({ platform: "linux", arch: "x64", exists: () => false }).kind, "manual");
+});
+
+test("find looks on the PATH, in the vendors' folders, and in GlassGames' own", () => {
+  const f = fake({ PATH: "/opt/bin" });
+  const e = { ...f.e, exists: (p: string) => f.files.has(p) };
+  assert.equal(find("gh", e), undefined);
+  f.files.add("/opt/bin/gh");
+  assert.equal(find("gh", e), "/opt/bin/gh");
+  f.files.add(path.join(f.e.home, ".local", "bin", "claude"));
+  assert.equal(find("claude", e), path.join(f.e.home, ".local", "bin", "claude"));
+  const g = fake({ PATH: "/nonexistent" });
+  const root = path.join(g.e.home, ".glassgames", "tools");
+  const exe = path.join(root, "codex", TOOLS.codex.version, TOOLS.codex.assets["linux-x64"]!.exe);
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, "x");
+  fs.writeFileSync(path.join(root, "codex", TOOLS.codex.version, ".verified"), `${TOOLS.codex.assets["linux-x64"]!.sha256}\n`);
+  assert.equal(find("codex", { ...g.e, exists: fs.existsSync }), exe);
+  assert.equal(find("gemini", { ...g.e, exists: fs.existsSync }), undefined);
+  assert.deepEqual(status({ ...g.e, exists: fs.existsSync }).filter((s) => s.found).map((s) => s.id), ["codex"]);
+});
+
+test("GH_BIN wins, then a gh beside ggd, then the one GlassGames fetched, then the PATH's", () => {
+  const home = tmp();
+  const root = path.join(home, "tools");
+  const env = { GLASSGAMES_TOOLS_HOME: root };
+  assert.equal(ghBin({ GH_BIN: "/x/gh" }, "/a/ggd", () => true), "/x/gh");
+  assert.equal(ghBin(env, "/a/ggd", () => false), "gh");
+  const a = TOOLS.gh.assets[`${process.platform as "darwin"}-${process.arch as "arm64"}`];
+  if (!a) return;
+  const exe = path.join(root, "gh", TOOLS.gh.version, a.exe);
+  fs.mkdirSync(path.dirname(exe), { recursive: true });
+  fs.writeFileSync(exe, "x");
+  fs.writeFileSync(path.join(root, "gh", TOOLS.gh.version, ".verified"), `${a.sha256}\n`);
+  assert.equal(ghBin(env, "/a/ggd"), exe);
+  assert.ok(installed("gh", { root }));
+});
+
+test("the vendor fetch is https only, from the vendor's host, redirects included, and size capped", async () => {
+  const res = (status: number, headers: Record<string, string> = {}, body = "x"): Response => new Response(body, { status, headers });
+  const hosts = ["tailscale.com"];
+  await assert.rejects(fetchVendor("http://tailscale.com/install.sh", hosts, async () => res(200)), /refused/);
+  await assert.rejects(fetchVendor("https://evil.example/install.sh", hosts, async () => res(200)), /refused/);
+  await assert.rejects(fetchVendor("https://tailscale.com.evil.example/x", hosts, async () => res(200)), /refused/);
+  const seen: string[] = [];
+  const out = await fetchVendor("https://tailscale.com/install.sh", hosts, async (u) => (seen.push(String(u)), String(u).endsWith("/a") ? res(200, {}, "ok") : res(302, { location: "/a" })));
+  assert.equal(out.toString(), "ok");
+  assert.deepEqual(seen, ["https://tailscale.com/install.sh", "https://tailscale.com/a"]);
+  await assert.rejects(fetchVendor("https://tailscale.com/x", hosts, async () => res(302, { location: "https://evil.example/y" })), /refused/);
+  await assert.rejects(fetchVendor("https://tailscale.com/x", hosts, async () => res(302, { location: "http://tailscale.com/y" })), /refused/);
+  await assert.rejects(fetchVendor("https://tailscale.com/x", hosts, async () => res(200, {}, "0123456789"), 5), /larger than expected/);
+  await assert.rejects(fetchVendor("https://tailscale.com/x", hosts, async () => res(404)), /HTTP 404/);
+});
+
+test("without a yes nothing is fetched, run or installed", async () => {
+  for (const id of ["gh", "tailscale", "docker", "claude", "git", "gemini"] as const) {
+    const f = fake({ platform: id === "git" ? "darwin" : "linux" });
+    const r = await installDep(id, f.e, { consent: false });
+    assert.equal(r.ok, false, id);
+    assert.match(r.message, /needs a yes/);
+    assert.deepEqual([f.fetched, f.runs, f.ensured], [[], [], []], id);
+  }
+});
+
+test("a tool install is the pinned download, nothing more", async () => {
+  const f = fake({ platform: "darwin", arch: "arm64" });
+  const r = await installDep("gh", f.e, { consent: true });
+  assert.deepEqual(f.ensured, ["gh"]);
+  assert.deepEqual(f.runs, []);
+  assert.match(r.message, /GitHub CLI is in place/);
+});
+
+test("an administrator script is shown whole, saved to a file, run from it with sudo (never piped), and only in a terminal", async () => {
+  const f = fake({ tty: true });
+  const after = new Set<string>();
+  f.e.exists = (p) => after.has(p);
+  f.e.run = async (cmd, args, o) => {
+    f.runs.push({ cmd, args, ...(o?.inherit ? { inherit: true } : {}) });
+    if (cmd === "sudo" && args[0] === "sh") after.add("/usr/bin/tailscale");
+    return { ok: true, out: "", err: "" };
+  };
+  const r = await installDep("tailscale", f.e, { consent: true });
+  assert.deepEqual(f.fetched, [{ url: "https://tailscale.com/install.sh", hosts: ["tailscale.com"] }]);
+  const run = f.runs[0];
+  assert.equal(run.cmd, "sudo");
+  assert.equal(run.args[0], "sh");
+  assert.match(run.args[1], /tailscale-install\.sh$/, "run from a file, not piped");
+  assert.equal(run.inherit, true, "in the terminal, so sudo can ask for the password itself");
+  assert.ok(f.said.some((l) => l.startsWith("Running: sudo sh ") && l.includes("tailscale-install.sh")), "the exact command is shown first");
+  assert.ok(f.said.some((l) => /sha256 [0-9a-f]{64}/.test(l)));
+  assert.ok(f.scratchDirs.every((d) => !fs.existsSync(d)), "the scratch folder is gone");
+  assert.equal(r.ok, true);
+  // No terminal: it refuses before fetching anything.
+  const g = fake({ tty: false });
+  const n = await installDep("tailscale", g.e, { consent: true });
+  assert.equal(n.ok, false);
+  assert.match(n.message, /terminal/);
+  assert.deepEqual([g.fetched, g.runs], [[], []]);
+});
+
+test("a download that is not a script is refused before anything runs", async () => {
+  const f = fake({ fetch: () => Buffer.from("<html>not found</html>") });
+  const r = await installDep("tailscale", f.e, { consent: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /isn't a script/);
+  assert.deepEqual(f.runs, []);
+});
+
+test("Docker on Linux: the script as administrator, then the group, each shown", async () => {
+  const f = fake({ tty: true });
+  const done = new Set<string>();
+  f.e.exists = (p) => done.has(p);
+  f.e.run = async (cmd, args, o) => {
+    f.runs.push({ cmd, args, ...(o?.inherit ? { inherit: true } : {}) });
+    if (cmd === "sudo" && args[0] === "sh") done.add("/usr/bin/docker");
+    return { ok: true, out: "", err: "" };
+  };
+  const r = await installDep("docker", f.e, { consent: true });
+  assert.deepEqual(f.fetched[0], { url: "https://get.docker.com", hosts: ["get.docker.com"] });
+  assert.deepEqual(f.runs.map((x) => [x.cmd, ...x.args.slice(0, 1)]), [["sudo", "sh"], ["sudo", "usermod"]]);
+  assert.deepEqual(f.runs[1].args, ["usermod", "-aG", "docker", "ada"]);
+  assert.ok(f.said.some((l) => l === "Then: sudo usermod -aG docker '$USER'" || l.startsWith("Then: sudo usermod")));
+  assert.match(r.message, /Log out and back in/);
+});
+
+test("Claude Code's own installer runs as the person, from a file, with no sudo and no terminal needed", async () => {
+  const f = fake({ platform: "darwin", tty: false });
+  await installDep("claude", f.e, { consent: true });
+  assert.equal(f.fetched[0].url, "https://claude.ai/install.sh");
+  assert.equal(f.runs[0].cmd, "bash");
+  assert.match(f.runs[0].args[0], /claude-install\.sh$/);
+});
+
+test("Apple's Command Line Tools: started with xcode-select, left to Apple's dialog", async () => {
+  const f = fake({ platform: "darwin" });
+  const r = await installDep("git", f.e, { consent: true });
+  assert.deepEqual(f.runs[0], { cmd: "/usr/bin/xcode-select", args: ["--install"] });
+  assert.equal(r.pending, true);
+  const g = fake({ platform: "darwin", run: () => ({ ok: false, err: "xcode-select: error: command line tools are already installed, use \"Software Update\"" }) });
+  assert.equal((await installDep("git", g.e, { consent: true })).pending, true);
+  const h = fake({ platform: "darwin", run: () => ({ ok: false, err: "boom" }) });
+  assert.equal((await installDep("git", h.e, { consent: true })).ok, false);
+});
+
+test("Tailscale's package on a Mac is opened only if Tailscale's Developer ID and Apple's notarization are on it", async () => {
+  const good = "Package \"x.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Notarization: trusted by the Apple notary service\n   Certificate Chain:\n    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n";
+  const f = fake({ platform: "darwin", fetch: () => Buffer.from("pkgbytes"), run: (cmd) => (cmd === "/usr/sbin/pkgutil" ? { ok: true, out: good } : undefined) });
+  const r = await installDep("tailscale", f.e, { consent: true });
+  assert.deepEqual(f.fetched, [{ url: "https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg", hosts: ["pkgs.tailscale.com"] }]);
+  assert.deepEqual(f.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil", "/usr/bin/open"]);
+  assert.equal(r.pending, true);
+  for (const bad of [good.replace("W5364U7YZB", "AAAAAAAAAA"), good.replace("Notarization: trusted by the Apple notary service\n", ""), good.replace("Tailscale Inc.", "Somebody Else")]) {
+    const g = fake({ platform: "darwin", fetch: () => Buffer.from("pkgbytes2"), run: (cmd) => (cmd === "/usr/sbin/pkgutil" ? { ok: true, out: bad } : undefined) });
+    const n = await installDep("tailscale", g.e, { consent: true });
+    assert.equal(n.ok, false);
+    assert.deepEqual(g.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil"], "never opened");
+    assert.deepEqual(fs.readdirSync(path.join(g.e.home, ".glassgames", "downloads")), [], "the bad file is removed");
+  }
+});
+
+test("Gemini CLI: a pinned Node, then npm into a folder GlassGames owns, never global", async () => {
+  const f = fake({ platform: "darwin", arch: "arm64" });
+  const have = new Set<string>();
+  f.e.exists = (p) => have.has(p);
+  f.e.run = async (cmd, args, o) => {
+    f.runs.push({ cmd, args, ...(o?.inherit ? { inherit: true } : {}) });
+    (f as unknown as { env: Record<string, string> | undefined }).env = (o as { env?: Record<string, string> } | undefined)?.env;
+    have.add(path.join(f.e.home, ".glassgames", "agents", "gemini", "node_modules", ".bin", "gemini"));
+    return { ok: true, out: "", err: "" };
+  };
+  const r = await installDep("gemini", f.e, { consent: true });
+  assert.deepEqual(f.ensured, ["node"]);
+  const run = f.runs[0];
+  assert.match(run.cmd, /node-v24\/bin\/node$/);
+  assert.ok(run.args.includes("--prefix") && run.args.includes(`@google/gemini-cli@${GEMINI_VERSION}`));
+  assert.ok(!run.args.includes("-g") && !run.args.includes("--global") && !run.args.includes("--location=global"));
+  assert.equal(run.args[run.args.indexOf("--prefix") + 1], path.join(f.e.home, ".glassgames", "agents", "gemini"));
+  const env = (f as unknown as { env: Record<string, string> }).env;
+  assert.equal(env.npm_config_cache, path.join(f.e.home, ".glassgames", "agents", "npm-cache"), "its own npm cache, not the person's");
+  assert.ok(env.PATH.startsWith(path.dirname(run.cmd)), "its own Node first on the PATH");
+  assert.equal(r.ok, true);
+});
+
+test("a launched agent finds what GlassGames installed: its absolute path, and its Node on the PATH", () => {
+  const f = fake({ platform: "darwin", arch: "arm64" });
+  const gem = path.join(f.e.home, ".glassgames", "agents", "gemini", "node_modules", ".bin", "gemini");
+  const nodeExe = path.join(f.e.home, ".glassgames", "tools", "node", TOOLS.node.version, TOOLS.node.assets["darwin-arm64"]!.exe);
+  fs.mkdirSync(path.dirname(nodeExe), { recursive: true });
+  fs.writeFileSync(nodeExe, "x");
+  fs.writeFileSync(path.join(path.dirname(path.dirname(path.dirname(nodeExe))), ".verified"), `${TOOLS.node.assets["darwin-arm64"]!.sha256}\n`);
+  fs.mkdirSync(path.dirname(gem), { recursive: true });
+  fs.writeFileSync(gem, "x");
+  const e = { ...f.e, exists: fs.existsSync };
+  assert.deepEqual(agentPathDirs("gemini", e), [path.dirname(nodeExe)]);
+  const l = resolveLaunch({ argv: ["gemini", "--yolo"] }, e);
+  assert.deepEqual(l.argv, [gem, "--yolo"]);
+  assert.ok(l.env!.PATH.startsWith(`${path.dirname(gem)}:${path.dirname(nodeExe)}:`));
+  assert.deepEqual(resolveLaunch({ argv: ["nothing-here"] }, e), { argv: ["nothing-here"] });
+  assert.deepEqual(resolveLaunch({ argv: ["hermes"] }, e), { argv: ["hermes"] });
+});
+
+test("the agent selector: i on an agent that isn't installed asks to install it; an installed one says so", () => {
+  const list = [{ spec: findSpec("claude")!, installed: true }, { spec: findSpec("hermes")!, installed: false }, { spec: findSpec("none")!, installed: true }];
+  let s = initial(list);
+  s = press(s, { char: "i" });
+  assert.match(s.message, /already installed/);
+  s = { ...press(s, "down"), done: undefined };
+  const k = paneKey({ sel: s, phase: "select" }, { char: "i" });
+  assert.deepEqual(k.action, { kind: "install", agent: "hermes" });
+  const sh = press({ ...s, index: 2 }, { char: "i" });
+  assert.match(sh.message, /always there/);
+  assert.match(noteFor(list[1]), /press i to install it/);
+});
+
+test("installing from the selector shows the plan, asks, and does nothing on a no", async () => {
+  const said: string[] = [];
+  const calls: string[] = [];
+  const install = (async (id: string, _e: unknown, o: { consent: boolean }) => (calls.push(`${id}:${o.consent}`), { id, ok: o.consent, message: o.consent ? "Hermes is installed." : "Not installed: needs a yes" })) as never;
+  assert.equal(await installAgent("hermes", { ask: async () => "n", out: (l) => said.push(l), install }), "Not installed: needs a yes");
+  assert.equal(await installAgent("hermes", { ask: async () => "y", out: (l) => said.push(l), install }), "Hermes is installed.");
+  assert.deepEqual(calls, ["hermes:false", "hermes:true"]);
+  assert.ok(said.some((l) => /Hermes: run Hermes' own install script/.test(l)));
+  assert.match(await installAgent("antigravity", { ask: async () => "y", out: () => undefined, install }), /antigravity\.google\/download/);
+  assert.equal(calls.length, 2, "a page to open is not an install");
+});
+
+test("show quotes what a shell would split", () => {
+  assert.equal(show(["sudo", "sh", "/tmp/a b/x.sh"]), "sudo sh '/tmp/a b/x.sh'");
+  assert.equal(choices(() => false).filter((c) => c.installed).length, 1);
+});

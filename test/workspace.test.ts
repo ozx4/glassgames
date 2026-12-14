@@ -151,7 +151,7 @@ test("agent pane screen: the picker's shape, fits any size, clean text", () => {
   }
   const ended = paneEnded(state, "Codex");
   assert.ok(paneScreen(ended, { w: 100, h: 40, phase: 0, project: "P" }).join("\n").includes("\x1b[38;2;224;176;90m"), "amber notice");
-  assert.equal(noteFor({ spec: findSpec("hermes")!, installed: false }), "not installed (no hermes on PATH)");
+  assert.equal(noteFor({ spec: findSpec("hermes")!, installed: false }), "not installed (no hermes on PATH): press i to install it");
 });
 
 test("presets: Minimal has 2 panes, Standard 3, Verbose 6; commands use --pane VIEW", () => {

@@ -54,13 +54,13 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
 
   const git = await run("git", ["--version"]);
   if (git.ok) line("ok", git.out);
-  else (ok = false), line("!!", "git: not found (the hub reads the game's repo with it)");
+  else (ok = false), line("!!", "git: not found (the hub reads the game's repo with it; ggd deps install git sets it up, after asking)");
 
   // Sign-in state only: the command's own output (which names the account) is not shown.
   const gh = await run(ghBin(env), ["auth", "status"]);
   if (gh.ok) line("ok", "gh: signed in");
   else if ((await run(ghBin(env), ["--version"])).ok) line("--", "gh: installed, not signed in (gh auth login): GitHub bugs and pull requests stay off in the studio");
-  else line("--", "gh: not installed: GitHub bugs and pull requests stay off in the studio");
+  else line("--", "gh: not installed (ggd deps install gh fetches it): GitHub bugs and pull requests stay off in the studio");
 
   if (!fs.existsSync(d.config)) line("--", `config: ${d.config} doesn't exist yet (ggd init)`);
   else {
@@ -79,7 +79,7 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
   lines.push("", "Optional tools:");
   for (const t of OPTIONAL) {
     const r = await run(env[t.env ?? ""] ?? t.bin, t.args);
-    line(r.ok ? "ok" : "--", `${t.bin}: ${r.ok ? "found" : "not found"}: ${t.unlocks}`);
+    line(r.ok ? "ok" : "--", `${t.bin}: ${r.ok ? "found" : `not found${t.bin === "tailscale" || t.bin === "docker" ? ` (ggd deps install ${t.bin} sets it up, after asking)` : ""}`}: ${t.unlocks}`);
   }
 
   if (d.service) {

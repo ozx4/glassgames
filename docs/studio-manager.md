@@ -46,13 +46,18 @@ Top to bottom:
    and renewal date), the key with Copy, and "We also emailed this to you." It has an ×, and it shows only on this tab.
 2. **License**: "GlassGames Engine" with the purchase id and date, or "GlassGames Member" with the plan and "Renews DATE" (or
    "Ends DATE" when it stops renewing, or "Your membership ended on DATE").
-3. **Engine**: while installing, a progress bar and the line ggd gives ("Downloading 40%"); once installed, a check and
-   "Engine 0.1.0 is installed" with its path, and "Update to X" when the store has a newer one; not installed (removed, or
-   the install failed), "Install the engine" and the failure in one plain line.
+3. **Engine**: while installing, only a progress bar and the line ggd gives ("Downloading 40%"), no button; once
+   installed, a check and "Engine 0.1.0 is installed" with its path, and "Update to X" when the store has a newer one; not
+   installed (removed, or the install failed), "Install the engine" and the failure in one plain line. "Install the engine"
+   and "Update to X" run `ggd engine install|update --yes --mcp --json`: pressing either is also the yes to connecting it.
 4. **Coding agent**: a check and "Connected to Claude Code"; or "Connect it to Claude Code"; or, when Claude Code isn't on
-   this computer, "Claude Code wasn't found. Add this server to your agent's MCP settings:" with the JSON ggd gives and Copy.
+   this computer, "Claude Code wasn't found. Add this server to your agent's MCP settings:" with the JSON ggd gives and Copy;
+   before the engine is installed, "Connects once the engine is installed."
 5. **Actions**: "Manage billing" (when the store has a billing account for the license), "Become a member" (an engine
    license only), and "Remove license" or "Remove membership".
+
+A membership that ended shows only the License row ("Your membership ended on DATE"), "Renew membership" and "Remove
+membership". An engine already on the computer stays; the Engine and Coding agent rows come back with a license.
 
 ### Buying installs it
 

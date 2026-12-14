@@ -91,7 +91,7 @@ test("a plan names its source, and a script's host is the vendor's own", () => {
 
 test("a package manager is found for git on Linux: one sudo command, shown whole", () => {
   const pl = DEPS.git.plan({ platform: "linux", arch: "x64", exists: (f) => f === "/usr/bin/dnf" });
-  assert.deepEqual(pl.kind === "sudo" && pl.command, ["sudo", "/usr/bin/dnf", "install", "-y", "git"]);
+  assert.deepEqual(pl.kind === "sudo" && pl.command, ["/usr/bin/sudo", "/usr/bin/dnf", "install", "-y", "git"]);
   assert.equal(DEPS.git.plan({ platform: "linux", arch: "x64", exists: () => false }).kind, "manual");
 });
 
@@ -608,4 +608,40 @@ test("Hermes' installer is pinned: its script at one commit, checked against a S
     const p = DEPS[id].plan({ platform, arch: "x64", exists: () => false });
     if (p.kind === "script" && !p.sudo && p.url.includes("raw.githubusercontent.com")) assert.ok(p.sha256, `${id}: a script from GitHub is hash-pinned`);
   }
+});
+
+// ---------- the nits ----------
+
+import { realSetupRun } from "../src/setup_run.ts";
+
+test("an inherited-terminal program still has a deadline: a program that outlives timeoutMs is ended and the answer says so", async () => {
+  const t0 = Date.now();
+  const r = await realSetupRun("sleep", ["30"], { inherit: true, timeoutMs: 300 });
+  assert.equal(r.ok, false);
+  assert.equal(r.timedOut, true);
+  assert.match(r.err, /timed out/);
+  assert.ok(Date.now() - t0 < 5_000);
+  const fine = await realSetupRun("true", [], { inherit: true, timeoutMs: 5_000 });
+  assert.equal(fine.ok, true);
+});
+
+test("the vendor fetch stops at a declared size over the cap, and a body that outgrows it while streaming", async () => {
+  const hosts = ["tailscale.com"];
+  const big = new Response("x", { status: 200, headers: { "content-length": String(10 << 20) } });
+  await assert.rejects(fetchVendor("https://tailscale.com/x", hosts, async () => big, 1024), /more than expected/);
+  const stream = new Response(new ReadableStream({ start(c) { for (let i = 0; i < 20; i++) c.enqueue(new Uint8Array(1024)); c.close(); } }), { status: 200 });
+  await assert.rejects(fetchVendor("https://tailscale.com/x", hosts, async () => stream, 4096), /larger than expected/);
+  const small = await fetchVendor("https://tailscale.com/x", hosts, async () => new Response("abc", { status: 200 }), 4096);
+  assert.equal(small.toString(), "abc");
+});
+
+test("a displayed command quotes $ and the other characters a shell would act on", () => {
+  assert.equal(show(["usermod", "-aG", "docker", "$USER"]), "usermod -aG docker '$USER'");
+  assert.equal(show(["echo", "a$(b)", "c`d`", "e;f", "g h"]), "echo 'a$(b)' 'c`d`' 'e;f' 'g h'");
+  assert.equal(show(["/usr/bin/sudo", "/bin/sh", "/tmp/x-y_1.sh"]), "/usr/bin/sudo /bin/sh /tmp/x-y_1.sh");
+});
+
+test("git on Linux runs sudo by absolute path", () => {
+  const pl = DEPS.git.plan({ platform: "linux", arch: "x64", exists: (f) => f === "/usr/bin/apt-get" });
+  assert.deepEqual(pl.kind === "sudo" && pl.command, ["/usr/bin/sudo", "/usr/bin/apt-get", "install", "-y", "git"]);
 });

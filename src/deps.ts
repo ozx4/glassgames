@@ -77,7 +77,7 @@ export const DEPS: Record<DepId, Dep> = {
       if (t.platform === "darwin") return { kind: "os", command: ["/usr/bin/xcode-select", "--install"], summary: "open Apple's Command Line Tools installer (Apple's own dialog: click Install)" };
       if (t.platform === "linux") {
         const c = linuxInstaller(t.exists ?? fs.existsSync, "git");
-        return c ? { kind: "sudo", command: ["sudo", ...c], summary: "install git with your distribution's package manager (needs your password)" } : { kind: "manual", url: "https://git-scm.com/downloads/linux", summary: "install git with your distribution's package manager" };
+        return c ? { kind: "sudo", command: ["/usr/bin/sudo", ...c], summary: "install git with your distribution's package manager (needs your password)" } : { kind: "manual", url: "https://git-scm.com/downloads/linux", summary: "install git with your distribution's package manager" };
       }
       return { kind: "none", summary: "the Windows installer carries git" };
     },
@@ -160,8 +160,17 @@ export async function fetchVendor(url: string, hosts: string[], f: typeof fetch 
       continue;
     }
     if (!r.ok) throw new Error(`${cur}: HTTP ${r.status}`);
-    const b = Buffer.from(await r.arrayBuffer());
-    if (b.length > maxBytes) throw new Error(`${cur} is larger than expected (${b.length} bytes): refused`);
+    const declared = Number(r.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`${cur} says it is ${declared} bytes, more than expected: refused`);
+    // Read as it arrives and stop at the cap: a body that never ends (or lies about its length) never fills memory.
+    const parts: Buffer[] = [];
+    let got = 0;
+    for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+      got += chunk.byteLength;
+      if (got > maxBytes) throw new Error(`${cur} is larger than expected (over ${maxBytes} bytes): refused`);
+      parts.push(Buffer.from(chunk));
+    }
+    const b = Buffer.concat(parts);
     return b;
   }
   throw new Error(`${url} redirected too many times`);
@@ -275,7 +284,7 @@ export interface InstallOptions {
 }
 
 const sha = (b: Buffer): string => crypto.createHash("sha256").update(b).digest("hex");
-const quoteArg = (s: string): string => (/^[\w@%+=:,./$-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+const quoteArg = (s: string): string => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 export const show = (argv: string[]): string => argv.map(quoteArg).join(" ");
 
 export async function installDep(id: DepId, e: DepsEnv, o: InstallOptions): Promise<InstallResult> {

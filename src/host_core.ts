@@ -79,11 +79,17 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
  * Every game the shared studio mirrors, the first (the studio's own) first: a folder each under the mirror root. A game
  * that names no repo to mirror is left out, and so is a second game with a name an earlier one has.
  */
-export function mirrorGames(cfg: HubConfig): { id: string; game: ReturnType<typeof gameOf> }[] {
+export function mirrorGames(cfg: HubConfig, warn: (line: string) => void = (l) => console.error(l)): { id: string; game: ReturnType<typeof gameOf> }[] {
   const out: { id: string; game: ReturnType<typeof gameOf> }[] = [];
-  for (const g of gamesOf(cfg)) {
+  for (const [i, g] of gamesOf(cfg).entries()) {
     try {
       const game = gameOf(withGame(cfg, g.id));
+      // A name the mirror can't have (a leading dot): a later game is left out with a word, not the whole host refused.
+      // The first game's own name is checked where the host starts (runArgs), as before.
+      if (i > 0 && (game.name.startsWith(".") || !MIRROR_NAME.test(game.name))) {
+        warn(`Not mirroring ${g.name}: "${game.name.slice(0, 60)}" can't be a mirror's folder name (letters, digits, dots, dashes and underscores, not starting with a dot).`);
+        continue;
+      }
       if (!out.some((o) => o.game.name.toLowerCase() === game.name.toLowerCase())) out.push({ id: g.id, game });
     } catch {
       // names no game to mirror

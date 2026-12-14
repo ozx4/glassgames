@@ -112,15 +112,18 @@ export const GAME_TOOLS = [
   },
   {
     name: "game_open",
-    description: "Open the person's workspace (their terminal layout, with the studio and the coding agent) on one game, with that person's settings for it. It opens windows on their computer: do it only when they ask to open or switch to a game.",
+    description: "Open the person's workspace (their terminal layout, with the studio and the coding agent's selector) on one game, with that person's settings for it. It opens windows on their computer: do it only when they ask to open or switch to a game. From here it never starts an agent by itself, whatever the person saved: the agent pane opens on its selector, and the person chooses.",
     inputSchema: { type: "object", required: ["game"], properties: { game: GAME, terminal: { type: "string", enum: ["rex", "cmux", "tmux"], description: "Only this terminal app (default: the first one here)" } } },
   },
   {
     name: "game_settings",
-    description: "The person's own settings for a game: terminal layout (minimal, standard, verbose), window (half, full), default tab, theme, default coding agent, bypass, start by default, and the hero asset its thumbnail shows. With key and value it changes one (value \"unset\" goes back to the workspace's own setting); change one only when the person asked.",
-    inputSchema: { type: "object", required: ["game"], properties: { game: GAME, key: { type: "string", enum: ["layout", "window", "tab", "theme", "agent", "bypass", "default", "hero", "ownWindows"] }, value: { type: "string" } } },
+    description: "The person's own settings for a game: terminal layout, window, default tab, theme, default coding agent, bypass, start by default and the hero asset its thumbnail shows. It reads them all. With key and value it changes only the look: layout (minimal, standard, verbose), window (half, full), tab, theme and hero (value \"unset\" goes back to the workspace's own setting), and only when the person asked. The agent, bypass, default and ownWindows settings decide what runs and with what permissions, so only the person changes them, in the app or with ggd games settings.",
+    inputSchema: { type: "object", required: ["game"], properties: { game: GAME, key: { type: "string", enum: ["layout", "window", "tab", "theme", "hero"] }, value: { type: "string" } } },
   },
 ];
+
+/** The game settings an agent may change over MCP: how things look. What runs, and with which permissions, is the person's to set. */
+export const AGENT_SETTABLE = ["layout", "window", "tab", "theme", "hero"] as const;
 
 /** Runs a games tool as `ggd games … --json` would, and returns its JSON. */
 export async function gameTool(config: string, name: string, args: Json, run?: (pos: string[], o: { terminal?: string }) => Promise<string>): Promise<Content[]> {
@@ -132,7 +135,8 @@ export async function gameTool(config: string, name: string, args: Json, run?: (
       out: (l) => lines.push(l),
       open: async (id) => {
         const { openGame } = await import("./games_open.ts");
-        const r = await openGame(config, id, { terminal: o.terminal });
+        // An agent opened from here never starts the person's default agent on its own (it could carry bypass).
+        const r = await openGame(config, id, { terminal: o.terminal, noAutoStart: true });
         lines.push(JSON.stringify(r));
         return r.opened ? 0 : 1;
       },
@@ -148,6 +152,8 @@ export async function gameTool(config: string, name: string, args: Json, run?: (
     const key = s(args.key);
     const value = s(args.value);
     if (key !== undefined && value === undefined) throw new Error("game_settings with a key needs a value (or \"unset\")");
+    if (key !== undefined && !(AGENT_SETTABLE as readonly string[]).includes(key)) throw new Error(`game_settings changes only ${AGENT_SETTABLE.join(", ")}: ${key} decides what runs and with what permissions, so the person sets it themselves (the app, or ggd games settings)`);
+    if (key === "hero") return [text(await go(["hero", game, value === "unset" ? "none" : value!], {}))];
     return [text(await go(["settings", game, ...(key ? (value === "unset" ? ["unset", key] : ["set", key, value!]) : [])], {}))];
   }
   throw new Error(`No tool ${name}`);

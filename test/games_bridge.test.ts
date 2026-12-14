@@ -5,7 +5,9 @@ import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
-import { BridgeClient, BridgeWork, createGamesBridge, type BridgeDeps } from "../src/bridge.ts";
+import os from "node:os";
+import { BridgeClient, BridgeWork, bridgeGamesOf, createGamesBridge, type BridgeDeps } from "../src/bridge.ts";
+import { gameForDoor } from "../src/studio/session.ts";
 import { parseConfig } from "../src/config.ts";
 import { containerConfig } from "../src/host_core.ts";
 import { gamesOf, withGame } from "../src/games.ts";
@@ -110,27 +112,79 @@ test("the container's config gives each game its own project and GitHub repo, so
   assert.equal(gamesOf(inside).length, 2);
 });
 
-test("the studio shows a bridge client the game's id, and the shared studio never invents a 'last opened' game", () => {
-  const app = fs.readFileSync(new URL("../src/studio/app.ts", import.meta.url), "utf8");
-  assert.match(app, /session\.person, game\?\.id\)/);
-  assert.match(app, /session\.shared \? findGame\(gameList/);
-  assert.match(app, /if \(!session\.shared\) noteOpened/);
-  assert.match(fs.readFileSync(new URL("../src/bridge.ts", import.meta.url), "utf8"), /createGamesBridge\(token, gamesOf\(cfg\)/);
+test("the bridge always starts from the studio's first game, even when it has no project: that game's tasks are refused, the later games keep their places", () => {
+  const c = parseConfig({ sources: [], games: [{ id: "first", name: "First", github: "o/first" }, { id: "noproj", name: "No Project" }, { id: "second", name: "Second", project: { name: "Second", refs: ["repo:second"], phases: [] } }] }, "/");
+  const games = bridgeGamesOf(c);
+  assert.deepEqual(games.map((g) => [g.id, g.refs]), [["first", []], ["second", ["repo:second"]]], "the first stays first (no refs: every task route refuses); a later game with no project has nothing to serve");
+  assert.equal(games[0].github, "o/first", "its GitHub repo stays with it");
+  // Served: a request naming no game gets the first game's refusal, never the second game's tasks.
+  const withProject = parseConfig({ sources: [], games: [{ id: "a", name: "A", project: { name: "A", refs: ["repo:a"], phases: [] } }, { id: "b", name: "B", project: { name: "B", refs: ["repo:b"], phases: [], buildtime: { language: "csharp" } } }] }, "/");
+  assert.deepEqual(bridgeGamesOf(withProject).map((g) => g.id), ["a", "b"]);
+  assert.deepEqual(bridgeGamesOf(withProject)[1].buildtime, { language: "csharp" });
 });
 
-test("the door: `pane VIEW GAME` and `game GAME` name a game by a plain id, and nothing else gets through", () => {
+test("a first game with no project answers every task request with a refusal, and the second game's tasks are only for a request that names it", async () => {
+  const o = owners();
+  const first: BridgeDeps = { refs: [], token: "t0ken", work: o.work };
+  const second: BridgeDeps = { refs: ["repo:beta"], token: "t0ken", work: o.work };
+  const server = createGamesBridge("t0ken", [{ id: "first", deps: first }, { id: "second", deps: second }]);
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await assert.rejects(new BridgeWork(new BridgeClient(url, "t0ken", "jordan@github")).list(["repo:beta"]), /only the project's refs/);
+    await assert.rejects(new BridgeWork(new BridgeClient(url, "t0ken", "jordan@github", "first")).claim(ID(3)), /not one of the project's tasks/);
+    assert.deepEqual((await new BridgeWork(new BridgeClient(url, "t0ken", "jordan@github", "second")).list(["repo:beta"])).map((i) => i.id), [ID(3), ID(4)]);
+  } finally {
+    server.close();
+  }
+});
+
+test("one rate limit for a person across the games: their writes a minute count together", async () => {
+  const b = await twoGames();
+  try {
+    const a = new BridgeWork(b.client("alpha"));
+    const beta = new BridgeWork(b.client("beta"));
+    for (let i = 0; i < 30; i++) await a.claim(ID(1));
+    for (let i = 0; i < 30; i++) await beta.claim(ID(3));
+    await assert.rejects(a.claim(ID(1)), /too many requests/, "the 61st write is refused, whichever game it is in");
+    await assert.rejects(beta.claim(ID(3)), /too many requests/);
+    await new BridgeWork(b.client("alpha", "someone-else@github")).claim(ID(1));
+  } finally {
+    b.server.close();
+  }
+});
+
+test("the door: `pane VIEW GAME` and `game GAME` hand the studio a plain game id; a malformed one is said so, never turned into the first game", () => {
   const text = fs.readFileSync(path.join(import.meta.dirname, "../bin/studio-shell"), "utf8");
   assert.ok(!/\$@|\$\*|eval|\$\(/.test(text));
-  const head = text.slice(0, text.indexOf("exec env -i"));
-  const of = (...args: string[]) => spawnSync("/bin/sh", ["-c", `${head}\nprintf '%s|%s' "$view" "$game"`, "studio-shell", ...args], { encoding: "utf8" }).stdout;
-  assert.equal(of("-c", "pane tasks beta"), "tasks|beta");
-  assert.equal(of("-c", "game beta-2"), "|beta-2");
-  assert.equal(of("-c", "pane tasks"), "tasks|");
-  for (const bad of ["pane tasks Beta", "pane tasks be;ta", "pane tasks $(id)", "pane tasks -x", "pane nope beta", "game Beta", "game b/c", "game", `game ${"a".repeat(41)}`]) assert.equal(of("-c", bad).split("|")[1], "", bad);
-  assert.match(text, /STUDIO_GAME="\$game"/);
-  const door = fs.readFileSync(path.join(import.meta.dirname, "../src/studio/session.ts"), "utf8");
-  assert.match(door, /process\.env\.STUDIO_GAME/);
-  assert.match(door, /"--game", wantGame\.id/);
+  // The whole script, with the program it runs swapped for env, which prints what the studio would be given.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-shell-"));
+  const script = path.join(dir, "studio-shell");
+  fs.writeFileSync(script, text.replace("/usr/local/bin/node /app/src/studio/session.ts", "/usr/bin/env"), { mode: 0o755 });
+  const given = (...args: string[]) => {
+    const out = spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } }).stdout;
+    const v = (k: string) => new RegExp(`^${k}=(.*)$`, "m").exec(out)?.[1] ?? "";
+    return { view: v("STUDIO_VIEW"), game: v("STUDIO_GAME"), bad: v("STUDIO_GAME_BAD") };
+  };
+  assert.deepEqual(given("-c", "pane tasks beta"), { view: "tasks", game: "beta", bad: "" });
+  assert.deepEqual(given("-c", "game beta-2"), { view: "", game: "beta-2", bad: "" });
+  assert.deepEqual(given("-c", "pane tasks"), { view: "tasks", game: "", bad: "" });
+  assert.deepEqual(given(), { view: "", game: "", bad: "" });
+  for (const bad of ["pane tasks Beta", "pane tasks be;ta", "pane tasks $(id)", "pane tasks -x", "game Beta", "game b/c", "game", "game ", `game ${"a".repeat(41)}`, "pane tasks beta gamma"]) {
+    const r = given("-c", bad);
+    assert.deepEqual([r.game, r.bad], ["", "1"], bad);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("the door tells a co-dev when the game isn't one of the studio's, or isn't an id, and says nothing when none was asked for", () => {
+  const games = [{ id: "alpha" }, { id: "beta" }];
+  assert.deepEqual(gameForDoor({ STUDIO_GAME: "beta" }, games), { id: "beta" });
+  assert.equal(gameForDoor({}, games), undefined);
+  assert.equal(gameForDoor({ STUDIO_GAME: "" }, games), undefined);
+  assert.match(gameForDoor({ STUDIO_GAME: "gamma" }, games) as string, /no game "gamma": alpha, beta/);
+  assert.match(gameForDoor({ STUDIO_GAME_BAD: "1" }, games) as string, /isn't a game id/);
+  assert.match(gameForDoor({ STUDIO_GAME_BAD: "1", STUDIO_GAME: "beta" }, games) as string, /isn't a game id/);
 });
 
 test("a co-dev's workspace asks the shared studio for a game by id, over ssh", () => {

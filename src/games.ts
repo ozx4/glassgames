@@ -105,7 +105,9 @@ export function setGameSetting(id: string, key: string, value: string | undefine
     const cur = loadSettings(file) as Record<string, unknown>;
     delete cur[key];
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, `${JSON.stringify(cur, null, 2)}\n`, { mode: 0o600 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(cur, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
     return loadSettings(file);
   }
   const bool = (v: string): boolean => {

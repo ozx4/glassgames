@@ -12,7 +12,7 @@ export interface OpenedGame extends Launched {
   layout: string;
 }
 
-export async function openGame(configFile: string, key: string, o: { terminal?: string; quiet?: boolean; settingsFile?: string } = {}, deps: LaunchDeps = realLaunchDeps()): Promise<OpenedGame> {
+export async function openGame(configFile: string, key: string, o: { terminal?: string; quiet?: boolean; settingsFile?: string; noAutoStart?: boolean } = {}, deps: LaunchDeps = realLaunchDeps()): Promise<OpenedGame> {
   if (o.terminal !== undefined && !(TERMINAL_APPS as readonly string[]).includes(o.terminal)) throw new Error(`--terminal is one of ${TERMINAL_APPS.join(", ")}`);
   const file = o.settingsFile ?? settingsPath();
   const cfg = loadConfig(configFile);
@@ -24,7 +24,7 @@ export async function openGame(configFile: string, key: string, o: { terminal?: 
   // A co-dev's workspace: the shared studio over SSH, and the agent in their own copy of the game.
   const remote = s.remote;
   const dir = (remote !== undefined ? s.repo : undefined) ?? g.repo ?? process.cwd();
-  const agentArgs = remote !== undefined ? ["--repo", dir] : [];
+  const agentArgs = [...(remote !== undefined ? ["--repo", dir] : []), ...(o.noAutoStart ? ["--no-auto-start"] : [])];
   const r = await launchWorkspace({ name: g.name, dir, layout: layout as keyof typeof LAYOUTS, agentArgs, game: g.id, ...(remote !== undefined ? { remote } : { config: configFile }), ...(o.terminal ? { only: o.terminal as TerminalApp } : {}), quiet: o.quiet === true }, deps);
   return { ...r, game: g.id, name: g.name, layout };
 }

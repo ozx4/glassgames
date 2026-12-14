@@ -8,6 +8,7 @@ import { selfArgv } from "../self.ts";
 import { bold, cleanText, COLORS, dim, paint, phaseAt, promptMark, titleLine, visibleWidth } from "./emblem.ts";
 import { withWindowGuard } from "./guard.ts";
 import { loadSettings, saveSettings, type Settings } from "./saved.ts";
+import { stripSupervision } from "../studio/switch.ts";
 import { fitBox, loadMark, MarkDisplay, probeImages, type Region } from "./mark.ts";
 import { effectiveBypass, fit, initial, parseKeys, press, result, type Key, type SelState } from "./select.ts";
 
@@ -16,6 +17,9 @@ export interface PaneState {
   phase: "select" | "running";
 }
 export type PaneAction = { kind: "run"; agent: string; bypass: boolean; makeDefault: boolean } | { kind: "close" };
+
+/** The settings an agent-opened pane reads: the saved default agent and bypass don't count, so nothing starts by itself. */
+export const withoutAutoStart = (s: Settings): Settings => ({ ...s, default: false, bypass: false });
 
 /**
  * The first state, and (when the saved default is on and installed) the agent to start right away.
@@ -150,6 +154,8 @@ export interface PaneDeps {
   agentFile?: string;
   /** The game the pane works on (its id): the hub tools it starts the agent with are that game's. */
   game?: string;
+  /** Open on the selector whatever is saved: the saved default (and its bypass) doesn't start, and nothing saved is changed (an agent opened the workspace). */
+  noAutoStart?: boolean;
 }
 
 function selectLoop(initialState: PaneState, project: string, caps: Awaited<ReturnType<typeof probeImages>>, hubTools: boolean, standUp: boolean): Promise<{ state: PaneState; action: PaneAction }> {
@@ -213,7 +219,7 @@ export function runCommand(argv: string[], o: { cwd: string; env?: Record<string
       for (const [sig, h] of handlers) process.off(sig, h);
       resolve(hit ? "terminated" : how);
     };
-    const c = spawn(argv[0], argv.slice(1), { cwd: o.cwd, stdio: "inherit", env: { ...process.env, ...o.env } });
+    const c = spawn(argv[0], argv.slice(1), { cwd: o.cwd, stdio: "inherit", env: { ...stripSupervision(process.env), ...o.env } });
     c.on("error", () => done("could not start"));
     c.on("exit", () => done("ended"));
   });
@@ -223,7 +229,7 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("The agent pane needs a terminal.");
   const list = choices(d.has ?? onPath);
   const agentFile = d.agentFile ?? d.settingsFile;
-  const first = paneInit(list, loadSettings(agentFile), { agent: d.agent, start: d.start });
+  const first = paneInit(list, d.noAutoStart ? withoutAutoStart(loadSettings(agentFile)) : loadSettings(agentFile), { agent: d.agent, start: d.start });
   const [mcpNode, mcpCli] = selfArgv([], { cli: d.cli });
   const mcp = d.config ? hubMcpConfig(mcpNode, mcpCli, d.config, d.game) : undefined;
   process.stdin.setRawMode(true);
@@ -243,7 +249,7 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
       }
       const spec = findSpec(action.agent)!;
       const save = settingsOnRun(action, loadSettings(agentFile));
-      if (save) saveSettings(save, agentFile);
+      if (save && !d.noAutoStart) saveSettings(save, agentFile);
       process.stdout.write("\x1b[2J\x1b[H");
       // A new game nobody has stood up yet: the agent starts on its brief (AGENTS.md), each time until it is stood up.
       const l = spec.launch(action.bypass, mcp, needsStandUp(d.repo) ? STAND_UP_PROMPT : undefined);

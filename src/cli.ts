@@ -80,7 +80,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -214,19 +214,8 @@ export async function main(argv: string[]): Promise<number> {
   // The studio runs under a supervisor, so switching games starts the next studio after this one has exited: one
   // studio at a time, however many switches (src/studio/switch.ts).
   if (cmd === "studio" && process.env[CHILD_ENV] !== "1" && !argv.includes("--pane") && process.stdout.isTTY) {
-    const { superviseStudio } = await import("./studio/switch.ts");
-    let live: ReturnType<typeof spawn> | undefined;
-    for (const sig of ["SIGTERM", "SIGHUP"] as const) process.on(sig, () => live?.kill(sig));
-    return superviseStudio(argv.slice(1), {
-      run: (args, env) =>
-        new Promise<number>((resolve) => {
-          const [exe, ...pre] = packaged ? [process.execPath, "studio"] : [process.execPath, path.resolve(import.meta.dirname, "studio/app.ts")];
-          const c = spawn(exe, [...pre, ...args], { stdio: "inherit", env: { ...process.env, ...env } });
-          live = c;
-          c.on("error", () => resolve(1));
-          c.on("exit", (code) => resolve(code ?? 1));
-        }),
-    });
+    const { runSupervised } = await import("./studio/switch.ts");
+    return runSupervised(argv.slice(1), { packaged, execPath: process.execPath, appPath: path.resolve(import.meta.dirname, "studio/app.ts") });
   }
   if (Object.hasOwn(scripts, cmd)) {
     const [file, load] = scripts[cmd];
@@ -452,7 +441,7 @@ export async function main(argv: string[]): Promise<number> {
       const repo = str(opt.repo) ? path.resolve(str(opt.repo)!) : info.repo;
       // A game's own default agent: read from, and saved to, its settings file.
       const agentFile = game ? (await import("./games.ts")).gameSettingsPath(game.id) : undefined;
-      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(agentFile ? { agentFile } : {}), ...(game ? { game: game.id } : {}), ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}), ...(str(opt["own-window"]) ? { ownWindow: str(opt["own-window"]) } : {}) }); // --repo means remote mode: no hub MCP
+      return runAgentPane({ repo, project: info.name, agent: str(opt.agent), start: opt.start === true, ...(agentFile ? { agentFile } : {}), ...(game ? { game: game.id } : {}), ...(opt["no-auto-start"] === true ? { noAutoStart: true } : {}), ...(info.configFile && !str(opt.repo) ? { config: info.configFile } : {}), ...(str(opt["own-window"]) ? { ownWindow: str(opt["own-window"]) } : {}) }); // --repo means remote mode: no hub MCP
     }
     return runWorkspace({ agent: str(opt.agent), start: opt.start === true, reset: opt.reset === true, setup: opt.setup === true, reopen: opt.reopen === true, remote: str(opt.remote), local: opt.local === true, repo: str(opt.repo), ...(game ? { game: game.id } : {}) }, info);
   }

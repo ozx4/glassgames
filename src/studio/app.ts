@@ -40,9 +40,13 @@ import { brief, claudeCommand, type BriefInput } from "./brief.ts";
 import { findCharacter, NO_INPUT, World, type Input, type Sprites } from "./world.ts";
 import { kittyPlace } from "../workspace/mark.ts";
 import { LAYOUT_NAMES, loadSettings, saveSettings, STUDIO_TABS, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
-import { chooseGame, effectiveSettings, findGame, gamesOf, noteOpened, withGame, type Game } from "../games.ts";
-import { applyTheme, isThemeName, THEME_NAMES } from "./palettes.ts";
-import { requestSwitch, SWITCH_EXIT } from "./switch.ts";
+import type { Game } from "../games.ts";
+import { pickStart } from "./start.ts";
+import { applyTheme } from "./palettes.ts";
+import { requestSwitch, SWITCH_EXIT, takeSupervision } from "./switch.ts";
+
+/** Whether a ggd studio supervisor started this studio (read once, and out of the environment, so nothing it starts inherits it). */
+const supervision = takeSupervision();
 import { noteSplit, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
 import { defaultConfig, selfArgv } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
@@ -1842,7 +1846,7 @@ function switchGame(key: string | undefined, step = 0): void {
     return render();
   }
   // The supervisor (ggd studio) starts the next studio once this one has exited and put the terminal back.
-  if (!requestSwitch(hit.id)) {
+  if (!requestSwitch(hit.id, supervision)) {
     st.status = "Switching games needs the studio started by ggd studio.";
     return render();
   }
@@ -2436,17 +2440,12 @@ async function main(): Promise<void> {
   }
   const cfgAll = loadConfig(flag("--config") ?? defaultConfig());
   // The studio shows one game of those it holds: --game, else the one this person opened last. A studio with one game
-  // is that game's, as it has always been.
-  const gameList = gamesOf(cfgAll);
-  // The shared studio's computer is everyone's: no "last opened" there, so a co-dev's game is the one they asked for, else the first.
-  const game = gameList.length > 1 || flag("--game") ? (session.shared ? findGame(gameList, flag("--game") ?? gameList[0].id) : chooseGame(cfgAll, flag("--game"))) : undefined;
-  const cfg = game ? withGame(cfgAll, game.id) : cfgAll;
-  if (game) {
-    gameHere = { game, index: gameList.findIndex((g) => g.id === game.id), all: gameList };
-    if (!session.shared) noteOpened(game.id);
-  }
-  const mine = session.shared ? {} : effectiveSettings(game?.id);
-  if (isThemeName(mine.theme)) applyTheme(mine.theme, C as unknown as Record<string, string>, THEME);
+  // is that game's, as it has always been (src/studio/start.ts).
+  const start = pickStart(cfgAll, { game: flag("--game"), shared: session.shared, mode: flag("--mode"), open: flag("--open"), pane: !!pane });
+  const { game, cfg } = start;
+  const gameList = start.all;
+  if (game) gameHere = { game, index: start.index, all: gameList };
+  if (start.theme) applyTheme(start.theme, C as unknown as Record<string, string>, THEME);
   hubCfg = cfg;
   shotsDir = path.join(cfg.dataDir, "shots");
   sources = new Sources(cfg);
@@ -2507,7 +2506,8 @@ async function main(): Promise<void> {
   const bridge = session.shared && cfg.shared ? new BridgeClient(cfg.shared.bridge, fs.readFileSync(cfg.shared.tokenFile, "utf8").trim(), session.person, game?.id) : undefined;
   if (session.shared) {
     st.live.target = sharedLive()[0];
-    presenceDir = path.join(cfg.dataDir, "presence");
+    // Who is here is per game: the games of one studio have their own people on their own tabs.
+    presenceDir = path.join(cfg.dataDir, "presence", ...(game ? [game.id] : []));
     beat();
     setInterval(() => (beat(), render()), 5_000);
     process.on("exit", () => fs.rmSync(path.join(presenceDir, `${process.pid}.json`), { force: true }));
@@ -2539,7 +2539,7 @@ async function main(): Promise<void> {
     }
   }
   // The game's own default tab, when nothing asked for another.
-  if (mine.tab && !pane && !flag("--mode") && !flag("--open")) st.mode = mine.tab;
+  if (start.tab) st.mode = start.tab;
   if (src) await reload();
   const open = flag("--open");
   if (open) selectKey(open.startsWith("scene") ? "scenes" : "assets", open.replace(/^scene:/, "scene/"));

@@ -1200,7 +1200,7 @@ enum ManageLink: Equatable {
     case game(String)
 
     /// A game id as ggd has them (src/config.ts GAME_ID): lowercase letters, digits and dashes, at most 40, not starting with a dash.
-    static func validID(_ s: String) -> Bool { s.range(of: "^[a-z0-9][a-z0-9-]{0,39}$", options: .regularExpression) != nil }
+    static func validID(_ s: String) -> Bool { s.range(of: #"\A[a-z0-9][a-z0-9-]{0,39}\z"#, options: .regularExpression) != nil }
 
     static func parse(_ url: URL) -> ManageLink? {
         guard url.scheme == "glassgames", url.host == "manage",

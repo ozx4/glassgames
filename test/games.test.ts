@@ -10,9 +10,12 @@ import { parseConfig, type HubConfig } from "../src/config.ts";
 import { assetThumbs, cardOf, ensureThumb, initialsOf, pickHero, placeholderCard, THUMB_H, THUMB_W, thumbNow } from "../src/game_thumb.ts";
 import { addGame, chooseGame, effectiveSettings, findGame, gamesOf, gameSettingsPath, loadGameSettings, lastGame, noteOpened, removeGame, renameGame, setGameSetting, withGame } from "../src/games.ts";
 import { gameOptions, gamesCommand, type GamesDeps } from "../src/games_cmd.ts";
+import { pickStart } from "../src/studio/start.ts";
+import { paneInit, withoutAutoStart } from "../src/workspace/pane.ts";
+import { choices } from "../src/workspace/agents.ts";
 import { containerConfig, mirrorGames, runArgs, type RunSettings } from "../src/host_core.ts";
 import { MANIFEST_FORMAT, validateManifest } from "../src/manifest.ts";
-import { gameTool, GAME_TOOLS } from "../src/mcp.ts";
+import { AGENT_SETTABLE, gameTool, GAME_TOOLS } from "../src/mcp.ts";
 import { THEME_NAMES, applyTheme, PALETTES } from "../src/studio/palettes.ts";
 import { decodePng as decodeSync } from "../src/view/draw.ts";
 import { loadAssets } from "../src/view/model.ts";
@@ -190,13 +193,46 @@ test("the themes are the studio's own default plus alternatives, and applying on
   assert.equal(JSON.stringify({ colors, tabs }), slate);
 });
 
-test("the studio's tab list and the saved settings' agree, and the studio reads --game, the theme and the default tab", () => {
-  const app = fs.readFileSync(new URL("../src/studio/app.ts", import.meta.url), "utf8");
-  assert.match(app, /const MODES: Mode\[\] = \[\.\.\.STUDIO_TABS\]/);
-  for (const t of STUDIO_TABS) assert.match(app, new RegExp(`\\b${t}:`), `${t} has a tab in the studio`);
-  assert.match(app, /applyTheme\(mine\.theme/);
-  assert.match(app, /mine\.tab && !pane/);
-  assert.match(app, /ctrl && ch === "g"/);
+test("the studio opens on a game's theme and tab; flags win over the tab; the shared studio never notes or reads a person's own settings", () => {
+  const dir = tmp();
+  const file = path.join(dir, "workspace.json");
+  const cfg = parseConfig({ sources: [], games: [{ id: "a", name: "A" }, { id: "b", name: "B" }] }, "/");
+  setGameSetting("b", "theme", "moss", file);
+  setGameSetting("b", "tab", "claims", file);
+  const one = pickStart(cfg, { game: "b", shared: false, settingsFile: file });
+  assert.deepEqual([one.game?.id, one.index, one.theme, one.tab, one.cfg.games], ["b", 1, "moss", "claims", undefined]);
+  assert.ok(loadGameSettings("b", file).openedAt, "opening notes the game");
+  // --mode, --open and a pane's own view keep their say over the default tab.
+  assert.equal(pickStart(cfg, { game: "b", shared: false, mode: "assets", settingsFile: file }).tab, undefined);
+  assert.equal(pickStart(cfg, { game: "b", shared: false, open: "x/y", settingsFile: file }).tab, undefined);
+  assert.equal(pickStart(cfg, { game: "b", shared: false, pane: true, settingsFile: file }).tab, undefined);
+  // No --game: the one opened last.
+  assert.equal(pickStart(cfg, { shared: false, settingsFile: file }).game?.id, "b");
+  // Shared: the game asked for, else the first; nothing read from, or written to, the host's own settings.
+  const other = path.join(dir, "shared", "workspace.json");
+  const shared = pickStart(cfg, { shared: true, settingsFile: other });
+  assert.deepEqual([shared.game?.id, shared.theme, shared.tab], ["a", undefined, undefined]);
+  assert.equal(pickStart(cfg, { game: "b", shared: true, settingsFile: other }).game?.id, "b");
+  assert.equal(fs.existsSync(path.join(dir, "shared")), false, "a shared studio writes no 'last opened'");
+  assert.throws(() => pickStart(cfg, { game: "c", shared: true, settingsFile: other }), /No game "c"/);
+  // A one-game studio is the studio, as ever.
+  const single = parseConfig({ sources: [], project: { name: "P", refs: ["repo:p"], phases: [] } }, "/");
+  const s1 = pickStart(single, { shared: false, settingsFile: file });
+  assert.deepEqual([s1.game, s1.cfg === single, s1.all.length], [undefined, true, 1]);
+});
+
+test("unsetting a game setting replaces the file whole (a temp file renamed over it), and leaves nothing behind", () => {
+  const dir = tmp();
+  const file = path.join(dir, "workspace.json");
+  setGameSetting("a", "theme", "ember", file);
+  setGameSetting("a", "tab", "claims", file);
+  const gfile = gameSettingsPath("a", file);
+  const before = fs.statSync(gfile).ino;
+  setGameSetting("a", "theme", undefined, file);
+  assert.notEqual(fs.statSync(gfile).ino, before, "a new file took its place");
+  assert.deepEqual(fs.readdirSync(path.dirname(gfile)), ["a.json"]);
+  assert.deepEqual(loadGameSettings("a", file), { tab: "claims" });
+  assert.equal(fs.statSync(gfile).mode & 0o077, 0);
 });
 
 // ---------- thumbnails ----------
@@ -439,9 +475,58 @@ test("MCP: games_list, game_open and game_settings, with the JSON the app gets",
   await gameTool("/c.json", "game_settings", { game: "drake" }, run);
   await gameTool("/c.json", "game_settings", { game: "drake", key: "theme", value: "moss" }, run);
   await gameTool("/c.json", "game_settings", { game: "drake", key: "theme", value: "unset" }, run);
-  assert.deepEqual(seen, [["list"], ["open", "drake", "terminal=tmux"], ["settings", "drake"], ["settings", "drake", "set", "theme", "moss"], ["settings", "drake", "unset", "theme"]]);
+  await gameTool("/c.json", "game_settings", { game: "drake", key: "hero", value: "scene/dome" }, run);
+  await gameTool("/c.json", "game_settings", { game: "drake", key: "hero", value: "unset" }, run);
+  assert.deepEqual(seen, [["list"], ["open", "drake", "terminal=tmux"], ["settings", "drake"], ["settings", "drake", "set", "theme", "moss"], ["settings", "drake", "unset", "theme"], ["hero", "drake", "scene/dome"], ["hero", "drake", "none"]]);
   await assert.rejects(() => gameTool("/c.json", "game_open", {}, run), /needs the game/);
   await assert.rejects(() => gameTool("/c.json", "game_settings", { game: "d", key: "theme" }, run), /needs a value/);
+});
+
+test("MCP: an agent can't change what runs or with which permissions (agent, bypass, default, ownWindows), set or unset, and the tool says so", async () => {
+  const seen: string[][] = [];
+  const run = async (pos: string[]) => (seen.push(pos), "{}");
+  for (const key of ["agent", "bypass", "default", "ownWindows", "nonsense"]) {
+    for (const value of ["true", "claude", "unset"]) await assert.rejects(() => gameTool("/c.json", "game_settings", { game: "drake", key, value }, run), /only the person|changes only/, `${key}=${value}`);
+  }
+  assert.deepEqual(seen, [], "nothing was run");
+  const tool = GAME_TOOLS.find((t) => t.name === "game_settings")!;
+  assert.deepEqual((tool.inputSchema.properties.key as { enum: string[] }).enum, ["layout", "window", "tab", "theme", "hero"]);
+  assert.match(tool.description, /only the person changes them/);
+  assert.match(GAME_TOOLS.find((t) => t.name === "game_open")!.description, /never starts an agent by itself/);
+  assert.deepEqual([...AGENT_SETTABLE], ["layout", "window", "tab", "theme", "hero"]);
+});
+
+test("MCP game_open opens the workspace without starting the saved agent, even one saved with bypass; the person's own open does start it", async () => {
+  const r = rig();
+  setGameSetting("drake", "agent", "claude", r.settingsFile);
+  setGameSetting("drake", "default", "on", r.settingsFile);
+  setGameSetting("drake", "bypass", "on", r.settingsFile);
+  const calls: string[][] = [];
+  const deps = {
+    exec: (cmd: string, args: string[]) => (calls.push([cmd, ...args]), args[0] === "has-session" ? { ok: false, out: "", err: "no" } : { ok: true, out: "%1\n", err: "" }),
+    which: (c: string) => (c === "tmux" ? "/opt/homebrew/bin/tmux" : undefined),
+    exists: () => false, sleep: async () => {}, writeScript: () => {}, home: r.dir, platform: "darwin" as const, shell: "/bin/sh", newId: () => "0123456789abcdef", saveRecord: () => {},
+  };
+  const { openGame } = await import("../src/games_open.ts");
+  const text = (cs: string[][]) => cs.map((c) => c.join(" ")).join("\n");
+  calls.length = 0;
+  const viaAgent = await openGame(r.file, "drake", { terminal: "tmux", quiet: true, noAutoStart: true, settingsFile: r.settingsFile }, deps);
+  assert.equal(viaAgent.opened, "tmux");
+  assert.match(text(calls), /agent-pane[^\n]*--no-auto-start/);
+  calls.length = 0;
+  await openGame(r.file, "drake", { terminal: "tmux", quiet: true, settingsFile: r.settingsFile }, deps);
+  assert.doesNotMatch(text(calls), /--no-auto-start/, "the person's own open is as it was");
+  // And the pane honors it: the saved default isn't started, and its bypass isn't ticked.
+  const saved = loadGameSettings("drake", r.settingsFile);
+  assert.deepEqual([saved.agent, saved.default, saved.bypass], ["claude", true, true]);
+  const list = choices(() => true);
+  assert.equal(paneInit(list, saved).action?.kind, "run", "as saved, it starts by itself");
+  assert.equal(paneInit(list, saved).action && (paneInit(list, saved).action as { bypass: boolean }).bypass, true);
+  const calm = paneInit(list, withoutAutoStart(saved));
+  assert.equal(calm.action, undefined, "opened by an agent, it waits on the selector");
+  assert.equal(calm.state.phase, "select");
+  assert.equal(calm.state.sel.bypass, false);
+  assert.deepEqual(saved, loadGameSettings("drake", r.settingsFile), "nothing saved was changed");
 });
 
 test("MCP games_list through the real command lists the games as JSON", async () => {
@@ -526,4 +611,14 @@ test("openGame: the game's layout reaches the launcher, the game is noted as ope
   assert.ok(loadGameSettings("drake", r.settingsFile).openedAt! > 0, "opening notes the time: it is the game the studio opens on next");
   await assert.rejects(() => openGame(r.file, "drake", { terminal: "vim", settingsFile: r.settingsFile }, deps), /--terminal is one of/);
   await assert.rejects(() => openGame(r.file, "nobody", { settingsFile: r.settingsFile }, deps), /No game "nobody"/);
+});
+
+test("a later game whose repo name can't be a mirror folder (a leading dot) is left out with a warning; the host still starts with the rest", () => {
+  const cfg = parseConfig({ sources: [], games: [{ id: "a", name: "A", github: "o/alpha" }, { id: "dot", name: "Dot", github: "o/.hidden" }, { id: "c", name: "C", github: "o/gamma" }] }, "/");
+  const warned: string[] = [];
+  assert.deepEqual(mirrorGames(cfg, (l) => warned.push(l)).map((m) => m.game.name), ["alpha", "gamma"]);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /Not mirroring Dot: ".hidden"/);
+  const names = mirrorGames(cfg, () => undefined).map((m) => m.game.name);
+  assert.doesNotThrow(() => runArgs({ ...SETTINGS, mirrorNames: names }), "the container's arguments accept what is left");
 });

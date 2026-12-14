@@ -373,12 +373,12 @@ struct CheckEngine {
         func ml(_ s: String) -> ManageLink? { URL(string: s).flatMap(ManageLink.parse) }
         check(ml("glassgames://manage") == .home && ml("glassgames://manage/") == .home && ml("glassgames://manage/games") == .home && ml("glassgames://manage/games/") == .home, "glassgames://manage is the Games page")
         check(ml("glassgames://manage/games/ember-drake") == .game("ember-drake") && ml("glassgames://manage/games/a1") == .game("a1"), "glassgames://manage/games/ID picks that game's card")
-        for bad in ["glassgames://manage/games/Ember", "glassgames://manage/games/-x", "glassgames://manage/games/a_b", "glassgames://manage/games/\(String(repeating: "a", count: 41))", "glassgames://manage/games/a/b", "glassgames://manage/games/..", "glassgames://manage/games/a%2Fb", "glassgames://manage/people", "glassgames://manage/x/games/a",
+        for bad in ["glassgames://manage/games/Ember", "glassgames://manage/games/-x", "glassgames://manage/games/a_b", "glassgames://manage/games/\(String(repeating: "a", count: 41))", "glassgames://manage/games/a/b", "glassgames://manage/games/..", "glassgames://manage/games/a%2Fb", "glassgames://manage/games/a%0A", "glassgames://manage/games/%0Aa", "glassgames://manage/people", "glassgames://manage/x/games/a",
                     "glassgames://manage?x=1", "glassgames://manage#x", "glassgames://manage:80", "glassgames://user@manage", "glassgames://manage.evil/games", "glassgames://managed", "glassgames2://manage", "http://manage", "glassgames://engine/unlock?license=x", "GLASSGAMES2://manage"] {
             check(ml(bad) == nil, "not the manage link: \(bad)")
         }
         check(ml("glassgames://manage/games/\(String(repeating: "a", count: 40))") == .game(String(repeating: "a", count: 40)), "a 40-character id is the longest")
-        check(ManageLink.validID("ember-drake") && !ManageLink.validID("") && !ManageLink.validID("Ember"), "ids are checked as ggd checks them")
+        check(ManageLink.validID("ember-drake") && !ManageLink.validID("") && !ManageLink.validID("Ember") && !ManageLink.validID("a\n") && !ManageLink.validID("a\nb"), "ids are checked as ggd checks them")
 
         // The games: what `ggd games list --json` and `ggd games settings --json` say.
         do {

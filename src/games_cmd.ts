@@ -1,7 +1,7 @@
 // `ggd games ...`: the library of games in this studio, for people, for the Mac app (--json) and for agents.
 //
 //   ggd games [list] [--refresh] [--json]               the games: name, repo, last activity, thumbnail
-//   ggd games add (--folder PATH | --github OWNER/NAME | --new) [--name NAME] [--asset-command CMD] [--json]
+//   ggd games add (--folder PATH | --github OWNER/NAME | --new-github OWNER/NAME [--public] [--description TEXT] | --new) [--name NAME] [--asset-command CMD] [--json]
 //   ggd games remove GAME                                take a game out of the studio (its folder stays)
 //   ggd games rename GAME NEW NAME
 //   ggd games open GAME [--terminal rex|cmux|tmux] [--json]   the workspace opened on that game, with its settings
@@ -52,6 +52,10 @@ export interface GameOptions {
   folder?: string;
   github?: string;
   newGame?: boolean;
+  /** A new repo on GitHub, OWNER/NAME (made from a game started here), and whether it is public, and its description. */
+  newGithub?: string;
+  public?: boolean;
+  description?: string;
   name?: string;
   assetCommand?: string;
   all?: boolean;
@@ -141,9 +145,9 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
   }
 
   if (sub === "add") {
-    const how = [o.folder, o.github, o.newGame ? "new" : undefined].filter((x) => x !== undefined);
-    if (how.length !== 1) throw new Error("ggd games add needs one of: --folder PATH (a game's folder here), --github OWNER/NAME (a GitHub game), --new [--name NAME] (a new local workspace)");
-    const { newWorkspace, cloneGame } = await import("./setup.ts");
+    const how = [o.folder, o.github, o.newGithub, o.newGame ? "new" : undefined].filter((x) => x !== undefined);
+    if (how.length !== 1) throw new Error("ggd games add needs one of: --folder PATH (a game's folder here), --github OWNER/NAME (a GitHub game), --new-github OWNER/NAME [--public] [--description TEXT] (a new repo on GitHub), --new [--name NAME] (a new local workspace)");
+    const { newWorkspace, cloneGame, createGame } = await import("./setup.ts");
     const ctx = await (d.ctx ?? defaultCtx(say))();
     let repo: string;
     let github: string | undefined;
@@ -158,6 +162,10 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
       if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(o.github)) throw new Error("--github is OWNER/NAME, like example-org/example-game");
       repo = await cloneGame(ctx, o.github);
       github = o.github;
+    } else if (o.newGithub !== undefined) {
+      if (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(o.newGithub)) throw new Error("--new-github is OWNER/NAME, like example-org/example-game");
+      repo = await createGame(ctx, o.newGithub, o.public === true, o.description?.trim().slice(0, 350) || undefined);
+      github = o.newGithub;
     } else repo = await newWorkspace(ctx, o.name);
     const name = o.name?.trim() || (github ? github.split("/")[1] : path.basename(repo));
     const cmd = o.assetCommand ? splitCommand(o.assetCommand) : undefined;

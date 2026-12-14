@@ -1311,16 +1311,19 @@ test("ggd join CODE: the code says which studio and repo; setup knocks, shows th
     return url.endsWith(`/api/invites/${code.slice(0, 6)}`) ? { status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } } : { status: 404, text: async () => "{}", headers: { get: () => null } };
   };
   const notListed = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "studio", "session.ts"), "utf8").match(/You're not on this hub's list[^"]*/)![0];
+  const door = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "studio", "app.ts"), "utf8").match(/The studio needs a terminal[^'"]*/)![0];
   const answers = ["waiting 7F3A", "waiting 7F3A", "approved dev"];
   const knocks: string[][] = [];
+  const order: string[] = [];
   let h: Harness;
   h = harness({
     fetch,
     run: (cmd, a) => {
       if (cmd === "tailscale" && a[0] === "status") return ok(TS_UP);
-      if (cmd === "gh" && a[0] === "repo") return fs.mkdirSync(path.join(h.dir, "clone"), { recursive: true }), ok();
-      if (cmd === "ssh" && a.at(-2) === "join") return knocks.push(a), ok(`${answers.shift()}\n`);
-      if (cmd === "ssh") return bad(`${notListed}\n`, { code: 1 });
+      if (cmd === "gh" && a[0] === "repo") return order.push("clone"), fs.mkdirSync(path.join(h.dir, "clone"), { recursive: true }), ok();
+      if (cmd === "ssh" && a.at(-2) === "join") return order.push("knock"), knocks.push(a), ok(`${answers.shift()}\n`);
+      // once approved, the door lets them in (and the studio wants a terminal)
+      if (cmd === "ssh") return answers.length ? bad(`${notListed}\n`, { code: 1 }) : bad(`${door}\n`, { code: 2 });
       return undefined;
     },
   });
@@ -1332,9 +1335,37 @@ test("ggd join CODE: the code says which studio and repo; setup knocks, shows th
   assert.match(h.say(), /Your host let you in, as dev/);
   assert.equal(knocks.length, 3);
   assert.equal(knocks[0].at(-1), token);
+  assert.equal(order[0], "knock", "the host is asked before anything else comes through");
+  assert.equal(knocks[0].at(-3), "studio@glassgames.tail1234.ts.net", "the full name the code gave, not a short one");
   assert.ok(h.runs.some((r) => r.cmd === "gh" && r.args.includes("example-org/example-game")), "the code's repo is cloned");
   // a code nobody has, or that isn't one
   await assert.rejects(setupCommand(undefined, { code: "K7QM-2DXR-9PFA-3HWF".replace("K7QM", "ZZZZ"), yes: true }, h.deps), /isn't known/);
   await assert.rejects(setupCommand(undefined, { code: "not a code", yes: true }, h.deps), /isn't an invite code/);
   await assert.rejects(setupCommand(undefined, { code: code, host: true }, h.deps), /for joining a studio/);
+});
+
+test("a game the studio shares waits for the host's yes before it is cloned through the door", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const token = "k".repeat(32);
+  const box = sealInvite(code, { v: 1, studio: "glassgames", tailnet: "tail1234.ts.net", repo: "studio:star-fall", token, role: "dev" });
+  const fetch: Fetch = async () => ({ status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } });
+  const order: string[] = [];
+  let approved = false;
+  let h: Harness;
+  h = harness({
+    fetch,
+    run: (cmd, a) => {
+      if (cmd === "tailscale" && a[0] === "status") return ok(TS_UP);
+      if (cmd === "ssh" && a.at(-2) === "join") return order.push("knock"), (approved = true), ok("approved dev\n");
+      if (cmd === "git" && a.includes("clone")) {
+        order.push(approved ? "clone after yes" : "clone before yes");
+        return ok();
+      }
+      return undefined;
+    },
+  });
+  h.deps.sleep = async () => undefined;
+  await setupCommand(undefined, { code, yes: true }, h.deps);
+  assert.equal(order[0], "knock", h.say());
+  assert.ok(!order.includes("clone before yes"), order.join(","));
 });

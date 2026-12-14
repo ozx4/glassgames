@@ -1210,6 +1210,39 @@ async function agentStep(c: Ctx): Promise<void> {
 
 async function joinAction(c: Ctx, id: string): Promise<void> {
   const { o, d, a, st, say } = c;
+  /** An invite code's knock on the studio's door, then the wait for the host's answer; whether they let you in. */
+  const knockAndWait = async (): Promise<boolean> => {
+    const remote = studioRemote(c);
+    if (!a.joinToken || !TOKEN.test(a.joinToken)) return false;
+    const knockOnce = async () => {
+      const k = await d.run("ssh", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", remote, "join", a.joinToken!], { timeoutMs: 30_000 });
+      return /^(waiting [0-9A-Z]{4}|approved (viewer|dev|owner)|denied|invalid)$/m.exec(k.out)?.[0] ?? "invalid";
+    };
+    let answer = await knockOnce();
+    if (answer.startsWith("waiting")) {
+      const check = answer.split(" ")[1];
+      say(`Asked your host to let you in. If they ask, your check is ${check}.`);
+      if (o.noWait) return (say("Run this again once they have approved you (or ggd join CODE again)."), false);
+      say("Waiting for them to approve you (up to 10 minutes)...");
+      const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      for (let tries = 0; answer.startsWith("waiting") && tries < 120; tries++) {
+        await sleep(5_000);
+        answer = await knockOnce();
+      }
+    }
+    if (answer.startsWith("approved")) {
+      st.marks.approval = "ok";
+      delete a.joinToken;
+      say(`Your host let you in, as ${answer.split(" ")[1]}.`);
+      return true;
+    }
+    if (answer.startsWith("waiting")) return (say("Your host hasn't answered yet: run this again once they have approved you."), false);
+    // A final answer: the token is no use any more.
+    delete a.joinToken;
+    if (answer === "denied") return (say("Your host turned this request down. Ask them for a new code if that was a mistake."), false);
+    return (say("The studio doesn't take that code any more (used, expired or revoked): ask your host for a new one."), false);
+  };
+
   switch (id) {
     case "tailscale": {
       const r = await tailscale(c, ["up", "--timeout=5s"], 20_000);
@@ -1279,6 +1312,11 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       }
       return;
     }
+    case "approval": {
+      if (!a.joinToken) return say("No invite code: your host adds you by your Tailscale login.");
+      await knockAndWait();
+      return;
+    }
     case "ssh-check": {
       const remote = studioRemote(c);
       if (!HOST_NAME.test(a.host ?? "") || !isRemote(remote)) throw new Error(`"${a.host}" isn't a machine name on the tailnet`);
@@ -1288,33 +1326,11 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       // the studio needs one and stops: that is the answer wanted (seen from a Windows PC against a real door,
       // 2026-12-11; a fake ssh had hidden it). Anyone not on its list hears so instead, before any studio starts.
       if (NOT_LISTED.test(text) && a.joinToken && TOKEN.test(a.joinToken)) {
-        // An invite code: knock, and wait for the host to answer (only they let anyone in).
-        const knockOnce = async () => {
-          const k = await d.run("ssh", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", remote, "join", a.joinToken!], { timeoutMs: 30_000 });
-          return /^(waiting [0-9A-Z]{4}|approved (viewer|dev|owner)|denied|invalid)$/m.exec(k.out)?.[0] ?? "invalid";
-        };
-        let answer = await knockOnce();
-        if (answer.startsWith("waiting")) {
-          const check = answer.split(" ")[1];
-          say(`Asked your host to let you in. If they ask, your check is ${check}.`);
-          if (o.noWait) return say("Run this again once they have approved you (or ggd join CODE again).");
-          say("Waiting for them to approve you (up to 10 minutes)...");
-          const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-          for (let tries = 0; answer.startsWith("waiting") && tries < 120; tries++) {
-            await sleep(5_000);
-            answer = await knockOnce();
-          }
-        }
-        if (answer.startsWith("approved")) {
+        if (await knockAndWait()) {
           st.marks["ssh-check"] = "ok";
-          delete a.joinToken;
-          return say(`Your host let you in, as ${answer.split(" ")[1]}. ${remote} answers.`);
+          return say(`${remote} answers.`);
         }
-        if (answer.startsWith("waiting")) return say("Your host hasn't answered yet: run this again once they have approved you.");
-        // A final answer: the token is no use any more.
-        delete a.joinToken;
-        if (answer === "denied") return say("Your host turned this request down. Ask them for a new code if that was a mistake.");
-        return say("The studio doesn't take that code any more (used, expired or revoked): ask your host for a new one.");
+        return;
       }
       if (NOT_LISTED.test(text)) return say(`${remote} let you in over Tailscale, but you're not on the studio's list: send the host your Tailscale login, for them to add (ggd host people add LOGIN dev).`);
       if (r.ok || (r.code === 2 && STUDIO_ANSWERED.test(text))) {

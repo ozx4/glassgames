@@ -33,6 +33,7 @@ export const STEPS: StepDef[] = [
   { id: "finish", mode: "host", title: "Check the studio and get the line to send each co-dev" },
   { id: "tailscale", mode: "join", title: "Tailscale installed and signed in", ask: "Is Tailscale installed and signed in on this computer?" },
   { id: "host-reachable", mode: "join", title: "The studio's machine is visible on your tailnet", ask: "Did you accept the Tailscale share the host sent? (check your email)", flags: "[--invite URL]   (the Tailscale invite link the host sent)" },
+  { id: "approval", mode: "join", title: "Ask the host to let you in", ask: "With an invite code: the host approves you in their studio (you show them a four-character check value if they ask)." },
   { id: "clone", mode: "join", title: "Clone the game's repo", ask: "Which GitHub repo (owner/name), and into which folder? (or a new local workspace, when the game isn't on GitHub)", flags: "--repo OWNER/NAME [--dir PATH]   (or --repo PATH for a clone you already have, or --new-workspace)" },
   { id: "workspace", mode: "join", title: "Save the workspace settings for the shared studio" },
   { id: "agent", mode: "join", title: "Add the GlassGames MCP server to Claude Code", flags: "--add-claude-mcp (or --no-agent if the plugin is installed)", outward: true },
@@ -260,7 +261,13 @@ export function plan(f: Facts): Step[] {
   else if (a.invite) add("host-reachable", "needed", `${a.host} isn't on your tailnet yet: accept the studio's invite (setup opens it in a terminal; an agent shows the link from "urls"), then run this again`, cmd("host-reachable"));
   else add("host-reachable", "blocked", `${a.host} isn't on your tailnet: accept the Tailscale share the host sent you (an email from Tailscale), then run this again`, cmd("host-reachable"));
 
+  // An invite code: the host lets you in before anything comes through the studio's door (a game it shares included).
+  if (!a.joinToken) add("approval", mark("approval") === "ok" ? "done" : "skipped", mark("approval") === "ok" ? "your host let you in" : "no invite code: the host adds you by your Tailscale login");
+  else if (!f.hostReachable) add("approval", "blocked", "needs the studio's machine on your tailnet first");
+  else add("approval", "needed", "ask your host to let you in (your invite code knocks; they approve you)", cmd("approval"));
+
   if (f.cloneIsGit) add("clone", "done", a.dir ?? "the clone exists");
+  else if (a.cloneRepo?.startsWith("studio:") && a.joinToken) add("clone", "blocked", "the studio shares the game: it waits for your host to let you in");
   else if (!a.cloneRepo) add("clone", "needed", "the game's repo isn't chosen", cmd("clone", "--repo <owner/name>   (or --new-workspace)"));
   else if (!a.cloneRepo.startsWith("studio:") && f.gh !== "ok") add("clone", "blocked", f.gh === "missing" ? "gh isn't installed (https://cli.github.com)" : "gh isn't signed in: gh auth login (and accept the repo invite from GitHub)", "gh auth login");
   else if (a.cloneRepo.startsWith("studio:") && !f.hostReachable) add("clone", "blocked", "the studio shares the game: it needs the studio's machine on your tailnet first");

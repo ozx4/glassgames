@@ -69,9 +69,10 @@ Wait for the studio with \`ggd host status --json\` ("ok"). Setup ends with a sh
 Only on what the person tells you. \`ggd host invite ROLE [--github GHUSER] [--hours N]\` (or the MCP tool make_invite)
 makes an invite code for one person or machine; they type it and ask to join, and nothing happens until the person approves:
 \`ggd host requests\`, then \`ggd host approve ID [--role R] [--github GHUSER]\` (the MCP tools join_requests, approve_join with the
-check value the person reads you, deny_join). For a game on GitHub, \`--github GHUSER\` (the \`github\` argument of make_invite and
-approve_join) also sends the GitHub collaborator invite, push for a dev and pull for a viewer: ask the person for the
-username and a yes first; without it nothing goes to GitHub. \`--tailscale-api-key-file PATH\` adds a share link for someone
+check value the person reads you, deny_join). GitHub access is never sent from the MCP tools (a prompt-injected agent could hand out push access): for a game on
+GitHub, ask the person to run it THEMSELVES, \`ggd host invite ROLE --github GHUSER\` or \`ggd host approve ID --github GHUSER\`
+(\`--game ID\` picks the game, the first by default), which sends the collaborator invite, push for a dev and pull for a viewer,
+never lowering access they already have. The Studio Manager does the same after its own confirmation. Never run those with \`--github\` yourself. \`--tailscale-api-key-file PATH\` adds a share link for someone
 on another tailnet (a Tailscale USER API key file; ggd keeps its path, never the key). \`ggd host invite list\` and
 \`revoke ID\` list and take back. The Studio Manager's Invites and Join requests pages do the same with buttons.
 

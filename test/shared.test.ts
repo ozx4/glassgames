@@ -421,7 +421,7 @@ test("the Linux service is a systemd user unit for the same bridge, installed an
   // Status needs both: the unit active and its socket answering 401.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hub-sock-"));
   const socket = path.join(dir, "bridge.sock");
-  const server = http.createServer((_q, r) => r.writeHead(401).end());
+  const server = http.createServer((_q, r) => r.writeHead(401, { "x-glassgames-bridge": "1" }).end());
   await new Promise<void>((r) => server.listen(socket, r));
   try {
     assert.match(await svc.status({ socket, platform: "linux", exec: () => "active\n" }), /running, answering on unix:/);

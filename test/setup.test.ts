@@ -838,6 +838,23 @@ test("Windows hosts: --host is allowed, a saved host stays a host, and with nobo
   const c = harness({ tty: false, answers: [] });
   await setupCommand(undefined, { only: "tailscale", yes: true }, win(c)).catch(() => undefined);
   assert.ok(c.out.some((l) => l.includes("No side chosen, so this computer joins a studio (to host one: ggd setup --host).")));
+  // at a terminal it ASKS (the installer's "Open when installed" runs ggd open in an interactive PowerShell), and
+  // hosts only when the person answers host
+  const asked: string[] = [];
+  const t = harness({ tty: true, answers: ["join", "glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
+  const ask = t.deps.ask;
+  t.deps.ask = async (q) => (asked.push(q), ask(q));
+  await setupCommand(undefined, { only: "tailscale" }, win(t));
+  assert.ok(asked.some((q) => q.includes("host a studio for your team, or join one")), "asked which side");
+  assert.equal(JSON.parse(fs.readFileSync(t.deps.stateFile, "utf8")).mode, "join");
+  assert.equal(t.ensures, 0, "nothing hosted");
+  const h2 = harness({ tty: true, answers: ["host"] });
+  const q2: string[] = [];
+  const ask2 = h2.deps.ask;
+  h2.deps.ask = async (q) => (q2.push(q), ask2(q));
+  await setupCommand(undefined, { only: "people", yes: false }, win(h2)).catch(() => undefined);
+  assert.ok(q2[0].includes("host a studio for your team, or join one"));
+  assert.equal(JSON.parse(fs.readFileSync(h2.deps.stateFile, "utf8")).mode, "host", "hosts because the person said host");
   // a Mac asked the same way still has to say which side
   await assert.rejects(setupCommand(undefined, { yes: true }, { ...c.deps, platform: "darwin" }), /say which side/);
 });

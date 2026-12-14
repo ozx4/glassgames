@@ -128,9 +128,14 @@ Desktop is installed.
   Docker Desktop can share (the default for `C:`);
 - installs the bridge as a **scheduled task** named `GlassGames Bridge`, and opens the sign-in link in your browser.
 
-**The task.** It starts when you log on, runs as you with limited rights (never elevated), and is restarted a minute
-after any failure. It runs the bridge through `conhost.exe --headless`, so there is no console window at all. Its log
-is `%LOCALAPPDATA%\glassgames\bridge.log` (older lines move to `bridge.log.1`). As on a Mac, the bridge is also the
+**The task.** It starts when you log on and runs as you (by your account's SID) with limited rights, never elevated. It
+runs the bridge through `conhost.exe --headless`, so there is no console window at all, and every Windows tool ggd
+uses (`schtasks`, `icacls`, `whoami`, PowerShell) is run from `%SystemRoot%\System32` by full path. Its log is
+`%LOCALAPPDATA%\glassgames\bridge.log` (older lines move to `bridge.log.1` past 5 MB), and a crash is logged there with
+its stack before the bridge exits. **Kept running two ways:** the task restarts a minute after a failure (the faster
+path), and a trigger every 5 minutes, forever, starts it again if it isn't running (the backstop, which doesn't depend
+on how the exit code reaches Task Scheduler; a repeat while it runs does nothing). `ggd host up` checks what the task
+really runs, not only the file it saved, and puts it right if it differs or its `ggd.exe` has moved. As on a Mac, the bridge is also the
 service that keeps the container running while `ggd host up` has asked for it. Because it starts at *logon*, the
 studio is up while you are signed in to Windows (a locked screen is fine; a restart with nobody signed in is not).
 
@@ -139,8 +144,14 @@ studio is up while you are signed in to Windows (a locked screen is fine; a rest
 backend makes the connection from your PC itself, so it arrives on loopback. A token (a file only your account can
 read) is needed on every call, and the container mounts it read-only.
 
+**A shared PC.** The bridge listens on `127.0.0.1:8791`, a port every user on the PC can reach. If another user's
+program holds that port first, the bridge can't start, and `ggd host status` says `port 8791 is in use by another
+program (it isn't the bridge)`: it tells our bridge by a header only it sends, not by any answer on the port. Free the
+port (`netstat -ano | findstr 8791` shows the process id), then `ggd bridge install`. Another user can't use *your*
+bridge: every call needs the token, which only your account can read.
+
 **Secret files.** Windows has no `chmod`: the host's folder, `hub.json`, the bridge token, the state file and a saved
-auth key are locked to your account with `icacls` (inheritance removed, full control for you alone) when they are made.
+auth key are locked to your account with `icacls` (inheritance removed, full control for you alone) when they are made; their folders are locked first, so a file never exists open to others, not even for a moment.
 The bridge checks its token file the same way at every start.
 
 **Stop it:**

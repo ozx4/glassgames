@@ -68,6 +68,13 @@ final class UpgradeModel {
 
     let fake = Env.process["GG_FAKE"] == "1"
     private var syncing = false
+    /// One token per purchase: a late answer from an earlier purchase is ignored, so it can't tear down a newer one.
+    private var token = UUID()
+    /// Sessions being fetched right now by the panel; the quiet retry leaves them alone.
+    private var inFlight: Set<String> = []
+    /// How the last membership renewal went (kept between launches).
+    var renewState: Membership.RenewState?
+    private static let renewKey = "membership.renewState"
     private static let pendingKey = "purchase.pending"
 
     var engineUnlocked: Bool { engine != nil || member != nil }
@@ -87,7 +94,7 @@ final class UpgradeModel {
         }
     }
 
-    // MARK: Demo states (GG_FAKE=1 GG_STEP=manage GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended)
+    // MARK: Demo states (GG_FAKE=1 GG_STEP=manage GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended|pastdue|trouble)
 
     static let sampleKey = "gge1.eyJ2IjoxLCJwcm9kdWN0IjoiZ2xhc3NnYW1lcy1lbmdpbmUiLCJza3UiOiJlbmdpbmUiLCJwdXJjaGFzZSI6IjlmM2ExYzdlNTJiMDRkNjgiLCJpYXQiOjE3OTY5MDAwMDB9.c2FtcGxlLXNpZ25hdHVyZS1mb3Itc2NyZWVuc2hvdHMtb25seQ"
     private static let sampleEngine = EngineLicense.Payload(v: 1, product: "glassgames-engine", sku: "engine", purchase: "9f3a1c7e52b04d68", iat: 1_796_900_000)
@@ -116,6 +123,8 @@ final class UpgradeModel {
         case "unlocked": engine = Self.sampleEngine
         case "member": member = Self.sampleMember("annual", exp: 1_828_436_000)
         case "ended": ended = Self.sampleMember("monthly", exp: 1_796_000_000)
+        case "pastdue": member = Self.sampleMember("annual", exp: 1_828_436_000); renewState = .pastDue
+        case "trouble": member = Self.sampleMember("monthly", exp: 1_797_300_000); renewState = .trouble
         default: break
         }
         badgePopover = Env.process["GG_POPOVER"] == "1"
@@ -150,6 +159,7 @@ final class UpgradeModel {
     func open(_ p: Plan) {
         plan = p
         error = nil
+        token = UUID()
         stage = .offer
         animate { panelOpen = true }
         NSApp.activate(ignoringOtherApps: true)
@@ -157,6 +167,7 @@ final class UpgradeModel {
 
     func closePanel() {
         error = nil
+        token = UUID()
         animate { panelOpen = false }
         Task {
             try? await Task.sleep(for: .seconds(0.7))
@@ -167,29 +178,35 @@ final class UpgradeModel {
     /// "Continue to payment": the panel grows into the checkout page.
     func proceed() {
         error = nil
+        token = UUID()
         animate { stage = .paying }
     }
 
     /// The page said the payment is complete: finish up here, and close the panel with the key on screen.
     func completed(_ c: StoreLink.Complete) async {
         guard stage == .paying, let p = Plan(rawValue: c.plan) else { return }
+        let mine = token
         pending(add: c.sessionId, plan: p)
+        inFlight.insert(c.sessionId)
+        defer { inFlight.remove(c.sessionId) }
         withAnimation(.easeOut(duration: 0.2)) { stage = .finishing }
         do {
             let license = try await Self.fetchLicense(session: c.sessionId, kind: p.kind)
-            if unlock(license) {
+            // If the panel was closed (or another purchase begun) meanwhile, the key is still saved, but nothing on screen
+            // is touched.
+            if unlock(license, quietly: mine != token) {
                 pending(remove: c.sessionId)
-            } else {
+            } else if mine == token {
                 stage = .offer
             }
         } catch {
-            // Paid, but no key yet (a dropped network, a slow store): the session is kept and asked about again quietly.
-            keyPending(Self.plain(error))
+            let status = (error as? StoreError)?.status ?? 0
+            if !PendingPurchases.keepAsking(afterStatus: status) { pending(remove: c.sessionId) }
+            guard mine == token else { return }
+            self.error = status == 400 || status == 404
+                ? "We couldn't find that payment. If you were charged, use the key from your email."
+                : "Your payment went through, but the key isn't here yet (\(Self.plain(error))). We'll keep trying, and the key is in your email."
         }
-    }
-
-    private func keyPending(_ why: String) {
-        self.error = "Your payment went through, but the key isn't here yet (\(why)). We'll keep trying, and we've emailed it to you."
     }
 
     func checkoutFailed(_ why: String) {
@@ -206,6 +223,7 @@ final class UpgradeModel {
         if let text = EngineLicense.stored(), let key = EngineLicense.publicKey(), let p = EngineLicense.verify(text, key: key) { engine = p }
         member = nil
         ended = nil
+        renewState = (UserDefaults.standard.string(forKey: Self.renewKey)).flatMap(Membership.RenewState.init(rawValue:))
         if let text = EngineLicense.stored(at: Membership.file), let key = EngineLicense.publicKey() {
             if let p = Membership.verify(text, key: key) { member = p } else if let p = Membership.read(text, key: key) { ended = p }
         }
@@ -220,7 +238,7 @@ final class UpgradeModel {
     /// Checks a license (an engine's or a membership's), saves it if it is good, and shows the result. A license that
     /// doesn't verify is never kept.
     @discardableResult
-    func unlock(_ text: String) -> Bool {
+    func unlock(_ text: String, quietly: Bool = false) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             guard let key = EngineLicense.publicKey() else { throw EngineLicense.Failure.noKey }
@@ -233,20 +251,20 @@ final class UpgradeModel {
                 member = p
                 ended = nil
                 stopping = false
-                celebrate(.init(plan: Plan(rawValue: p.plan) ?? .annual, key: t, memberPlan: p.plan == "annual" ? "Annual" : "Monthly", ends: p.ends))
+                celebrate(.init(plan: Plan(rawValue: p.plan) ?? .annual, key: t, memberPlan: p.plan == "annual" ? "Annual" : "Monthly", ends: p.ends), quietly: quietly)
             } else {
                 let p = try EngineLicense.verify(t)
                 try EngineLicense.save(t)
                 engine = p
-                celebrate(.init(plan: .engine, key: t))
+                celebrate(.init(plan: .engine, key: t), quietly: quietly)
             }
             return true
         } catch let f as EngineLicense.Failure {
-            error = f.message
+            if !quietly { error = f.message }
         } catch Failure.over {
-            error = "That membership has ended."
+            if !quietly { error = "That membership has ended." }
         } catch {
-            self.error = "Couldn't save the license: \(error.localizedDescription)"
+            if !quietly { self.error = "Couldn't save the license: \(error.localizedDescription)" }
         }
         return false
     }
@@ -254,18 +272,25 @@ final class UpgradeModel {
     private enum Failure: Error { case over }
 
     /// The panel closes (the badge plays its animation), then the key card opens at the top of the section.
-    private func celebrate(_ n: LicenseNote) {
+    private func celebrate(_ n: LicenseNote, quietly: Bool) {
+        // A late answer from an earlier purchase leaves the panel, and the payment in it, alone: only the key card shows.
+        if quietly {
+            animate { note = n }
+            return
+        }
         error = nil
         paste = ""
         showPaste = false
         stage = .offer
+        token = UUID()
         unlocking = n.plan
         animate { panelOpen = false }
+        let mine = token
         Task {
             try? await Task.sleep(for: .seconds(0.55))
             animate { note = n }
             try? await Task.sleep(for: .seconds(1.4))
-            unlocking = nil
+            if mine == token { unlocking = nil }
         }
     }
 
@@ -286,6 +311,7 @@ final class UpgradeModel {
 
     func removeMembership() {
         EngineLicense.remove(at: Membership.file)
+        setRenew(nil)
         member = nil
         ended = nil
         stopping = false
@@ -312,10 +338,12 @@ final class UpgradeModel {
         let list = PendingPurchases.live(PendingPurchases.decode(d.data(forKey: Self.pendingKey)))
         d.set(PendingPurchases.encode(list), forKey: Self.pendingKey)
         for item in list {
-            guard let p = Plan(rawValue: item.plan) else { continue }
+            guard let p = Plan(rawValue: item.plan), !inFlight.contains(item.id) else { continue }
+            inFlight.insert(item.id)
+            defer { inFlight.remove(item.id) }
             do {
                 let license = try await Self.fetchLicense(session: item.id, kind: p.kind, wait: 1)
-                if unlock(license) { pending(remove: item.id) }
+                if unlock(license, quietly: panelOpen) { pending(remove: item.id) }
             } catch let e as StoreError {
                 if !PendingPurchases.keepAsking(afterStatus: e.status) { pending(remove: item.id) }
             } catch {}
@@ -388,6 +416,18 @@ final class UpgradeModel {
 
     private static let askedKey = "membership.lastAsked"
 
+    private func setRenew(_ r: Membership.RenewState?) {
+        renewState = r
+        guard !fake else { return }
+        if let r { UserDefaults.standard.set(r.rawValue, forKey: Self.renewKey) } else { UserDefaults.standard.removeObject(forKey: Self.renewKey) }
+    }
+
+    /// The one calm line about renewing, if there is one.
+    var renewNote: String? {
+        guard let p = member ?? ended else { return nil }
+        return Membership.renewalNote(renewState, exp: p.exp)
+    }
+
     func refreshMembership() async {
         let now = Date()
         if let m = member, now.timeIntervalSince1970 >= TimeInterval(m.exp) { member = nil; ended = m }
@@ -398,18 +438,26 @@ final class UpgradeModel {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["license": text])
-        guard let (data, resp) = try? await URLSession.shared.data(for: req), let code = (resp as? HTTPURLResponse)?.statusCode else { return }
-        if code == 200 {
-            UserDefaults.standard.set(now, forKey: Self.askedKey)
-            if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let l = o["license"] as? String,
-               let key = EngineLicense.publicKey(), let fresh = Membership.verify(l, key: key), (try? EngineLicense.save(l, to: Membership.file)) != nil {
-                member = fresh
-                ended = nil
-                stopping = false
-            }
-        } else if code == 402 {
-            UserDefaults.standard.set(now, forKey: Self.askedKey)
+        // Whatever the answer (even none), the next ask is a day away.
+        UserDefaults.standard.set(now, forKey: Self.askedKey)
+        let data: Data?, code: Int
+        if let (d, r) = try? await URLSession.shared.data(for: req) { data = d; code = (r as? HTTPURLResponse)?.statusCode ?? 0 } else { data = nil; code = 0 }
+        switch Membership.outcome(status: code, body: data) {
+        case .renewed:
+            guard let data, let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let l = o["license"] as? String,
+                  let key = EngineLicense.publicKey(), let fresh = Membership.verify(l, key: key), Membership.accepts(fresh: fresh, replacing: p),
+                  (try? EngineLicense.save(l, to: Membership.file)) != nil else { setRenew(.trouble); return }
+            member = fresh
+            ended = nil
+            stopping = false
+            setRenew(nil)
+        case .ended:
+            setRenew(nil)
             if now.timeIntervalSince1970 >= TimeInterval(p.exp) { member = nil; ended = p } else { stopping = true }
+        case .pastDue:
+            setRenew(.pastDue)
+        case .trouble:
+            setRenew(.trouble)
         }
     }
 
@@ -483,10 +531,12 @@ struct EngineFoot: View {
         VStack(spacing: 7) {
             if um.member != nil {
                 FootBadge(accent: "Member", symbol: "checkmark.seal.fill")
+                if let n = um.renewNote { RenewNote(text: n) }
             } else if um.engine != nil {
                 FootBadge(accent: "Engine", symbol: "checkmark.seal.fill")
             } else if um.ended != nil {
                 FootBadge(accent: "Member", symbol: "clock.badge.exclamationmark", ended: true)
+                if let n = um.renewNote { RenewNote(text: n) }
             } else if um.forcePill || EnginePrompt.showsPill(choice) {
                 EnginePill()
                 Button("Or become a member") { um.open(.annual) }
@@ -496,6 +546,16 @@ struct EngineFoot: View {
         }
     }
 
+}
+
+/// The one calm line about a membership that is renewing slowly.
+private struct RenewNote: View {
+    var text: String
+    var body: some View {
+        Text(text).font(.system(size: 11)).foregroundStyle(GG.ink3)
+            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+    }
 }
 
 private struct EnginePill: View {
@@ -627,7 +687,7 @@ private struct FootBadge: View {
                     }
                 }
                 .frame(width: 22, height: 22)
-                (ended ? Text("Membership ended").foregroundStyle(GG.ink2) : twoTone("GlassGames ", accent))
+                (ended ? Text(um.renewState == .trouble ? "Renewal pending" : "Membership ended").foregroundStyle(GG.ink2) : twoTone("GlassGames ", accent))
                     .font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
             }
@@ -681,7 +741,7 @@ private struct BadgeStatus: View {
                 Button("Remove license") { um.badgePopover = false; um.remove() }.buttonStyle(QuietKey())
             } else if let m = um.ended {
                 twoTone("GlassGames ", "Member").font(.system(size: 14, weight: .semibold))
-                Text("Your membership ended on \(m.ends.formatted(date: .long, time: .omitted)).")
+                Text(um.renewNote ?? "Your membership ended on \(m.ends.formatted(date: .long, time: .omitted)).")
                     .font(.system(size: 12)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
                 Button("Renew membership") { um.badgePopover = false; um.open(.annual) }.buttonStyle(SilverKey())
                 Button("Remove membership") { um.badgePopover = false; um.removeMembership() }.buttonStyle(QuietKey())
@@ -1051,7 +1111,7 @@ private struct CheckoutWeb: NSViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             let o = message.frameInfo.securityOrigin
-            guard !done, let c = StoreLink.completion(body: message.body, frameScheme: o.protocol, frameHost: o.host, framePort: o.port, expecting: plan) else { return }
+            guard !done, let c = StoreLink.completion(body: message.body, frameScheme: o.protocol, frameHost: o.host, framePort: o.port, isMainFrame: message.frameInfo.isMainFrame, expecting: plan) else { return }
             done = true
             onComplete(c)
         }

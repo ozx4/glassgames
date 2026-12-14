@@ -654,12 +654,16 @@ enum EngineLicense {
     /// The key is empty until the store's signing key exists; GG_LICENSE_PUBKEY stands in for it in development.
     static let productionStore = "https://glassgames.dev"
     static let productionKey = ""
+    /// The store and site this build talks to, baked in by build-app.sh (its defaults are the production ones; a test build
+    /// names the local ones). Empty only in a plain dev build (swiftc, Xcode), which may use GG_STORE_URL and GG_SITE_URL.
+    static let bakedStore = ""
+    static let bakedSite = ""
     static let devStore = "http://127.0.0.1:8795"
     /// The site that hosts the checkout page (the same host as the store in production).
     static let productionSite = "https://glassgames.dev"
     static let devSite = "http://127.0.0.1:4334"
     static let prefix = "gge1."
-    static let scheme = "glassgames", host = "engine", path = "/unlock"
+    static let scheme = "glassgames", hosts = ["engine", "membership"], path = "/unlock"
 
     struct Payload: Codable, Equatable {
         var v: Int
@@ -698,16 +702,26 @@ enum EngineLicense {
 
     // MARK: Keys and the store
 
-    static var storeURL: URL {
-        if let s = Env.process["GG_STORE_URL"], !s.isEmpty, let u = URL(string: s), u.scheme != nil, u.host != nil { return u }
-        return URL(string: devStore)!
+    /// The URL to use: the baked one when the build has one (the environment can't change it); only a build with nothing
+    /// baked takes the environment's, else the development default. A URL must be https, or http on this Mac.
+    static func resolve(baked: String, env: String?, fallback: String) -> URL {
+        if !baked.isEmpty, let u = origin(baked) { return u }
+        if baked.isEmpty, let e = env, !e.isEmpty, let u = origin(e) { return u }
+        return URL(string: fallback)!
     }
 
-    /// The site origin: GG_SITE_URL, else the development site. The checkout page's messages are accepted only from it.
-    static var siteURL: URL {
-        if let s = Env.process["GG_SITE_URL"], !s.isEmpty, let u = URL(string: s), u.scheme != nil, u.host != nil { return u }
-        return URL(string: devSite)!
+    /// An http(s) origin with no userinfo, path, query or fragment; plain http only for this Mac.
+    static func origin(_ s: String) -> URL? {
+        guard let u = URL(string: s), let c = URLComponents(url: u, resolvingAgainstBaseURL: false), let scheme = c.scheme, let host = c.host, !host.isEmpty,
+              c.user == nil, c.password == nil, c.query == nil, c.fragment == nil, c.path.isEmpty || c.path == "/" else { return nil }
+        if scheme == "https" { return u }
+        return scheme == "http" && ["127.0.0.1", "localhost"].contains(host) ? u : nil
     }
+
+    static var storeURL: URL { resolve(baked: bakedStore, env: Env.process["GG_STORE_URL"], fallback: devStore) }
+
+    /// The site origin: the checkout page's, and the only origin whose messages are accepted.
+    static var siteURL: URL { resolve(baked: bakedSite, env: Env.process["GG_SITE_URL"], fallback: devSite) }
 
     /// The key text in use: the development override, else the one built in.
     static var keyText: String {
@@ -758,9 +772,10 @@ enum EngineLicense {
 
     // MARK: The unlock link
 
-    /// The license in `glassgames://engine/unlock?license=...`, and nothing else: any other scheme, host or path is refused.
+    /// The license in `glassgames://engine/unlock?license=...` or `glassgames://membership/unlock?license=...` (either kind of
+    /// license under either host; verification decides), and nothing else: any other scheme, host or path is refused.
     static func license(fromUnlock url: URL) -> String? {
-        guard url.scheme == scheme, url.host == host, url.path == path,
+        guard url.scheme == scheme, let h = url.host, hosts.contains(h), url.path == path,
               let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.user == nil, c.password == nil, c.port == nil,
               let v = c.queryItems?.first(where: { $0.name == "license" })?.value, !v.isEmpty, v.count < 4096 else { return nil }
         return v
@@ -836,6 +851,40 @@ enum Membership {
         return now.timeIntervalSince(last) >= refreshEvery
     }
 
+    /// What the store said to a refresh: a fresh license (200), "ended" (402), "Stripe is retrying the card" (409 with
+    /// `{"status":"past_due"}`; the license stays good to its exp), or anything else (404, 5xx, no answer): trouble, asked
+    /// again tomorrow.
+    enum Outcome: Equatable { case renewed, ended, pastDue, trouble }
+
+    static func outcome(status: Int, body: Data?) -> Outcome {
+        switch status {
+        case 200: return .renewed
+        case 402: return .ended
+        case 409:
+            if let b = body, let o = try? JSONSerialization.jsonObject(with: b) as? [String: Any], o["status"] as? String == "past_due" { return .pastDue }
+            return .trouble
+        default: return .trouble
+        }
+    }
+
+    /// A refreshed license must be the same member's; anyone else's is refused.
+    static func accepts(fresh: Payload, replacing old: Payload) -> Bool { fresh.member == old.member }
+
+    /// Where the last refresh left things, kept between launches.
+    enum RenewState: String { case trouble, pastDue }
+
+    /// The one calm line about renewing, or nil. Trouble shows only inside the last 3 days; a card Stripe is retrying shows
+    /// while the license still runs.
+    static func renewalNote(_ state: RenewState?, exp: Int, now: Date = Date()) -> String? {
+        let left = TimeInterval(exp) - now.timeIntervalSince1970
+        guard let state, left > -refreshWindow else { return nil }
+        let date = Date(timeIntervalSince1970: TimeInterval(exp)).formatted(.dateTime.month(.wide).day().year().locale(Locale(identifier: "en_US")))
+        switch state {
+        case .pastDue: return left > 0 ? "Stripe is retrying your card. Your membership stays on until \(date)." : nil
+        case .trouble: return left <= 3 * 86_400 ? "We couldn't renew your membership license yet. We'll try again." : nil
+        }
+    }
+
     static var file: URL {
         if let f = Env.process["GG_MEMBERSHIP_FILE"], !f.isEmpty { return URL(fileURLWithPath: f) }
         return Env.home.appendingPathComponent("Library/Application Support/GlassGames/membership-license")
@@ -890,8 +939,8 @@ enum StoreLink {
     /// The page's one message: `{event:"complete", sessionId:"cs_...", plan:"engine"|"monthly"|"annual"}`, from a frame
     /// whose security origin is the site's. Any other origin, extra or missing key, unknown event or plan, or malformed
     /// session id is ignored. `expecting` is the plan the app asked the page for.
-    static func completion(body: Any, frameScheme: String?, frameHost: String?, framePort: Int?, site: URL = EngineLicense.siteURL, expecting: String? = nil) -> Complete? {
-        guard sameOrigin(scheme: frameScheme, host: frameHost, port: framePort, as: site),
+    static func completion(body: Any, frameScheme: String?, frameHost: String?, framePort: Int?, isMainFrame: Bool = true, site: URL = EngineLicense.siteURL, expecting: String? = nil) -> Complete? {
+        guard isMainFrame, sameOrigin(scheme: frameScheme, host: frameHost, port: framePort, as: site),
               let o = body as? [String: Any], o.count == 3,
               o["event"] as? String == "complete",
               let id = o["sessionId"] as? String, isSession(id),
@@ -899,16 +948,19 @@ enum StoreLink {
         return Complete(sessionId: id, plan: plan)
     }
 
-    /// Where the checkout view may go: the site, and Stripe's own domains (a Stripe page needs js.stripe.com, hooks and
-    /// the *.stripe.network ones). Frames the page makes of itself (about:, blob:, data:) are fine inside it, never as
-    /// the page.
+    /// Where the checkout view may go. The page itself (the main frame) stays on the site and Stripe's own domains
+    /// (https *.stripe.com and *.stripe.network). A frame inside the page may load any https address, as 3-D Secure and bank
+    /// redirects need, plus about:blank, blob: and data: (never as the page). An address with userinfo is never allowed.
     static func allowsNavigation(_ url: URL, site: URL = EngineLicense.siteURL, mainFrame: Bool) -> Bool {
+        guard url.user == nil, url.password == nil else { return false }
         let scheme = url.scheme?.lowercased() ?? ""
         if scheme == "about" { return url.absoluteString == "about:blank" }
         if scheme == "blob" || scheme == "data" { return !mainFrame }
         guard scheme == "https" || scheme == "http" else { return false }
         if sameOrigin(scheme: url.scheme, host: url.host, port: url.port, as: site) { return true }
-        guard scheme == "https", url.user == nil, let h = url.host?.lowercased() else { return false }
+        guard scheme == "https", let h = url.host?.lowercased() else { return false }
+        if !mainFrame { return true }
+        guard url.port == nil || url.port == 443 else { return false }
         return ["stripe.com", "stripe.network"].contains { h == $0 || h.hasSuffix("." + $0) }
     }
 }

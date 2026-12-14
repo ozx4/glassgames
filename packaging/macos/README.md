@@ -51,10 +51,13 @@ membership license is `ggm1.` in the same form with the same key, good only whil
 the engine. They are saved to `~/Library/Application Support/GlassGames/engine-license` and `membership-license` (mode 0600)
 and checked again on launch and on coming forward; a membership within 7 days of its end is renewed from the store
 (`POST /api/membership/refresh`), asking at most once a day. "No Thanks" on the sidebar pill's pitch snoozes it for 7 days,
-or for good with "Never ask again". Settings for development: `GG_SITE_URL` (the checkout page's origin, default
-`http://127.0.0.1:4334`), `GG_STORE_URL` (default `http://127.0.0.1:8795`), `GG_LICENSE_PUBKEY` (base64url of the raw
-32-byte key; the built-in key is empty until the store's key exists, and with no key the app refuses to unlock),
-`GG_LICENSE_FILE` and `GG_MEMBERSHIP_FILE` (other places to save them).
+or for good with "Never ask again". The store and the site are baked in at build time by `build-app.sh` (`GG_STORE_URL` and `GG_SITE_URL`, default the
+production `https://glassgames.dev`; a test build names the local ones: `GG_STORE_URL=http://127.0.0.1:8795
+GG_SITE_URL=http://127.0.0.1:4334`, with `GG_LICENSE_KEY` for the dev key). The script prints what it baked. A baked build
+ignores the environment; only a plain dev build (swiftc, Xcode) takes `GG_STORE_URL` and `GG_SITE_URL` at run time, else the
+local defaults. Other settings for development: `GG_LICENSE_PUBKEY` (base64url of the raw 32-byte key; the built-in key is
+empty until the store's key exists, and with no key the app refuses to unlock), `GG_LICENSE_FILE` and
+`GG_MEMBERSHIP_FILE` (other places to save the licenses).
 
 Pictures, with no store and nothing stored (a snapshot draws popovers in place and loads no page):
 `GG_SNAPSHOT=/tmp/e.png GG_STEP=manage GG_HOME=1 GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended GG_FAKE=1 ...`

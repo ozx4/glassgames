@@ -267,7 +267,6 @@ struct Tool: Identifiable, Equatable {
         let tools: [Tool] = [
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: git, get: nil),
             Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: Env.which("tailscale", also: ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) != nil, get: URL(string: "https://tailscale.com/download/mac")),
-            Tool(id: "gh", name: "GitHub CLI", need: .optional, does: "picks your game from your GitHub repos", found: Env.which("gh") != nil, get: URL(string: "https://cli.github.com/")),
             Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: claudeInstalled, get: URL(string: "https://claude.com/product/claude-code")),
         ]
         return side == .join ? tools.filter { $0.need != .host } : tools
@@ -435,9 +434,39 @@ struct GHRepo: Decodable, Identifiable, Equatable {
     var id: String { nameWithOwner }
 }
 
+/// What `ggd deps` puts in place for the person (the GitHub CLI, Apple's developer tools, Tailscale): the app asks ggd, which
+/// downloads, verifies and installs, so the Mac and the command line share one code path (src/deps.ts). The app's own button
+/// press is the yes (`--yes`).
+enum Deps {
+    struct Result: Equatable {
+        var ok = false
+        /// Started, and finishing in the person's hands (Apple's dialog or Installer).
+        var pending = false
+        var message = ""
+        var path: String?
+    }
+
+    static func install(_ id: String) async -> Result {
+        guard FileManager.default.isExecutableFile(atPath: Engine.ggd) else { return Result(message: "ggd isn't installed yet") }
+        return parse(await Runner.run(Engine.ggd, ["deps", "install", id, "--yes", "--json"]))
+    }
+
+    /// The JSON line `ggd deps install --json` prints; anything else is a failure with ggd's own words.
+    static func parse(_ r: RunResult) -> Result {
+        let lines = r.out.split(separator: "\n").map(String.init)
+        guard let last = lines.last(where: { $0.hasPrefix("{") }), let j = try? JSONSerialization.jsonObject(with: Data(last.utf8)) as? [String: Any] else {
+            let why = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? "ggd ended with code \(r.code)"
+            return Result(message: why)
+        }
+        return Result(ok: j["ok"] as? Bool ?? false, pending: j["pending"] as? Bool ?? false, message: j["message"] as? String ?? "", path: j["path"] as? String)
+    }
+}
+
 /// The GitHub CLI, run like every program here: arguments as an array, never a shell string.
 enum GitHubCLI {
-    static var path: String? { Env.which("gh") }
+    /// The person's own gh, else the pinned one ggd fetched into GlassGames' tools folder (`ggd deps install gh`).
+    nonisolated(unsafe) static var managed: String?
+    static var path: String? { Env.which("gh") ?? managed }
 
     static func signedIn() async -> Bool {
         guard let g = path else { return false }

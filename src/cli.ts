@@ -41,6 +41,8 @@
 //   ggd mcp                                              the MCP server, for agents
 //   ggd sources                                          the sources in hub.json
 //   ggd init [--game PATH] [--asset-command CMD]         write a starter hub.json (--people login=role,… --force)
+//   ggd deps [--json]                                    each program GlassGames uses, and whether it is here
+//   ggd deps install ID [--yes] [--json]                 put one in place (gh, git, tailscale, docker, claude, codex, gemini, opencode, hermes); it asks first
 //   ggd doctor                                           what this computer has: node, git, gh, the config, optional tools
 //   ggd save [MESSAGE] [--dir PATH]                      keep what you changed in the game folder (no git needed)
 //   ggd sync [--mine F|--theirs F] [--dir PATH]          save, bring in everyone's saves, share yours (the studio or GitHub)
@@ -104,7 +106,7 @@ export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, 
  * passes a flag it doesn't know is told so, instead of setup going on without it (found live, 2026-12-13: an older ggd
  * ran past --new-github and made no game).
  */
-export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "engine", "allow-wsl", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
+export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "engine", "allow-wsl", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "install-missing", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
 
 export function checkSetupOptions(opt: Record<string, string | true>, ggdVersion: string): void {
   const unknown = Object.keys(opt).find((k) => !SETUP_OPTIONS.includes(k));
@@ -264,6 +266,42 @@ export async function main(argv: string[]): Promise<number> {
     console.log(await g.history(dir, n));
     return 0;
   }
+  if (cmd === "deps") {
+    const d = await import("./deps.ts");
+    const json = opt.json === true;
+    const out = (l: string): void => void (json ? process.stderr.write(`${l}\n`) : console.log(l));
+    const e = d.realDepsEnv(out);
+    const sub = pos[0] ?? "list";
+    if (sub === "list" || sub === "status") {
+      const rows = d.status(e);
+      if (json) console.log(JSON.stringify(rows));
+      else for (const r of rows) console.log(`${r.found ? "ok" : "--"}  ${r.name.padEnd(14)} ${r.found ? r.path : `missing: ${r.how}`}`);
+      return 0;
+    }
+    const id = pos[1] as import("./deps.ts").DepId | undefined;
+    if (!id || !(d.DEP_IDS as readonly string[]).includes(id)) throw new Error(`ggd deps ${sub} ID: one of ${d.DEP_IDS.join(", ")}`);
+    if (sub === "path") {
+      const p = d.find(id, e);
+      console.log(json ? JSON.stringify({ id, path: p ?? null }) : p ?? "");
+      return p ? 0 : 1;
+    }
+    if (sub !== "install") throw new Error("ggd deps [list] | install ID [--yes] | path ID");
+    // A yes is a flag, or a terminal's answer after the plan is shown: nothing installs without one.
+    let consent = opt.yes === true;
+    const plan = d.DEPS[id].plan({ platform: e.platform, arch: e.arch });
+    if (!consent && e.tty && !json && plan.kind !== "none" && plan.kind !== "manual" && !d.find(id, e)) {
+      const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        consent = /^y(es)?$/i.test((await rl.question(`${d.DEPS[id].name}: ${plan.summary}. Go ahead? [y/N] `)).trim());
+      } finally {
+        rl.close();
+      }
+    }
+    const r = await d.installDep(id, e, { consent });
+    if (json) console.log(JSON.stringify(r));
+    else console.log(r.message);
+    return r.ok || r.pending ? 0 : 1;
+  }
   if (cmd === "doctor") {
     const { doctor } = await import("./doctor.ts");
     const svc = await import("./bridge_service.ts");
@@ -351,7 +389,7 @@ export async function main(argv: string[]): Promise<number> {
       host: opt.host === true, join: str(opt.join), ...(str(opt.code) ? { code: str(opt.code) } : {}), noWait: opt["no-wait"] === true, yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),
       assetCommand: str(opt["asset-command"]), tasks: str(opt.tasks), people: str(opt.people), githubUsers: str(opt["github-users"]), hostname: str(opt.hostname), tags: str(opt.tags), authKeyFile: str(opt["auth-key-file"]), engine: str(opt.engine), allowWsl: opt["allow-wsl"] === true,
       noOpen: opt["no-open"] === true, inviteGithub: opt["invite-github"] === true, applyTailscalePolicy: opt["apply-tailscale-policy"] === true, tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), tailnet: str(opt.tailnet),
-      invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, newWorkspace: opt["new-workspace"] === true, name: str(opt.name), newGithub: str(opt["new-github"]), public: opt.public === true,
+      invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, installMissing: opt["install-missing"] === true, newWorkspace: opt["new-workspace"] === true, name: str(opt.name), newGithub: str(opt["new-github"]), public: opt.public === true,
       openStudio: cmd === "open" || opt["open-studio"] === true,
     };
     // `--join` without a name is a typo, not "ask me": it would swallow the next flag.

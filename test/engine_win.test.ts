@@ -91,7 +91,7 @@ test("the elevated script is one fixed text that reads the installer's path, has
   const msi = "C:\\Users\\Jane Doe\\.glassgames\\tools\\wsl\\3.0.5\\wsl.msi";
   const on = elevatedScript({ ...JOB, msi, enableVmp: true });
   const off = elevatedScript({ ...JOB, msi, enableVmp: false });
-  assert.deepEqual(dataOf(on), { msi, sha: JOB.sha256, msiexec: JOB.msiexec, dism: JOB.dism, vmp: true });
+  assert.deepEqual(dataOf(on), { msi, sha: JOB.sha256, msiexec: JOB.msiexec, dism: JOB.dism, vmp: true, lp: "wsl-install" });
   assert.equal(dataOf(off).vmp, false);
   // The path, the hash and the programs are not in the script's text at all.
   for (const word of ["Jane Doe", JOB.sha256, "msiexec.exe", "System32", "SystemRoot"]) assert.ok(!on.includes(word), `${word} isn't code text`);

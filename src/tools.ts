@@ -52,7 +52,8 @@ const GH = "https://github.com";
 
 /**
  * The pinned programs. Hashes: colima and Lima match the SHA256SUMS their projects publish on the release; the docker
- * CLI's download site publishes none, so its hash is that of the file fetched over HTTPS when the pin was made.
+ * CLI's download site publishes none, so its hash is that of the file fetched over HTTPS when the pin was made. gh's match
+ * gh_VERSION_checksums.txt, Node's SHASUMS256.txt, and Codex's GitHub release digests.
  * To update a program change its version, URLs and hashes together (test/engine.test.ts checks the table's shape).
  */
 export const TOOLS: Record<string, ToolSpec> = {
@@ -77,6 +78,34 @@ export const TOOLS: Record<string, ToolSpec> = {
       "darwin-x64": { url: "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz", sha256: "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d", format: "tar.gz", exe: "docker/docker" },
     },
   },
+  gh: {
+    name: "gh", version: "2.107.0", license: "MIT", licenseFiles: ["gh-LICENSE.txt"], homepage: `${GH}/cli/cli`,
+    assets: {
+      "darwin-arm64": { url: `${GH}/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_arm64.zip`, sha256: "91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe", format: "zip", exe: "gh_2.107.0_macOS_arm64/bin/gh" },
+      "darwin-x64": { url: `${GH}/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_amd64.zip`, sha256: "fdaeb8bc75e2af94ef5beb57723c9d7521e546070479dffa370f98de95f006be", format: "zip", exe: "gh_2.107.0_macOS_amd64/bin/gh" },
+      "linux-arm64": { url: `${GH}/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz`, sha256: "2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f", format: "tar.gz", exe: "gh_2.107.0_linux_arm64/bin/gh" },
+      "linux-x64": { url: `${GH}/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz`, sha256: "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270", format: "tar.gz", exe: "gh_2.107.0_linux_amd64/bin/gh" },
+      "win32-x64": { url: `${GH}/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip`, sha256: "c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135", format: "zip", exe: "bin/gh.exe" },
+    },
+  },
+  node: {
+    name: "node", version: "24.24.0", license: "MIT", licenseFiles: ["node-LICENSE.txt"], homepage: "https://nodejs.org",
+    assets: {
+      "darwin-arm64": { url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz", sha256: "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14", format: "tar.gz", exe: "node-v24.24.0-darwin-arm64/bin/node" },
+      "darwin-x64": { url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.gz", sha256: "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272", format: "tar.gz", exe: "node-v24.24.0-darwin-x64/bin/node" },
+      "linux-arm64": { url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz", sha256: "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8", format: "tar.gz", exe: "node-v24.24.0-linux-arm64/bin/node" },
+      "linux-x64": { url: "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz", sha256: "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937", format: "tar.gz", exe: "node-v24.24.0-linux-x64/bin/node" },
+    },
+  },
+  codex: {
+    name: "codex", version: "0.177.4", license: "Apache-2.0", licenseFiles: ["codex-LICENSE.txt"], homepage: `${GH}/openai/codex`,
+    assets: {
+      "darwin-arm64": { url: `${GH}/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-apple-darwin.tar.gz`, sha256: "3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1", format: "tar.gz", exe: "codex-aarch64-apple-darwin" },
+      "darwin-x64": { url: `${GH}/openai/codex/releases/download/rust-v0.177.4/codex-x86_64-apple-darwin.tar.gz`, sha256: "9e1e400b020b294c79b3b4ea9a29a7c55a87c7ad6a8d242cbda2ecb9a51a139d", format: "tar.gz", exe: "codex-x86_64-apple-darwin" },
+      "linux-arm64": { url: `${GH}/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-unknown-linux-musl.tar.gz`, sha256: "191243322a421a9d6004051abae7258438566b726ac748d91a10c6aaf01bfeff", format: "tar.gz", exe: "codex-aarch64-unknown-linux-musl" },
+      "linux-x64": { url: `${GH}/openai/codex/releases/download/rust-v0.177.4/codex-x86_64-unknown-linux-musl.tar.gz`, sha256: "ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c", format: "tar.gz", exe: "codex-x86_64-unknown-linux-musl" },
+    },
+  },
   // Windows: the Podman client (podman.exe) with gvproxy.exe and win-sshproxy.exe beside it. podman looks for its helpers
   // in its own folder on Windows (containers/common config_windows.go: helper_binaries_dir = $BINDIR), so the release zip
   // runs `podman machine init` as it is, with no installer, no registry entry and no admin rights. The hashes are the
@@ -86,6 +115,17 @@ export const TOOLS: Record<string, ToolSpec> = {
     assets: {
       "win32-x64": { url: `${GH}/containers/podman/releases/download/v6.2.1/podman-remote-release-windows_amd64.zip`, sha256: "a42468966997bade4e161b8a5aac96f757f4f88e5d5aa8a4ccaa4e3c089bd55d", format: "zip", exe: "podman-6.2.1/usr/bin/podman.exe" },
       "win32-arm64": { url: `${GH}/containers/podman/releases/download/v6.2.1/podman-remote-release-windows_arm64.zip`, sha256: "56fc19da947fbc62deaaf55ff09acb8607c017ee068f2cee879122a5d02bd15d", format: "zip", exe: "podman-6.2.1/usr/bin/podman.exe" },
+    },
+  },
+  // Windows: Tailscale's own signed installer, for a PC (a host's or a joiner's) that lacks Tailscale. It is not unpacked or
+  // kept: it is run once as administrator through the same elevation path as WSL (src/engine_win.ts runElevatedMsi). Tailscale
+  // publishes each file's SHA-256 beside it (<file>.sha256); these are those. The client is BSD-3-Clause; the Windows
+  // installer is Tailscale's, fetched from its own domain and never redistributed by GlassGames.
+  tailscale: {
+    name: "tailscale", version: "1.106.5", license: "BSD-3-Clause", licenseFiles: ["tailscale-LICENSE.txt"], homepage: "https://tailscale.com",
+    assets: {
+      "win32-x64": { url: "https://pkgs.tailscale.com/stable/tailscale-setup-1.106.5-amd64.msi", sha256: "d1ac89d55bbc069f17edc3b8f6cb5f22c279b91b39bec9b6c3bda0de9e9aeb9d", format: "binary", exe: "tailscale.msi" },
+      "win32-arm64": { url: "https://pkgs.tailscale.com/stable/tailscale-setup-1.106.5-arm64.msi", sha256: "159420fbec0c1df5c3b60680e8b29c70053ec41053cb3e2538290f93a8f5159a", format: "binary", exe: "tailscale.msi" },
     },
   },
   // Windows: Microsoft's own WSL installer (Microsoft-signed), for a host whose PC lacks WSL. The inbox `wsl --install

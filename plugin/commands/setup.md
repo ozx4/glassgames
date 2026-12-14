@@ -13,7 +13,9 @@ Set up GlassGames for the person you are working with.
    run `ggd skill show`.
 2. Follow that guide exactly. In short: ask the person with your question tool whether they host a studio or join one
    (`$ARGUMENTS` may already say), run `ggd setup status --json` to see what is left, ask the questions each step lists
-   (one question at a time, a choice list where it fits), then run `ggd setup --yes ...` with their answers as flags.
+   (one question at a time, a choice list where it fits), then run `ggd setup --yes ...` with their answers as flags. `--yes` never installs software: if setup says
+   something is missing (the GitHub CLI, Tailscale, git's tools), ask the person whether to install it, and only after a yes add
+   `--install-missing`.
 3. Show every link setup returns (the Tailscale sign-in for the studio's machine, which the person approves in their
    browser; invite links) and say what it is for. Wait for the person to do it,
    then run setup again: it resumes where it stopped.

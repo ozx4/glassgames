@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { toolPath, toolsRoot } from "./tools.ts";
 
 export interface Git {
   (args: string[], cwd: string): Promise<{ ok: boolean; out: string; err: string }>;
@@ -30,12 +31,20 @@ export function gitBin(env: NodeJS.ProcessEnv = process.env, exe = process.execP
 
 /**
  * gh: GH_BIN, else the copy that came with GlassGames when there is one (the Windows installer carries it beside ggd.exe, in
- * gh\\bin\\gh.exe, so a person never downloads it), else the gh on the PATH.
+ * gh\\bin\\gh.exe), else the pinned copy GlassGames fetched into its own tools folder (src/tools.ts), else the gh on the PATH.
+ * (A gh the person already has is used when setup finds it first: src/deps.ts `find`.)
  */
 export function ghBin(env: NodeJS.ProcessEnv = process.env, exe = process.execPath, exists = fs.existsSync): string {
   if (env.GH_BIN) return env.GH_BIN;
   const beside = path.join(path.dirname(exe), "gh", "bin", process.platform === "win32" ? "gh.exe" : "gh");
-  return exists(beside) ? beside : "gh";
+  if (exists(beside)) return beside;
+  try {
+    const managed = toolPath("gh", { root: toolsRoot(env), exists });
+    if (managed) return managed;
+  } catch {
+    // no pinned build for this computer: the PATH's
+  }
+  return "gh";
 }
 
 /** ssh for the studio: its host key learned the first time (Tailscale SSH: no keys of the person's own), then checked. */

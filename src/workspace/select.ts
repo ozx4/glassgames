@@ -11,7 +11,7 @@ export interface SelState {
   bypass: boolean;
   makeDefault: boolean;
   message: string;
-  done?: "confirm" | "quit";
+  done?: "confirm" | "quit" | "install";
 }
 
 export interface Selection {
@@ -61,6 +61,11 @@ export function press(s: SelState, key: Key): SelState {
   if (ch === "k") return press(s, "up");
   if (ch === "j") return press(s, "down");
   if (ch === "b") return toggleBypass(s);
+  if (ch === "i") {
+    const c = s.choices[s.index];
+    if (c.spec.name === "none") return { ...s, message: "A shell is always there." };
+    return c.installed ? { ...s, message: `${cleanText(c.spec.label)} is already installed.` } : { ...s, done: "install", message: "" };
+  }
   if (ch === "d") return { ...s, makeDefault: !s.makeDefault, message: "" };
   if (ch === "q") return { ...s, done: "quit" };
   return s;

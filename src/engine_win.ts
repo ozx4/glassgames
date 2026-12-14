@@ -100,11 +100,16 @@ export const TIMED_OUT = 1460;
 /** The script's own code for a path with a double quote in it (the installer's command line couldn't be built). */
 export const BAD_PATH = 91;
 
+/** What an installer's log file is named: `<prefix>-<32 hex>.log` (wsl-install, tailscale-install). Letters and dashes only: it is data, but it is also a file name. */
+export const LOG_PREFIX = /^[a-z]+(?:-[a-z]+)*$/;
+
 export interface ElevatedJob {
   /** The installer; absent when only the Virtual Machine Platform is to be turned on. */
   msi?: string;
   sha256?: string;
   enableVmp: boolean;
+  /** The log's name before its random part. Default `wsl-install`. */
+  logPrefix?: string;
   /** Absolute programs, from winTool (the Windows folder was checked): never found by name or through the environment. */
   msiexec: string;
   dism: string;
@@ -119,13 +124,15 @@ export interface ElevatedJob {
  *     is the file installed, because it stays held open while msiexec reads it;
  *   - makes a log file beside it with CreateNew (it must not exist, so nothing planted there is written through) and keeps
  *     it open sharing read and write, so msiexec's `/l*v` writes into that very file;
- *   - runs `msiexec /i "wsl.msi" /qn /norestart` with the path inside quotes in one argument string, so a folder with a space
+ *   - runs `msiexec /i "installer.msi" /qn /norestart` with the path inside quotes in one argument string, so a folder with a space
  *     (C:\Users\Jane Doe) reaches msiexec whole;
  *   - turns on the Virtual Machine Platform with dism when it is off (WSL 2 needs it; a PC without it needs a restart);
  *   - exits 0 (done), 3010 (done, restart Windows), or the first failing code.
  */
 export function elevatedScript(job: ElevatedJob): string {
-  const data = Buffer.from(JSON.stringify({ msi: job.msi ?? "", sha: (job.sha256 ?? "").toLowerCase(), msiexec: job.msiexec, dism: job.dism, vmp: job.enableVmp }), "utf8").toString("base64");
+  const lp = job.logPrefix ?? "wsl-install";
+  if (!LOG_PREFIX.test(lp)) throw new Error(`not a log name: ${lp}`);
+  const data = Buffer.from(JSON.stringify({ msi: job.msi ?? "", sha: (job.sha256 ?? "").toLowerCase(), msiexec: job.msiexec, dism: job.dism, vmp: job.enableVmp, lp }), "utf8").toString("base64");
   return [
     "$ErrorActionPreference = 'Stop'",
     `$a = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${data}')) | ConvertFrom-Json`,
@@ -137,7 +144,7 @@ export function elevatedScript(job: ElevatedJob): string {
     "    $f = [System.IO.File]::Open($a.msi, 'Open', 'Read', 'Read')",
     "    $h = (Get-FileHash -InputStream $f -Algorithm SHA256).Hash.ToLowerInvariant()",
     `    if ($h -ne $a.sha) { exit ${TAMPERED} }`,
-    "    $log = Join-Path (Split-Path -Parent $a.msi) ('wsl-install-' + [System.Guid]::NewGuid().ToString('N') + '.log')",
+    "    $log = Join-Path (Split-Path -Parent $a.msi) ($a.lp + '-' + [System.Guid]::NewGuid().ToString('N') + '.log')",
     "    $l = [System.IO.File]::Open($log, 'CreateNew', 'Write', 'ReadWrite')",
     "    $p = Start-Process -FilePath $a.msiexec -ArgumentList ('/i \"' + $a.msi + '\" /qn /norestart /l*v \"' + $log + '\"') -Wait -PassThru",
     "    if (@(3010, 1641) -contains $p.ExitCode) { $reboot = $true } elseif ($p.ExitCode -ne 0) { $code = $p.ExitCode }",
@@ -261,31 +268,56 @@ export async function ensureWsl(d: WslDeps): Promise<WslInstallResult> {
   const msi = installed ? undefined : await d.installer(); // downloaded and hash-checked before the prompt is shown
   if (msi) checkMsiPath(msi.path);
   d.out(installed ? "Allow GlassGames to turn on the Virtual Machine Platform: Windows will ask once for permission; choose Yes." : "Allow GlassGames to install WSL: Windows will ask once for permission; choose Yes.");
-  const { cmd, args } = elevateCommand(d.env, elevatedScript({
-    ...(msi ? { msi: msi.path, sha256: msi.sha256 } : {}), enableVmp: vmp !== true,
-    msiexec: winTool("msiexec.exe", d.env), dism: winTool("dism.exe", d.env),
-  }));
-  const r = await d.run(cmd, args, { timeoutMs: ELEVATED_WAIT_MS + 5 * 60_000 });
-  const code = r.ok ? 0 : r.timedOut ? TIMED_OUT : (r.code ?? 1);
-  if (code === 0) return { restart: false };
-  if (REBOOT_CODES.includes(code)) {
+  const out = await runElevatedMsi({ run: d.run, env: d.env, ...(msi ? { msi } : {}), enableVmp: vmp !== true, logPrefix: "wsl-install", readLog: d.readLog });
+  if (out.kind === "done") return { restart: false };
+  if (out.kind === "restart") {
     noteRestart(d.restartNote);
     throw new Error(RESTART_MESSAGE);
   }
   // Only a "no" at the prompt and a restart leave the download as it was: any other failure drops it, so the next try fetches and checks a fresh one.
-  if (code === CANCELLED) throw new Error("WSL wasn't installed: the Windows prompt was declined. Hosting needs it: run ggd host up again and choose Yes (people joining a studio never need it).");
-  const tail = msi ? (d.readLog ?? readInstallLog)(msi.path) : "";
+  if (out.kind === "declined") throw new Error("WSL wasn't installed: the Windows prompt was declined. Hosting needs it: run ggd host up again and choose Yes (people joining a studio never need it).");
   d.forget();
-  if (code === TAMPERED) throw new Error("the WSL installer on disk isn't the file that was checked, so nothing was installed and the file was deleted: run ggd host up again to fetch it fresh");
-  if (code === TIMED_OUT) throw new Error("installing WSL timed out (no answer to the Windows prompt, or the installer didn't finish): run ggd host up again");
-  throw new Error(`installing WSL failed (code ${code}${firstLine(r.err) ? `: ${firstLine(r.err)}` : ""}).${tail ? ` The installer's log ends:\n${tail}` : ""}`);
+  if (out.kind === "tampered") throw new Error("the WSL installer on disk isn't the file that was checked, so nothing was installed and the file was deleted: run ggd host up again to fetch it fresh");
+  if (out.kind === "timeout") throw new Error("installing WSL timed out (no answer to the Windows prompt, or the installer didn't finish): run ggd host up again");
+  throw new Error(`installing WSL failed (code ${out.code}${out.stderr ? `: ${out.stderr}` : ""}).${out.log ? ` The installer's log ends:\n${out.log}` : ""}`);
+}
+
+export type ElevatedOutcome =
+  | { kind: "done" }
+  | { kind: "restart" }
+  | { kind: "declined" }
+  | { kind: "tampered" }
+  | { kind: "timeout" }
+  | { kind: "failed"; code: number; stderr: string; log: string };
+
+/**
+ * Run a verified MSI as administrator: the one reviewed elevation path (a fixed, encoded script that takes its data as
+ * base64, absolute System32 programs, the installer held open while its hash is re-checked, one UAC prompt, a decline
+ * read from Win32 code 1223). WSL and Tailscale both use it; the caller has the person's consent and has already
+ * downloaded and hash-checked the file. Without `msi` it only turns the Virtual Machine Platform on (WSL's second half).
+ */
+export async function runElevatedMsi(d: { run: Run; env: NodeJS.ProcessEnv; msi?: { path: string; sha256: string }; enableVmp?: boolean; logPrefix?: string; readLog?: (msi: string) => string }): Promise<ElevatedOutcome> {
+  if (d.msi) checkMsiPath(d.msi.path);
+  const logPrefix = d.logPrefix ?? "wsl-install";
+  const { cmd, args } = elevateCommand(d.env, elevatedScript({
+    ...(d.msi ? { msi: d.msi.path, sha256: d.msi.sha256 } : {}), enableVmp: d.enableVmp === true, logPrefix,
+    msiexec: winTool("msiexec.exe", d.env), dism: winTool("dism.exe", d.env),
+  }));
+  const r = await d.run(cmd, args, { timeoutMs: ELEVATED_WAIT_MS + 5 * 60_000 });
+  const code = r.ok ? 0 : r.timedOut ? TIMED_OUT : (r.code ?? 1);
+  if (code === 0) return { kind: "done" };
+  if (REBOOT_CODES.includes(code)) return { kind: "restart" };
+  if (code === CANCELLED) return { kind: "declined" };
+  if (code === TAMPERED) return { kind: "tampered" };
+  if (code === TIMED_OUT) return { kind: "timeout" };
+  return { kind: "failed", code, stderr: firstLine(r.err), log: d.msi ? (d.readLog ?? ((m) => readInstallLog(m, logPrefix)))(d.msi.path) : "" };
 }
 
 /** The last lines of the newest installer log beside the installer (msiexec /l*v wrote it, in UTF-16 or ANSI). */
-export function readInstallLog(msi: string): string {
+export function readInstallLog(msi: string, prefix = "wsl-install"): string {
   try {
     const dir = path.win32.dirname(msi);
-    const logs = fs.readdirSync(dir).filter((f) => /^wsl-install-[0-9a-f]{32}\.log$/.test(f)).map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((x, y) => y.t - x.t);
+    const logs = fs.readdirSync(dir).filter((f) => f.startsWith(`${prefix}-`) && new RegExp(`^${prefix}-[0-9a-f]{32}\\.log$`).test(f)).map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((x, y) => y.t - x.t);
     if (!logs[0]) return "";
     return plain(fs.readFileSync(path.join(dir, logs[0].f)).toString("latin1")).split("\n").map((l) => l.trim()).filter(Boolean).slice(-8).join("\n");
   } catch {

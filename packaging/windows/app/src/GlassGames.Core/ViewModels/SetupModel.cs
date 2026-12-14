@@ -75,6 +75,21 @@ public sealed class SetupModel
     /// <summary>Waiting for the person to approve the studio in the browser: setup runs again by itself until it is.</summary>
     public bool Approving { get; set; }
     public bool WaitingForTools { get; set; }
+    /// <summary>What ggd said about installing a missing program (Tailscale), and whether that is running now.</summary>
+    public string? ToolNote { get; set; }
+    public bool InstallingTool { get; set; }
+
+    /// <summary>
+    /// The person pressed "Install" on a missing program: ggd installs it (Windows: Tailscale's signed MSI, one UAC prompt, which
+    /// is the only one). That press is the yes; nothing elevates before it. Setup carries on by itself once the program is found.
+    /// </summary>
+    public async Task InstallToolAsync(string id)
+    {
+        if (Fake || InstallingTool) return;
+        InstallingTool = true; ToolNote = null; Notify();
+        try { ToolNote = (await Ggd.InstallDepAsync(id)).Message; }
+        finally { InstallingTool = false; Notify(); }
+    }
     /// <summary>What the studio's engine is doing now (its programs downloading, its machine starting), from setup's own lines.</summary>
     public string? EnginePhase { get; set; }
     /// <summary>A host's PC has no WSL: waiting for the person to press "Allow GlassGames to install WSL" (the one Windows prompt follows).</summary>

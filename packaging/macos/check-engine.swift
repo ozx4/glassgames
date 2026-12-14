@@ -49,6 +49,12 @@ struct CheckEngine {
         check(SetupLines.joinLine("  curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game") != nil, "the line to send is read from setup's output")
         // The studio's engine is GlassGames' own and automatic: no Docker row to install, and setup's engine lines become the screen's words.
         check(!Tool.look(side: .host).contains { $0.id == "docker" }, "setup never asks the person to install Docker")
+        check(!Tool.look(side: .host).contains { $0.id == "gh" } && !Tool.look(side: .join).contains { $0.id == "gh" }, "the GitHub CLI is fetched by ggd, never a row the person is sent to get")
+        let fetched = Deps.parse(RunResult(code: 0, out: "{\"id\":\"gh\",\"ok\":true,\"path\":\"/t/gh\",\"message\":\"GitHub CLI is in place.\"}\n", err: ""))
+        check(fetched.ok && fetched.path == "/t/gh" && !fetched.pending, "ggd deps install's answer is read: ok and where it is")
+        let started = Deps.parse(RunResult(code: 0, out: "{\"id\":\"git\",\"ok\":false,\"pending\":true,\"message\":\"Apple's dialog is open\"}\n", err: ""))
+        check(!started.ok && started.pending && started.message.contains("Apple"), "an install left in the person's hands (Apple's dialog) is pending, not failed")
+        check(Deps.parse(RunResult(code: 1, out: "", err: "error: boom\n")).message == "error: boom", "a failure before the JSON says ggd's own words")
         check(SetupLines.enginePhase("Setting up the studio's engine: fetching its programs once (free and open source: Colima, Lima, the Docker CLI).") == "Setting up the studio's engine (once)", "the engine's first setup is named")
         check(SetupLines.enginePhase("Fetching lima 2.2.1 (Apache-2.0, https://github.com/lima-vm/lima)...") == "Downloading lima for the studio's engine", "a download is named")
         check(SetupLines.enginePhase("  colima: 50%") == "Downloading colima for the studio's engine (50%)", "a download's percent is shown")

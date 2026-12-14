@@ -363,14 +363,15 @@ test("join --new-workspace: a local workspace instead of a clone, and the worksp
   assert.equal(JSON.parse(fs.readFileSync(h.deps.settingsFile, "utf8")).repo, dir);
 });
 
-test("a missing gh: on Windows the installer carries it (so it says to run the installer again), elsewhere it names where to get it", () => {
+test("a missing gh: on Windows the installer carries it (so it says to run the installer again), elsewhere it says what fetches it", () => {
   const j = (platform: NodeJS.Platform): Facts => ({ mode: "join", answers: { host: "glassgames", cloneRepo: "o/r", dir: "/c/r" }, marks: {}, config: "missing", claude: false, tailscale: "ok", hostReachable: true, gh: "missing", platform });
   const win = plan(j("win32")).find((s) => s.id === "clone")!;
   assert.equal(win.status, "blocked");
   assert.match(win.detail, /GlassGames installer carries it/);
   assert.ok(!win.detail.includes("cli.github.com"), "nobody is sent to download it on Windows");
   const mac = plan(j("darwin")).find((s) => s.id === "clone")!;
-  assert.match(mac.detail, /cli\.github\.com/);
+  assert.match(mac.detail, /ggd deps install gh/);
+  assert.doesNotMatch(mac.detail, /ggd setup --yes/);
 });
 
 test("the join plan: tailscale, the share, the clone, the workspace, the check", () => {
@@ -532,6 +533,9 @@ function harness(o: { tty?: boolean; answers?: string[]; run?: (cmd: string, arg
     if (cmd === "gh" && args[0] === "--version") return ok("gh 2");
     if (cmd === "gh" && args[0] === "auth") return ok();
     if (cmd === "gh") return ok();
+    // What setup looks for before it starts (git's developer tools on a Mac, Tailscale): present, unless a test says otherwise.
+    if (cmd === "/usr/bin/xcode-select" && args[0] === "-p") return ok("/Library/Developer/CommandLineTools\n");
+    if (cmd === "tailscale" && args[0] === "version") return ok("1.0\n");
     if (cmd === "glasswitness") return bad("nope", { missing: true });
     if (cmd === "claude" && args[0] === "--version") return ok("2.1");
     if (cmd === "claude" && args[0] === "mcp" && args[1] === "get") return claudeAdded.v ? ok() : bad("not found");
@@ -1414,4 +1418,59 @@ test("a game the studio shares waits for the host's yes before it is cloned thro
   await setupCommand(undefined, { code, yes: true }, h.deps);
   assert.equal(order[0], "knock", h.say());
   assert.ok(!order.includes("clone before yes"), order.join(","));
+});
+
+// ---------- fetching what the computer lacks ----------
+
+function lacking(platform: NodeJS.Platform, o: { tty?: boolean; answers?: string[]; gone: string[] }) {
+  const h = harness({ tty: o.tty, answers: o.answers, run: (cmd, args) => (o.gone.includes(cmd) ? bad("gone", { missing: true }) : cmd === "/usr/bin/xcode-select" && o.gone.includes("xcode-select") ? bad("no tools") : cmd === "tailscale" && args[0] === "version" && o.gone.includes("tailscale") ? bad("gone", { missing: true }) : undefined) });
+  h.deps.platform = platform;
+  const installs: string[] = [];
+  h.deps.deps = { arch: "arm64", exists: () => false, out: (l) => void h.out.push(l), ensure: async (n) => (installs.push(`ensure:${n}`), { path: `/t/${n}`, dir: "/t", version: "1" }), run: h.deps.run, fetchVendor: async (url) => (installs.push(`fetch:${url}`), Buffer.from("#!/bin/sh\n")), scratch: () => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-sc-")) };
+  return { h, installs };
+}
+
+test("setup fetches a missing gh for a GitHub game only with --install-missing (never --yes alone), and says how when it isn't told yes", async () => {
+  const withYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, installMissing: true, github: "o/r", repo: withYes.h.repo, config: withYes.h.config, noOpen: true, json: true, noAgent: true }, withYes.h.deps);
+  assert.ok(withYes.installs.includes("ensure:gh"), "--install-missing: the pinned gh is fetched");
+  const onlyYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, github: "o/r", repo: onlyYes.h.repo, config: onlyYes.h.config, noOpen: true, json: true, noAgent: true }, onlyYes.h.deps);
+  assert.deepEqual(onlyYes.installs, [], "--yes alone installs nothing");
+  const noYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: false, github: "o/r", repo: noYes.h.repo, config: noYes.h.config, noOpen: true, json: true, noAgent: true }, noYes.h.deps);
+  assert.deepEqual(noYes.installs, [], "no yes, no terminal: nothing is fetched");
+  assert.match(noYes.h.say(), /GitHub CLI isn't installed\. ggd setup --install-missing installs it once the person says yes \(or ggd deps install gh\)/);
+  const local = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, name: "g", config: local.h.config, noOpen: true, json: true, noAgent: true }, local.h.deps);
+  assert.deepEqual(local.installs, [], "a local game doesn't need gh, so nothing is fetched");
+});
+
+test("in a terminal setup asks before it installs, naming what will run; a no installs nothing", async () => {
+  const no = lacking("darwin", { tty: true, gone: ["gh"], answers: ["n", ...Array(20).fill("")] });
+  await setupCommand(undefined, { host: true, github: "o/r", repo: no.h.repo, config: no.h.config, noOpen: true, noAgent: true }, no.h.deps).catch(() => undefined);
+  assert.ok(no.h.out.some((l) => /GitHub CLI isn't installed\. Download the GitHub CLI \(MIT\).*Go ahead\? \[Y\/n\]/.test(l)), "the question names what will happen");
+  assert.deepEqual(no.installs, []);
+});
+
+test("a Mac without developer tools has Apple's dialog started with --install-missing, and Tailscale's signed package fetched from its own host", async () => {
+  const { h, installs } = lacking("darwin", { gone: ["xcode-select", "tailscale"] });
+  const calls: string[] = [];
+  const inner = h.deps.run;
+  h.deps.run = async (cmd, args, o) => {
+    calls.push(`${cmd} ${args.join(" ")}`);
+    return cmd === "/usr/bin/xcode-select" && args[0] === "--install" ? ok() : cmd === "/usr/sbin/pkgutil" ? ok("Package \"x\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Notarization: trusted by the Apple notary service\n   Certificate Chain:\n    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n") : cmd === "/usr/bin/open" ? ok() : inner(cmd, args, o);
+  };
+  h.deps.deps = { ...h.deps.deps, run: h.deps.run };
+  await setupCommand(undefined, { join: "studio", yes: true, installMissing: true, noAgent: true, noOpen: true, json: true, newWorkspace: true, name: "g" }, h.deps);
+  assert.ok(calls.includes("/usr/bin/xcode-select --install"));
+  assert.ok(installs.includes("fetch:https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg"));
+  assert.ok(calls.some((c) => c.startsWith("/usr/bin/open ")));
+});
+
+test("Docker Engine on Linux is offered to a host, and an administrator step is refused with no terminal even with --yes", async () => {
+  const { h, installs } = lacking("linux", { tty: false, gone: ["docker"] });
+  await setupCommand(undefined, { host: true, yes: true, installMissing: true, newWorkspace: true, name: "g", config: h.config, noOpen: true, json: true, noAgent: true }, h.deps);
+  assert.deepEqual(installs, [], "nothing was fetched: sudo needs a terminal");
+  assert.match(h.say(), /needs administrator rights/);
 });

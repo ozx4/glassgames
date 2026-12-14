@@ -1,6 +1,8 @@
 // The coding agents the workspace can start, and how each one takes its "bypass permissions" setting.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
+import { agentPathDirs, DEP_IDS, DEPS, find, type DepId, type DepsEnv } from "../deps.ts";
 
 export interface AgentSpec {
   name: string;
@@ -36,10 +38,34 @@ export const SHELL_SPEC: AgentSpec = { name: "none", label: "Shell", bin: shell(
 /** The hub's MCP server as a Claude Code --mcp-config value. */
 export const hubMcpConfig = (node: string, cli: string | undefined, config?: string, game?: string): string => JSON.stringify({ mcpServers: { "glassgames": { command: node, args: [...(cli ? [cli] : []), "mcp", ...(config ? ["--config", config] : []), ...(game ? ["--game", game] : [])] } } });
 
+/** The dependency an agent's program is (claude, codex, gemini, opencode, agy as antigravity, hermes), if it is one. */
+const depOf = (bin: string): DepId | undefined => DEP_IDS.find((i) => DEPS[i].bin === bin);
+
+const realEnv = (): Pick<DepsEnv, "platform" | "arch" | "home" | "env" | "exists"> => ({ platform: process.platform, arch: process.arch, home: process.env.HOME ?? "", env: process.env, exists: fs.existsSync });
+
+/** On the PATH, or where GlassGames and the vendors' installers put it (~/.local/bin, GlassGames' tools folder): the pane finds an agent it installed itself. */
 export function onPath(cmd: string): boolean {
   if (!cmd) return false;
   if (cmd.includes("/")) return fs.existsSync(cmd);
-  return spawnSync("sh", ["-c", 'command -v "$1"', "sh", cmd], { stdio: "ignore" }).status === 0;
+  if (spawnSync("sh", ["-c", 'command -v "$1"', "sh", cmd], { stdio: "ignore" }).status === 0) return true;
+  const id = depOf(cmd);
+  return id !== undefined && find(id, realEnv()) !== undefined;
+}
+
+/**
+ * The command to start an agent that is installed where the PATH doesn't reach (a managed Codex, Gemini CLI with its own
+ * Node, a vendor's ~/.local/bin): its absolute path, and a PATH that has the folder it needs.
+ */
+export function resolveLaunch(l: { argv: string[]; env?: Record<string, string> }, e: Pick<DepsEnv, "platform" | "arch" | "home" | "env" | "exists"> = realEnv()): { argv: string[]; env?: Record<string, string> } {
+  const id = depOf(l.argv[0]);
+  const p = id ? find(id, e) : undefined;
+  if (!id || !p) return l;
+  const sep = e.platform === "win32" ? ";" : ":";
+  // The pinned Node an agent needs goes first (only Gemini has one: its scripts say `env node`). The agent's own folder
+  // (~/.local/bin, ~/.opencode/bin, node_modules/.bin) goes LAST, so nothing in it can stand in for a system tool such as git or ssh.
+  const first = agentPathDirs(id, e);
+  const path_ = [...first, ...(e.env.PATH ? [e.env.PATH] : []), path.dirname(p)].join(sep);
+  return { argv: [p, ...l.argv.slice(1)], env: { ...l.env, PATH: path_ } };
 }
 
 export interface Choice {

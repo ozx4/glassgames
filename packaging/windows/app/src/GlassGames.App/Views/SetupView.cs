@@ -504,16 +504,24 @@ internal sealed class SetupView
         sub.Margin = new Thickness(14, 0, 14, 0);
         s.Children.Add(sub);
         foreach (var t in _m.MissingTools) s.Children.Add(ToolRow(t));
+        if (_m.ToolNote is { Length: > 0 } note)
+        {
+            var n = G.Text(note, 11.5, G.Ink3, wrap: true);
+            n.Margin = new Thickness(14, 0, 14, 0);
+            s.Children.Add(n);
+        }
         return G.Raised(s, 14);
     }
 
-    private static FrameworkElement ToolRow(Tool t)
+    private FrameworkElement ToolRow(Tool t)
     {
         var name = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { G.Text(t.Name, 13, G.Ink, semibold: true), G.Capsule(t.NeedText, G.Ink3, null, G.Br(0xffffff, 0.1), 10.5) } };
         var texts = Parts.VStack(1, name, G.Text(t.Does, 11.5, G.Ink3));
         texts.VerticalAlignment = VerticalAlignment.Center;
         texts.Margin = new Thickness(12, 0, 0, 0);
-        FrameworkElement key = t.Get is { } url ? G.Key("Get", () => Opener.Url(url), G.KeyKind.Compact) : new Border();
+        // Tailscale is installed by ggd, from the person's press: the vendor's signed installer and Windows' one prompt (UAC).
+        FrameworkElement key = t.Id == "tailscale" && !t.Found ? G.Key(_m.InstallingTool ? "Installing…" : "Install", () => _ = _m.InstallToolAsync("tailscale"), G.KeyKind.Compact)
+            : t.Get is { } url ? G.Key("Get", () => Opener.Url(url), G.KeyKind.Compact) : new Border();
         var g = Parts.Cols("auto * auto", Parts.StatusMark(t.Found ? "done" : t.Need == Tool.Needs.Optional ? "skipped" : "needed"), texts, key);
         g.Margin = new Thickness(14, 7, 14, 7);
         return g;

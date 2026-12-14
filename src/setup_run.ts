@@ -11,6 +11,8 @@ export interface SetupRunOptions {
   inherit?: boolean;
   /** Text for the program's input. */
   input?: string;
+  /** Environment variables added to this process's own (never a secret). */
+  env?: Record<string, string | undefined>;
 }
 
 export type SetupRun = (cmd: string, args: string[], o?: SetupRunOptions) => Promise<RunResult>;
@@ -27,12 +29,29 @@ export const realSetupRun: SetupRun = (name, args, o = {}) =>
     const cmd = name === "git" ? gitBin() : name === "gh" ? ghBin() : name;
     const gone = (e: Error): void => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" });
     if (o.inherit) {
-      const c = spawn(cmd, args, { stdio: "inherit" });
-      c.on("error", gone);
-      c.on("exit", (code) => resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}`, ...(code !== null ? { code } : {}) }));
+      const c = spawn(cmd, args, { stdio: "inherit", ...(o.env ? { env: { ...process.env, ...o.env } } : {}) });
+      // A deadline that holds, in the terminal's own group (a detached child would lose the terminal, and sudo its password prompt):
+      // SIGTERM when it passes, SIGKILL ten seconds later, and the answer says it timed out.
+      let timedOut = false;
+      let hard: NodeJS.Timeout | undefined;
+      const term = o.timeoutMs === undefined ? undefined : setTimeout(() => {
+        timedOut = true;
+        c.kill("SIGTERM");
+        hard = setTimeout(() => c.kill("SIGKILL"), 10_000);
+        hard.unref();
+        // Don't wait for a program that ignores both: the caller gets its answer now.
+        resolve({ ok: false, out: "", err: `timed out after ${Math.round((o.timeoutMs ?? 0) / 1000)} seconds and was ended`, timedOut: true });
+      }, o.timeoutMs);
+      term?.unref();
+      c.on("error", (e) => (clearTimeout(term), gone(e)));
+      c.on("exit", (code) => {
+        clearTimeout(term);
+        clearTimeout(hard);
+        if (!timedOut) resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}`, ...(code !== null ? { code } : {}) });
+      });
       return;
     }
-    const c = execFile(cmd, args, { windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 30_000, maxBuffer: 8 << 20 }, (err, stdout, stderr) =>
+    const c = execFile(cmd, args, { windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 30_000, maxBuffer: 8 << 20, ...(o.env ? { env: { ...process.env, ...o.env } } : {}) }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}), ...exitCode(err) }),
     );
     if (o.input !== undefined) {

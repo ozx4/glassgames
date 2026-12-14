@@ -72,7 +72,7 @@ final class SetupModel {
     var tools: [Tool] = []
 
     // Host: the GitHub choice
-    enum GitHubState { case unknown, missing, signedOut, signingIn, ready }
+    enum GitHubState { case unknown, fetching, missing, signedOut, signingIn, ready }
     var gh: GitHubState = .unknown
     var ghCode: String?
     var ghRepos: [GHRepo] = []
@@ -118,6 +118,20 @@ final class SetupModel {
         tools.filter { !$0.found && ($0.need == .required || ($0.need == .host && a.side != .join)) }
     }
 
+    /// What ggd said when it started installing a missing program (where to look next).
+    var toolNote: String?
+    /// The program ggd is installing for the person's click now (git: Apple's dialog; Tailscale: its signed installer).
+    var installingTool: String?
+
+    /// The person pressed Install on a missing program: `ggd deps install ID --yes`, whose --yes is that press.
+    func installTool(_ id: String) async {
+        guard !fake, installingTool == nil, ["git", "tailscale"].contains(id) else { return }
+        installingTool = id
+        toolNote = nil
+        defer { installingTool = nil }
+        let r = await Deps.install(id)
+        toolNote = r.message.isEmpty ? nil : r.message
+    }
     /// Setting up waits for a missing program to be installed (it looks again every few seconds).
     var waitingForTools = false
     /// What the studio's engine is doing now (its programs downloading, its VM starting), from setup's own lines.
@@ -223,7 +237,14 @@ final class SetupModel {
     /// Looks at the GitHub CLI: installed, signed in, and then the person's repos.
     func checkGitHub() async {
         guard !fake, gh != .signingIn else { return }
-        guard GitHubCLI.path != nil else { gh = .missing; return }
+        if GitHubCLI.path == nil {
+            // Choosing a GitHub game is the yes: ggd fetches the pinned GitHub CLI itself (no browser, no installer, no password).
+            gh = .fetching
+            ghNote = nil
+            let r = await Deps.install("gh")
+            if let p = r.path { GitHubCLI.managed = p }
+            if GitHubCLI.path == nil { gh = .missing; ghNote = r.message; return }
+        }
         if await GitHubCLI.signedIn() {
             gh = .ready
             if ghRepos.isEmpty { await loadRepos() }
@@ -408,6 +429,8 @@ final class SetupModel {
         if !missingTools.isEmpty {
             waitingForTools = true
             defer { waitingForTools = false }
+            // Nothing is installed here by itself: each missing program has its own Install button (the person's click is the yes),
+            // and this waits, looking again every few seconds, for it to be there.
             while !missingTools.isEmpty {
                 try? await Task.sleep(for: .seconds(3))
                 guard step == .run else { return }

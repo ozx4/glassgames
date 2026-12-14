@@ -26,9 +26,10 @@ import { loadConfig, type HubConfig } from "./config.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
 import { gameOf } from "./host_core.ts";
-import { hostDir, readState, recordMirror, withStateLock, writePrivate, writeState } from "./host_state.ts";
+import { ensureDir, hostDir, readState, recordMirror, withStateLock, writePrivate, writeState } from "./host_state.ts";
 import { logToFile } from "./logfile.ts";
-import { restrictToUser } from "./private.ts";
+import { restrictToUser, type AclOptions } from "./private.ts";
+import { powershellExe } from "./winsys.ts";
 import { applyPush, oneAtATime, parseUpdates, sweepIncoming, syncServed, watchShared, type Update } from "./shared_repo.ts";
 import { BuildTime, type Estimate, type EstimateInput, type Estimator } from "./project/buildtime.ts";
 import { GitHubCli, type GitHubProvider, type Thread, type ThreadDetail } from "./project/github.ts";
@@ -142,7 +143,7 @@ export function createBridge(deps: BridgeDeps): http.Server {
 
   const server = http.createServer(async (req, res) => {
     const send = (status: number, v: unknown) => {
-      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", [BRIDGE_HEADER]: "1" });
       res.end(JSON.stringify(v));
     };
     try {
@@ -376,7 +377,7 @@ export const TOAST_SCRIPT = [
 /** What runs a toast: the program, its arguments (all fixed) and the environment that carries the text. */
 export function toastCommand(text: string, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
   return {
-    file: "powershell.exe",
+    file: powershellExe(env),
     args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", Buffer.from(TOAST_SCRIPT, "utf16le").toString("base64")],
     env: { ...env, GLASSGAMES_TOAST_TEXT: text.replace(/\0/g, "").slice(0, 600) },
   };
@@ -393,13 +394,27 @@ export function notifyHost(text: string, o: { platform?: NodeJS.Platform; exec?:
   }
 }
 
+/** On every answer: what `ggd bridge status` looks for, to tell this bridge from another program that took the port (it carries no secret). */
+export const BRIDGE_HEADER = "x-glassgames-bridge";
+
+/**
+ * The token file the container holds, made once. On Windows its folder is locked to the user first (what is made in it
+ * inherits that), so the file never exists with anyone else's access, not even between being made and being locked.
+ */
+export function makeTokenFile(tokenFile: string, acl: AclOptions = {}): void {
+  if ((acl.platform ?? process.platform) === "win32") ensureDir(path.dirname(tokenFile), acl);
+  if (fs.existsSync(tokenFile)) return;
+  fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
+  writePrivate(tokenFile, crypto.randomBytes(32).toString("base64url"), acl); // 0600, or locked to the user's account on Windows
+}
+
 /** The socket file of a `unix:/path` bridge address, or undefined for an http one. */
 export const socketOf = (url: string): string | undefined => (url.startsWith("unix:") ? url.slice("unix:".length) : undefined);
 
 const MAX_ANSWER = 32 << 20;
 
 /** One POST to the bridge: `http://host:port`, or `unix:/path` (a Linux host, where a container can't reach loopback). */
-export function post(url: string, what: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<{ status: number; body: string }> {
+export function post(url: string, what: string, headers: Record<string, string>, body: string, timeoutMs: number): Promise<{ status: number; body: string; headers?: http.IncomingHttpHeaders }> {
   const socketPath = socketOf(url);
   const where = socketPath ? { socketPath, path: what } : (() => {
     const u = new URL(what, `${url}/`);
@@ -414,7 +429,7 @@ export function post(url: string, what: string, headers: Record<string, string>,
         if (size > MAX_ANSWER) req.destroy(new Error("the bridge's answer is too big"));
         else parts.push(b);
       });
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8") }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(parts).toString("utf8"), headers: res.headers }));
       res.on("error", reject);
     });
     req.on("timeout", () => req.destroy(new Error("the bridge didn't answer in time")));
@@ -631,9 +646,11 @@ if (import.meta.main) {
   }
   // The token the container holds: made once, kept in a file only the owner can read.
   const tokenFile = flag("--token-file") ?? path.join(cfg.dataDir, "bridge.token");
-  if (!fs.existsSync(tokenFile)) {
-    fs.mkdirSync(path.dirname(tokenFile), { recursive: true, mode: 0o700 });
-    writePrivate(tokenFile, crypto.randomBytes(32).toString("base64url")); // 0600, or locked to the user's account on Windows
+  try {
+    makeTokenFile(tokenFile);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
   }
   // A token file a crash left empty would let "Bearer " in; one others can read isn't a secret.
   const token = fs.readFileSync(tokenFile, "utf8").trim();

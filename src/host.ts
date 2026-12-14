@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
-import { ensure as ensureService, linuxSocket, mirrorRoot, probe, type Probe } from "./bridge_service.ts";
+import { ensure as ensureService, linuxSocket, mirrorRoot, PORT_BUSY, probe, type Probe } from "./bridge_service.ts";
 import { loadConfig, parseConfig, type HubConfig } from "./config.ts";
 import {
   buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
@@ -235,7 +235,10 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   const ensured = await d.service.ensure({ config: o.config, game: game.name });
   if (ensured === "installed") d.out("Installed the GlassGames service (the bridge).");
   const bridge = await waitFor(d, d.wait.service, async () => (await d.service.probe()).answers);
-  if (!bridge) throw new Error(`the bridge isn't answering (${(await d.service.probe()).logs})`);
+  if (!bridge) {
+    const p = await d.service.probe();
+    throw new Error(p.foreign ? `the bridge can't start: ${PORT_BUSY(p.where)}` : `the bridge isn't answering (${p.logs})`);
+  }
   const tokenFile = path.join(cfg.dataDir, "bridge.token");
   if (!(await waitFor(d, d.wait.service, async () => fs.existsSync(tokenFile)))) throw new Error(`the bridge hasn't made its token (${tokenFile})`);
 
@@ -332,7 +335,7 @@ async function signIn(d: HostDeps, o: HostOptions): Promise<void> {
     if (url && url !== shown) {
       shown = url;
       d.out(`Sign the studio's machine in to your tailnet: ${url}`);
-      if (d.tty && !o.noOpen) await d.run(...openCommand(d.platform, url));
+      if (d.tty && !o.noOpen) await d.run(...openCommand(d.platform, url, d.env));
     }
     if (d.now() >= until) {
       d.out(`Still waiting for the sign-in after ${Math.round(d.wait.login / 1000)} seconds: ggd host up carries on from here (or ggd host status).`);

@@ -21,6 +21,7 @@ internal sealed class MainWindow : Window
     private readonly SetupModel _setup = App.Setup;
     private readonly ManageModel _manage = App.Manage;
     private readonly UpgradeModel _upgrade = App.Upgrade;
+    private readonly GlassGames.Updates.UpdateModel _updates = App.Updates;
     private readonly Grid _root = new();
     private readonly Grid _host = new();
     private readonly PurchaseHost _purchase;
@@ -40,7 +41,7 @@ internal sealed class MainWindow : Window
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _purchase = new PurchaseHost(_upgrade);
         _foot = new EngineFoot(_upgrade);
-        _manageView = new ManageView(_manage, _setup, _upgrade, _foot);
+        _manageView = new ManageView(_manage, _setup, _upgrade, _foot, _updates);
         _setupView = new SetupView(_setup);
 
         ExtendsContentIntoTitleBar = true;
@@ -76,6 +77,7 @@ internal sealed class MainWindow : Window
         _setup.Changed += Schedule;
         _setup.Edited += () => _setupView.Live();
         _manage.Changed += Schedule;
+        _updates.Changed += Schedule;
         _upgrade.Changed += () => { _purchase.Update(); Schedule(); };
         _setup.ChooseFolder = ChooseFolderAsync;
 
@@ -102,8 +104,24 @@ internal sealed class MainWindow : Window
         if (Mode.Fake && !Mode.Snapshot || Mode.Snapshot) await _setup.ArriveAsync();
         else await _setup.ArriveAsync();
         if (!Mode.Fake) _ = _upgrade.MaintainAsync(CancellationToken.None);
+        if (Mode.Fake) _updates.Seed(GgEnv.NonEmpty("GG_UPDATE")); else _ = MaintainUpdatesAsync();
         if (App.Snapshot is { } spec) await TakeAsync(spec);
     }
+
+    /// <summary>At launch and every six hours: look (ggd keeps it to once a day, and none when the setting is off), and install by itself only when the person asked and nobody is connected.</summary>
+    private async Task MaintainUpdatesAsync()
+    {
+        await _updates.LoadSettingsAsync();
+        while (true)
+        {
+            await _updates.LookAsync(false);
+            if (_updates.State == GlassGames.Updates.UpdateState.Available && _updates.Settings is { AutoCheck: true, AutoInstall: true })
+                await _updates.UpdateAsync(CantSelfUpdate(), auto: true);
+            await Task.Delay(TimeSpan.FromHours(6));
+        }
+    }
+
+    private static string? CantSelfUpdate() => GlassGames.Updates.UpdateInstaller.CantSelfUpdate(Environment.ProcessPath ?? "", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
 
     private async Task TakeAsync(SnapshotSpec spec)
     {

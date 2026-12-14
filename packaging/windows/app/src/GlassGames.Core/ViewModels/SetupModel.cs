@@ -140,7 +140,8 @@ public sealed class SetupModel
     public bool OpenWhenInstalledShown => Fake ? _openWhenFake : OpenWhenInstalled;
 
     /// <summary>ggd is installed when there's none in its place, or one that isn't this app's.</summary>
-    public bool NeedsInstall => InstalledVersion is null || (BundledVersion is not null && InstalledVersion != BundledVersion);
+    /// <summary>No ggd, or one older than this app's. A newer one (the person ran <c>ggd update</c>) is left alone.</summary>
+    public bool NeedsInstall => GlassGames.Updates.UpdateInstaller.BundledIsNewer(BundledVersion, InstalledVersion);
 
     public IEnumerable<Tool> MissingTools =>
         Tools.Where(t => !t.Found && (t.Need == Tool.Needs.Required || (t.Need == Tool.Needs.Host && A.Side != Side.Join)));

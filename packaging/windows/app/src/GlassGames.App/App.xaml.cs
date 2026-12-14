@@ -14,6 +14,22 @@ public partial class App : Application
     public static SetupModel Setup { get; } = new(Settings);
     public static ManageModel Manage { get; } = new();
     public static UpgradeModel Upgrade { get; } = new(Settings);
+    public static GlassGames.Updates.UpdateModel Updates { get; } = new(new GlassGames.Updates.UpdateEngine(), StartInstaller);
+
+    /// <summary>Runs the verified MSI as a quiet per-user major upgrade (no UAC), then reopens this app, and gets out of its way.</summary>
+    private static bool StartInstaller(string msi)
+    {
+        var sys = Environment.SystemDirectory;
+        var line = GlassGames.Updates.UpdateInstaller.UpgradeLine(Path.Combine(sys, "cmd.exe"), Path.Combine(sys, "msiexec.exe"), msi, Environment.ProcessPath ?? "", Installer.Bundled ?? Installer.Installed);
+        if (line is null) return false;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(line.Value.File, line.Value.Arguments) { UseShellExecute = false, CreateNoWindow = true });
+        }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        Environment.Exit(0);
+        return true;
+    }
 
     private readonly string? _link;
     private MainWindow? _window;

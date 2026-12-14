@@ -260,7 +260,8 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
    packaged `ggd` hosts the studio with no checkout, no registry and no published image. The image is labelled with
    that hash. When the code in `ggd` is newer than the code in the running studio, `ggd host status` says "the studio
    runs older GlassGames code: ggd host up updates it", and so does `ggd setup` (its `host-up` step is needed again):
-   re-running setup, or the installer, updates the studio.
+   re-running setup, or the installer, updates the studio. `ggd update` does it without a reinstall: it replaces ggd, then rebuilds the
+   studio (docs/updates.md).
 
 3. **Invite co-devs** with `ggd host invite` (see Invite a co-dev, below), or to the game repo on GitHub and send them [joining.md](joining.md).
 

@@ -107,9 +107,10 @@ final class SetupModel {
     /// No program is run in a snapshot (GG_FAKE=1): the state is set by Snapshot.seed.
     let fake = Env.process["GG_FAKE"] == "1"
 
-    /// ggd is installed when there's none in its place, or one that isn't this app's.
+    /// ggd needs installing when there's none in its place, or one older than this app's. A newer one (the person ran
+    /// `ggd update`) is left alone: the app never puts ggd back.
     var needsInstall: Bool {
-        installedVersion == nil || (bundledVersion != nil && installedVersion != bundledVersion)
+        installedVersion == nil || SemVer.bundledIsNewer(bundled: bundledVersion, installed: installedVersion)
     }
 
     /// The programs the chosen side can't do without and this Mac doesn't have: the one thing setup waits on a person for,
@@ -331,6 +332,12 @@ final class SetupModel {
         if fake { return }
         bundledVersion = await Installer.bundledVersion()
         installedVersion = await Engine.version()
+        // The app was just updated: its ggd is newer than the one in ~/.local/bin. Put it there (never sudo, and never an
+        // older one over a newer), and start the bridge service again so it runs it.
+        if installedVersion != nil, SemVer.bundledIsNewer(bundled: bundledVersion, installed: installedVersion), (try? Installer.install()) != nil {
+            installedVersion = await Engine.version()
+            _ = await Runner.run(Installer.installed.path, ["bridge", "restart"])
+        }
         tools = Tool.look(side: a.side)
         guard installedVersion != nil, a.side != nil, a.side == .join || gameOK, let r = try? await Engine.status(answerFlags) else { return }
         report = r

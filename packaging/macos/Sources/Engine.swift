@@ -702,6 +702,10 @@ enum EngineLicense {
 
     /// The key text in use: the development override, else the one built in.
     static var keyText: String {
+        // A build with the store's real key trusts only that key: the environment can stand in for it only in a
+        // development build that has none (found in review: anyone who could set the app's environment could have made a
+        // release trust a key of their own).
+        if !productionKey.isEmpty { return productionKey }
         if let k = Env.process["GG_LICENSE_PUBKEY"], !k.isEmpty { return k }
         return productionKey
     }

@@ -7,8 +7,10 @@
 # signs with), or a key in AWS KMS (AWS) with its certificate chain in a file. Settings: packaging/signing.env.example.
 # Secrets are handed to jsign as file:PATH, never on its command line.
 #
-# eSigner signatures may count against the SSL.com plan, so a real ESIGNER run also needs --paid-ok: sign release
-# candidates and releases only.
+# eSigner signatures count against the SSL.com plan, so a real ESIGNER run also needs --paid-ok, and only a cut release is
+# signed (Drycraf, 2026-12-14): release candidates, betas and test builds ship unsigned. The signing machines' jsign refuses
+# an eSigner run that doesn't name its release (ESIGNER_RELEASE), so this script names it from package.json, and stops when
+# that version is a pre-release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . packaging/lib.sh
@@ -20,6 +22,16 @@ case "$store" in
     need GGD_WIN_ALIAS_FILE; [ -z "${GGD_WIN_ALIAS_FILE:-}" ] || [ -f "$GGD_WIN_ALIAS_FILE" ] || { echo "error: GGD_WIN_ALIAS_FILE names no file" >&2; exit 2; }
     need_file GGD_WIN_STOREPASS_FILE GGD_WIN_KEYPASS_FILE
     if [ "$APPLY" = 1 ] && [ "$PAID_OK" != 1 ]; then echo "error: eSigner signatures may cost on the SSL.com plan: add --paid-ok to sign for real" >&2; exit 2; fi
+    version=$(node -p 'require("./package.json").version')
+    case "$version" in
+      *-*)
+        if [ "$APPLY" = 1 ]; then echo "error: $version is a pre-release: only a cut release is signed, so it ships unsigned" >&2; exit 2; fi
+        echo "[dry run] note: $version is a pre-release, which is never signed" ;;
+    esac
+    if [ -n "${ESIGNER_RELEASE:-}" ] && [ "${ESIGNER_RELEASE#v}" != "$version" ]; then
+      echo "error: ESIGNER_RELEASE=$ESIGNER_RELEASE but package.json is $version" >&2; exit 2
+    fi
+    export ESIGNER_RELEASE=$version
     ;;
   AWS) need GGD_WIN_CERTFILE; [ -n "${GGD_WIN_ALIAS:-}" ] || need GGD_WIN_ALIAS_FILE ;;
   "") ;;

@@ -22,30 +22,24 @@ import { find as findDep } from "./deps.ts";
 import { withLock } from "./lock.ts";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
 import { tarProgram, toolsRoot } from "./tools.ts";
+import { compareVersions, PRODUCTION as BASE_TRUST, platformCheck, Refused, verifySignature, type Exec, type Trust as BaseTrust } from "./update.ts";
 import { powershellExe } from "./winsys.ts";
+
+// The release key, the Apple team, the Authenticode signer check, the semver order and the platform checks are the ones
+// `ggd update` uses (src/update.ts): one definition of each. Re-exported so callers and tests find them here too.
+export { compareVersions, Refused, RELEASE_KEY_PEM, signerMatches } from "./update.ts";
 
 // ---------- what is trusted ----------
 
-export interface Trust {
-  /** The release key, PEM (a P-256 SubjectPublicKeyInfo). */
-  readonly keyPem: string;
-  readonly appleTeam: string;
-  readonly winSigner: string;
+/** update.ts's Trust (release key, Apple team, Windows signer) plus the engine's own policy switch. */
+export interface Trust extends BaseTrust {
   /** Production: a Mac or Windows build must carry its platform signature. Test mode relaxes it. */
   readonly requirePlatformSignature: boolean;
 }
 
-export const RELEASE_KEY_PEM = `-----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvUTsbm4pNMfY5vecZroVGX1IBTHv
-UAmtkFt4xHPe+FbCkjarCulCI08wnhBTszfozG3WN4k4abmYqjOSBk0eSw==
------END PUBLIC KEY-----
-`;
-export const PRODUCTION: Trust = Object.freeze({ keyPem: RELEASE_KEY_PEM, appleTeam: "VL2TD4J8XF", winSigner: "Drycraf Inc.", requirePlatformSignature: true });
+export const PRODUCTION: Trust = Object.freeze({ ...BASE_TRUST, requirePlatformSignature: true });
 export const PRODUCTION_STORE = "https://glassgames.dev";
 const LOOPBACK = /^(127\.0\.0\.1|localhost|\[::1\])$/;
-
-/** Why something was refused: the message says what was wrong and that nothing was changed. */
-export class Refused extends Error {}
 
 // ---------- the manifest ----------
 
@@ -61,8 +55,20 @@ export interface Manifest {
   v: 1;
   product: "glassgames-engine";
   version: string;
+  /** Epoch seconds the release signer stamped the manifest (bundle.ts sign). */
+  issuedAt: number;
+  /** Versions below this are refused, even on a fresh install: how a bad release is retired. */
+  minVersion: string;
   platforms: Partial<Record<PlatformId, BundleEntry>>;
 }
+
+/**
+ * How stale a manifest may be. The signer re-stamps `issuedAt` whenever it signs (engine/package/README.md: at least every
+ * month); ggd refuses a manifest older than this, so a store can't be made to serve an old signed manifest forever, and one dated
+ * in the future (a clock set far ahead of the signer's) by more than a day.
+ */
+export const MAX_MANIFEST_AGE_SEC = 90 * 86_400;
+const SKEW_SEC = 86_400;
 
 export function platformId(platform: NodeJS.Platform, arch: string): PlatformId {
   const a = arch === "arm64" ? "arm64" : arch === "x64" ? "x64" : undefined;
@@ -76,22 +82,6 @@ export function platformId(platform: NodeJS.Platform, arch: string): PlatformId 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-/** -1, 0, 1; undefined when either is not a version. A pre-release sorts before its release. */
-export function compareVersions(a: string, b: string): -1 | 0 | 1 | undefined {
-  if (!VERSION.test(a) || !VERSION.test(b)) return undefined;
-  const split = (v: string): [number[], string] => {
-    const i = v.indexOf("-");
-    return [(i < 0 ? v : v.slice(0, i)).split(".").map(Number), i < 0 ? "" : v.slice(i + 1)];
-  };
-  const [na, pa] = split(a);
-  const [nb, pb] = split(b);
-  for (let i = 0; i < 3; i++) if (na[i] !== nb[i]) return na[i] < nb[i] ? -1 : 1;
-  if (pa === pb) return 0;
-  if (!pa) return 1;
-  if (!pb) return -1;
-  return pa < pb ? -1 : 1;
-}
-
 /** The signature must verify over the exact manifest text; only then is it parsed. Throws Refused. */
 export function verifyManifest(trust: Trust, envelope: unknown): Manifest {
   const env = envelope as { manifest?: unknown; signature?: unknown } | null;
@@ -102,7 +92,7 @@ export function verifyManifest(trust: Trust, envelope: unknown): Manifest {
   try {
     const key = crypto.createPublicKey(trust.keyPem);
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error("not P-256");
-    ok = crypto.verify("sha256", Buffer.from(env.manifest, "utf8"), key, Buffer.from(env.signature, "base64"));
+    ok = verifySignature(Buffer.from(env.manifest, "utf8"), Buffer.from(env.signature, "base64"), trust.keyPem);
   } catch {
     ok = false;
   }
@@ -113,8 +103,9 @@ export function verifyManifest(trust: Trust, envelope: unknown): Manifest {
   } catch {
     throw new Refused("REFUSED: the signed manifest isn't JSON. Nothing was installed.");
   }
-  if (j?.v !== 1 || j.product !== "glassgames-engine" || typeof j.version !== "string" || !VERSION.test(j.version) || typeof j.platforms !== "object" || !j.platforms) {
-    throw new Refused("REFUSED: the signed manifest isn't an engine manifest this ggd understands. Nothing was installed.");
+  if (j?.v !== 1 || j.product !== "glassgames-engine" || typeof j.version !== "string" || !VERSION.test(j.version) || typeof j.platforms !== "object" || !j.platforms ||
+      !Number.isInteger(j.issuedAt) || j.issuedAt <= 0 || typeof j.minVersion !== "string" || !VERSION.test(j.minVersion)) {
+    throw new Refused("REFUSED: the signed manifest isn't an engine manifest this ggd understands (it needs issuedAt and minVersion). Nothing was installed.");
   }
   const platforms: Manifest["platforms"] = {};
   for (const [p, e] of Object.entries<any>(j.platforms)) {
@@ -124,7 +115,33 @@ export function verifyManifest(trust: Trust, envelope: unknown): Manifest {
     if (bad) throw new Refused(`REFUSED: the signed manifest's entry for ${p} is malformed. Nothing was installed.`);
     platforms[p as PlatformId] = { file: e.file, size: e.size, sha256: e.sha256, exe: e.exe, platformSignature: e.platformSignature };
   }
-  return { v: 1, product: "glassgames-engine", version: j.version, platforms };
+  const m: Manifest = { v: 1, product: "glassgames-engine", version: j.version, issuedAt: j.issuedAt, minVersion: j.minVersion, platforms };
+  if (compareVersions(m.version, m.minVersion) === -1) throw new Refused("REFUSED: the signed manifest names a version below its own minimum. Nothing was installed.");
+  return m;
+}
+
+/** What this computer has seen of the signer's manifests: kept outside the engine folder, so remove and a fresh install don't forget it. */
+export interface Seen {
+  version: string;
+  issuedAt: number;
+  minVersion: string;
+}
+
+/**
+ * Freshness: not older than the policy allows, not from the future, not older than one already seen (a replayed manifest), not a
+ * version below the highest minVersion seen (or its own). Returns the new high-water mark.
+ */
+export function checkFresh(m: Manifest, seen: Seen | undefined, nowSec: number): Seen {
+  if (m.issuedAt > nowSec + SKEW_SEC) throw new Refused("REFUSED: the manifest is dated in the future (check this computer's clock). Nothing was installed.");
+  if (nowSec - m.issuedAt > MAX_MANIFEST_AGE_SEC) throw new Refused("REFUSED: the manifest is more than 90 days old: the store is serving a stale release list. Nothing was installed.");
+  if (seen) {
+    if (m.issuedAt < seen.issuedAt) throw new Refused("REFUSED: the manifest is older than one this computer has already seen: a replayed old manifest. Nothing was installed.");
+    const v = compareVersions(m.version, seen.version);
+    if (v === -1) throw new Refused(`REFUSED: the manifest names ${m.version}, older than ${seen.version}, which this computer has already seen. Nothing was installed.`);
+    if (compareVersions(m.version, seen.minVersion) === -1) throw new Refused(`REFUSED: ${m.version} is below the minimum ${seen.minVersion} this computer has already seen. Nothing was installed.`);
+  }
+  const high = (a: string, b: string) => (compareVersions(a, b) === -1 ? b : a);
+  return { version: seen ? high(m.version, seen.version) : m.version, issuedAt: Math.max(m.issuedAt, seen?.issuedAt ?? 0), minVersion: seen ? high(m.minVersion, seen.minVersion) : m.minVersion };
 }
 
 // ---------- licenses ----------
@@ -207,7 +224,17 @@ export interface StoreCfg {
   base: string;
   trust: Trust;
   testMode: boolean;
+  /** Tests make the deadlines short. */
+  timing?: Partial<Timing>;
 }
+
+/** headersMs: how long the store has to answer with its headers (only that phase is cut off); stallMs: how long a body may go without a byte. */
+export interface Timing {
+  headersMs: number;
+  stallMs: number;
+}
+export const TIMING: Timing = { headersMs: 30_000, stallMs: 60_000 };
+const timing = (cfg: StoreCfg): Timing => ({ ...TIMING, ...cfg.timing });
 
 /** Production, unless GGD_ENGINE_STORE names a loopback store AND a test public key file is given: then TEST MODE. */
 export function storeConfig(env: NodeJS.ProcessEnv, testPubkeyFile: string | undefined, say: (l: string) => void, read: (f: string) => string = (f) => fs.readFileSync(f, "utf8")): StoreCfg {
@@ -244,28 +271,40 @@ async function storeError(r: Response, license: LicenseInfo): Promise<never> {
   throw new Refused(`The store answered ${r.status}${msg ? ` (${msg.slice(0, 120)})` : ""}. Nothing was installed.`);
 }
 
-/** The license as this run will use it: an expired membership is refreshed in memory (the app keeps its own saved copy). */
+/**
+ * One request whose deadline covers only the wait for its headers (and, with `read`, a small body): the timer is cleared as soon as
+ * they arrive, so a long download is never cut off by it. A body is watched by its own stall timer instead.
+ */
+async function request<T = Response>(f: FetchFn, url: string, init: RequestInit, ms: number, read?: (r: Response) => Promise<T>): Promise<Response | T> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(new Error("the store didn't answer in time")), ms);
+  try {
+    const r = await f(url, { ...init, signal: ctl.signal });
+    return read ? await read(r) : r;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The license as this run will use it: an expired membership is refreshed in memory (the app keeps its own saved copy). The license goes in the header only. */
 export async function currentLicense(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, nowSec: number): Promise<LicenseInfo> {
   if (l.kind !== "membership" || l.exp === undefined || l.exp > nowSec) return l;
   try {
-    const r = await f(`${cfg.base}/api/membership/refresh`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ license: l.text }), signal: AbortSignal.timeout(15_000) });
-    if (r.ok) {
-      const fresh = (await r.json()) as { license?: string };
-      if (typeof fresh.license === "string") return describeLicense(fresh.license, l.source);
-    }
+    const fresh = (await request(f, `${cfg.base}/api/membership/refresh`, { method: "POST", headers: { ...auth(l), "Content-Type": "application/json" }, body: "{}", redirect: "error" }, 15_000, async (r) => (r.ok ? ((await r.json()) as { license?: string }) : null))) as { license?: string } | null;
+    if (typeof fresh?.license === "string") return describeLicense(fresh.license, l.source);
   } catch {}
   return l;
 }
 
 export async function fetchManifest(cfg: StoreCfg, f: FetchFn, l: LicenseInfo): Promise<Manifest> {
-  let r: Response;
+  let got: { r: Response; body: unknown };
   try {
-    r = await f(`${cfg.base}/api/engine/manifest`, { headers: auth(l), signal: AbortSignal.timeout(20_000) });
+    got = (await request(f, `${cfg.base}/api/engine/manifest`, { headers: auth(l), redirect: "error" }, 20_000, async (r) => ({ r, body: r.ok ? await r.json().catch(() => null) : null }))) as typeof got;
   } catch (e) {
     throw new Refused(`Can't reach the store (${(e as Error).message}). Nothing was installed.`);
   }
-  if (!r.ok) return storeError(r, l);
-  return verifyManifest(cfg.trust, await r.json().catch(() => null));
+  if (!got.r.ok) return storeError(got.r, l);
+  return verifyManifest(cfg.trust, got.body);
 }
 
 export async function entitlement(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, nowSec: number): Promise<{ ent: Entitlement; manifest?: Manifest }> {
@@ -280,27 +319,36 @@ export async function entitlement(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, now
   }
 }
 
-/** Streams the bundle to `dest`, refusing at once if it runs past the signed size. Follows one redirect, to https (or test loopback), without the license. */
-export async function downloadBundle(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, platform: PlatformId, entry: BundleEntry, dest: string, onProgress?: (done: number, total: number) => void): Promise<string> {
-  const url = `${cfg.base}/api/engine/download?platform=${encodeURIComponent(platform)}`;
-  let r = await f(url, { headers: auth(l), redirect: "manual", signal: AbortSignal.timeout(30_000) }).catch((e) => {
+/**
+ * Streams the bundle to `dest`, refusing at once if it runs past the signed size. The store may redirect (to a presigned link):
+ * each hop must be https (test mode: loopback) and carries no license. Only the wait for headers has a deadline; the body has a
+ * stall timer, so a download of any length works while bytes keep coming. `version` ties the download to the manifest verified.
+ */
+export async function downloadBundle(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, platform: PlatformId, entry: BundleEntry, dest: string, version: string, onProgress?: (done: number, total: number) => void): Promise<string> {
+  const t = timing(cfg);
+  const url = `${cfg.base}/api/engine/download?platform=${encodeURIComponent(platform)}&version=${encodeURIComponent(version)}`;
+  const reach = (e: unknown): never => {
     throw new Refused(`Can't reach the store (${(e as Error).message}). Nothing was installed.`);
-  });
-  if (r.status >= 300 && r.status < 400) {
-    const loc = r.headers.get("location") ?? "";
+  };
+  let r = (await request(f, url, { headers: auth(l), redirect: "manual" }, t.headersMs).catch(reach)) as Response;
+  let hops = 0;
+  while (r.status >= 300 && r.status < 400) {
+    if (++hops > 3) throw new Refused("REFUSED: too many redirects from the store. Nothing was installed.");
     let u: URL;
     try {
-      u = new URL(loc, cfg.base);
+      u = new URL(r.headers.get("location") ?? "", cfg.base);
     } catch {
       throw new Refused("The store sent a bad redirect. Nothing was installed.");
     }
     const okScheme = u.protocol === "https:" || (cfg.testMode && u.protocol === "http:" && LOOPBACK.test(u.hostname));
     if (!okScheme || u.username || u.password) throw new Refused("REFUSED: the store redirected the download somewhere that isn't https. Nothing was installed.");
-    r = await f(u.toString(), { redirect: "error", signal: AbortSignal.timeout(30_000) }).catch((e) => {
-      throw new Refused(`The download failed (${(e as Error).message}). Nothing was installed.`);
-    });
+    r = (await request(f, u.toString(), { redirect: "manual" }, t.headersMs).catch(reach)) as Response;
   }
-  if (!r.ok || !r.body) return storeError(r, l);
+  if (!r.ok || !r.body) {
+    if (hops > 0) throw new Refused(`REFUSED: the download link was refused (${r.status}; presigned links last a minute: try again). Nothing was installed.`);
+    if (r.status === 409) throw new Refused("The store's release changed while this ran: run it again. Nothing was installed.");
+    return storeError(r, l);
+  }
   const hash = crypto.createHash("sha256");
   let n = 0;
   const out = fs.createWriteStream(dest, { mode: 0o600 });
@@ -308,7 +356,7 @@ export async function downloadBundle(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, 
   let stalled: NodeJS.Timeout | undefined;
   const arm = () => {
     clearTimeout(stalled);
-    stalled = setTimeout(() => body.destroy(new Error("the download stalled")), 60_000);
+    stalled = setTimeout(() => body.destroy(new Error("the download stalled")), t.stallMs);
   };
   arm();
   body.on("data", (c: Buffer) => {
@@ -358,28 +406,21 @@ function walkPlain(dir: string): void {
   }
 }
 
-export const macRequirement = (team: string): string => `=anchor apple generic and certificate leaf[subject.OU] = "${team}" and notarized`;
-const AUTHENTICODE = "$s = Get-AuthenticodeSignature -LiteralPath $env:GG_VERIFY_EXE; if ($s.Status -ne 'Valid') { Write-Output ('status ' + $s.Status); exit 3 }; Write-Output $s.SignerCertificate.Subject";
+/** SetupRun as update.ts's Exec. */
+const toExec = (run: SetupRun): Exec => async (cmd, args, o) => {
+  const r = await run(cmd, args, { timeoutMs: o?.timeoutMs ?? 120_000, ...(o?.env ? { env: o.env as Record<string, string | undefined> } : {}) });
+  return { code: r.ok ? 0 : (r.code ?? 1), out: r.out, err: r.err };
+};
 
-export function signerMatches(subject: string, signer: string): boolean {
-  const esc = signer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|, )(?:CN|O)=("?)${esc}\\1(?:,|$)`).test(subject.trim());
-}
-
-/** The executable's own platform signature, when the manifest says it has one. Throws Refused. */
+/** The executable's own platform signature, when the manifest says it has one: update.ts's checks (Developer ID and notarization; Authenticode by Drycraf). Throws Refused. */
 export async function checkPlatformSignature(o: { entry: BundleEntry; exe: string; platform: PlatformId; trust: Trust; run: SetupRun; env: NodeJS.ProcessEnv }): Promise<void> {
-  const need = o.trust.requirePlatformSignature && o.platform !== "linux-x64" && o.platform !== "linux-arm64";
+  const need = o.trust.requirePlatformSignature && !o.platform.startsWith("linux");
   const sig = o.entry.platformSignature;
   if (need && sig === "none") throw new Refused(`REFUSED: this ${o.platform} build carries no platform signature (Developer ID or Authenticode). Nothing was installed.`);
-  if (sig === "developer-id") {
-    if (!o.platform.startsWith("osx")) throw new Refused("REFUSED: the manifest names a Developer ID signature for a non-Mac build. Nothing was installed.");
-    const r = await o.run("/usr/bin/codesign", ["--verify", "--strict", `--test-requirement=${macRequirement(o.trust.appleTeam)}`, o.exe], { timeoutMs: 60_000 });
-    if (!r.ok) throw new Refused("REFUSED: the engine isn't signed and notarized by Drycraf (codesign check failed). Nothing was installed.");
-  } else if (sig === "authenticode") {
-    if (o.platform !== "win-x64") throw new Refused("REFUSED: the manifest names an Authenticode signature for a non-Windows build. Nothing was installed.");
-    const r = await o.run(powershellExe(o.env), ["-NoProfile", "-NonInteractive", "-Command", AUTHENTICODE], { timeoutMs: 60_000, env: { GG_VERIFY_EXE: o.exe } });
-    if (!r.ok || !signerMatches(r.out.trim().split(/\r?\n/).pop() ?? "", o.trust.winSigner)) throw new Refused(`REFUSED: the engine isn't Authenticode-signed by ${o.trust.winSigner}. Nothing was installed.`);
-  }
+  if (sig === "developer-id" && !o.platform.startsWith("osx")) throw new Refused("REFUSED: the manifest names a Developer ID signature for a non-Mac build. Nothing was installed.");
+  if (sig === "authenticode" && o.platform !== "win-x64") throw new Refused("REFUSED: the manifest names an Authenticode signature for a non-Windows build. Nothing was installed.");
+  if (sig === "none") return;
+  await platformCheck(o.trust, sig === "developer-id" ? "darwin" : "win32", toExec(o.run), o.env)(o.exe, "binary");
 }
 
 // ---------- where it lives ----------
@@ -391,10 +432,29 @@ export interface Layout {
   current: string; // current.json
   lock: string;
   userBin: string; // ~/.local/bin
+  seen: string; // the freshness high-water mark: beside the engine folder, so remove doesn't forget it
 }
 export function layout(env: NodeJS.ProcessEnv, home: string): Layout {
   const root = path.join(path.dirname(toolsRoot(env, home)), "engine");
-  return { root, versions: path.join(root, "versions"), bin: path.join(root, "bin"), current: path.join(root, "current.json"), lock: path.join(root, "lock"), userBin: path.join(home, ".local", "bin") };
+  return { root, versions: path.join(root, "versions"), bin: path.join(root, "bin"), current: path.join(root, "current.json"), lock: path.join(root, "lock"), userBin: path.join(home, ".local", "bin"), seen: path.join(path.dirname(root), "engine-seen.json") };
+}
+
+export function readSeen(l: Layout): Seen | undefined {
+  try {
+    const j = JSON.parse(fs.readFileSync(l.seen, "utf8"));
+    return Number.isInteger(j?.issuedAt) && typeof j.version === "string" && typeof j.minVersion === "string" && VERSION.test(j.version) && VERSION.test(j.minVersion) ? (j as Seen) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The manifest, checked for freshness against the mark kept on this computer, and the mark advanced. */
+export function noteFresh(l: Layout, m: Manifest, nowSec: number): void {
+  const mark = checkFresh(m, readSeen(l), nowSec);
+  fs.mkdirSync(path.dirname(l.seen), { recursive: true, mode: 0o700 });
+  const tmp = `${l.seen}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(mark), { mode: 0o600 });
+  fs.renameSync(tmp, l.seen);
 }
 
 export interface Current {
@@ -500,6 +560,7 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
     say2(e, `License: ${lic.kind} (from ${lic.source}).`);
     lic = await currentLicense(o.cfg, e.fetch, lic, nowSec);
     const manifest = await fetchManifest(o.cfg, e.fetch, lic);
+    noteFresh(l, manifest, nowSec);
     const entry = manifest.platforms[platform];
     if (!entry) throw new Refused(`REFUSED: the signed manifest has no engine build for ${platform}. Nothing was installed.`);
     // A platform whose signature the policy requires is refused before any download.
@@ -518,11 +579,13 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
         return { ok: false, action: "declined", version: manifest.version, message: "Not installed: it needs a yes (ggd engine install --yes, or the button in the app)." } satisfies Result;
       }
       fs.mkdirSync(l.versions, { recursive: true, mode: 0o700 });
+      // Staging folders an interrupted run left behind: this run holds the lock, so none is in use.
+      for (const d of fs.readdirSync(l.root)) if (d.startsWith(".stage-")) fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
       const stage = fs.mkdtempSync(path.join(l.root, ".stage-"));
       try {
         const archive = path.join(stage, entry.file);
         let last = -1;
-        await downloadBundle(o.cfg, e.fetch, lic, platform, entry, archive, (d, t) => {
+        await downloadBundle(o.cfg, e.fetch, lic, platform, entry, archive, manifest.version, (d, t) => {
           const pct = Math.floor((d / t) * 10) * 10;
           if (pct !== last) {
             last = pct;
@@ -577,17 +640,50 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
 
 // ---------- PATH ----------
 
-const PATH_SCRIPT =
-  "$d = $env:GG_PATH_DIR; $pre = $env:GG_PATH_PREFIX; $p = [Environment]::GetEnvironmentVariable('Path','User'); $parts = @(); if ($p) { $parts = $p -split ';' }; " +
-  "$keep = @($parts | Where-Object { $_ -and ($_ -ne $d) -and -not $_.StartsWith($pre, [StringComparison]::OrdinalIgnoreCase) }); if ($d) { $keep += $d }; " +
-  "[Environment]::SetEnvironmentVariable('Path', ($keep -join ';'), 'User')";
+/**
+ * The user PATH with `dir` added (when given) and every entry of ours (equal to `dir`, or under `prefix`) taken out first. The other
+ * entries are kept exactly as written, `%VAR%` references included: the value is edited unexpanded.
+ */
+export function editPathValue(current: string, dir: string | null, prefix: string): string {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const parts = current.split(";").filter((x) => x.length > 0 && !(dir && same(x, dir)) && !x.toLowerCase().startsWith(prefix.toLowerCase()));
+  if (dir) parts.push(dir);
+  return parts.join(";");
+}
+
+const REG_READ =
+  "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); $v = $null; $kind = 'ExpandString'; " +
+  "if ($k) { $v = $k.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames); if ($null -ne $v) { $kind = $k.GetValueKind('Path').ToString() } }; " +
+  "[pscustomobject]@{ value = [string]$v; kind = $kind } | ConvertTo-Json -Compress";
+const REG_WRITE =
+  "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $kind = [Microsoft.Win32.RegistryValueKind]$env:GG_PATH_KIND; $k.SetValue('Path', $env:GG_PATH_VALUE, $kind); " +
+  "Add-Type -Namespace GG -Name Bcast -MemberDefinition '[DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'; " +
+  "$r = [UIntPtr]::Zero; [void][GG.Bcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r)";
+
+/** Reads HKCU\Environment\Path unexpanded, edits it, writes it back with the same registry type, and broadcasts WM_SETTINGCHANGE. */
+export async function updateWindowsPath(e: EngineEnv, dir: string | null, prefix: string): Promise<boolean> {
+  const ps = powershellExe(e.env);
+  const read = await e.run(ps, ["-NoProfile", "-NonInteractive", "-Command", REG_READ], { timeoutMs: 30_000 });
+  let cur: { value?: unknown; kind?: unknown };
+  try {
+    cur = JSON.parse(read.out.trim().split(/\r?\n/).at(-1) ?? "");
+  } catch {
+    return false;
+  }
+  if (!read.ok || typeof cur.value !== "string") return false;
+  const kind = cur.kind === "String" ? "String" : "ExpandString"; // an unexpanded entry needs ExpandString; never widen a plain String to it unless it is new
+  const next = editPathValue(cur.value, dir, prefix);
+  if (next === cur.value) return true;
+  const w = await e.run(ps, ["-NoProfile", "-NonInteractive", "-Command", REG_WRITE], { timeoutMs: 30_000, env: { GG_PATH_VALUE: next, GG_PATH_KIND: kind } });
+  return w.ok;
+}
 
 /** Makes `ggengine` run from a terminal: a symlink in ~/.local/bin on Mac and Linux, the user PATH on Windows. Returns notes for the person. */
 export async function putOnPath(e: EngineEnv, l: Layout, exe: string): Promise<string[]> {
   const notes: string[] = [];
   if (e.platform === "win32") {
-    const r = await e.run(powershellExe(e.env), ["-NoProfile", "-NonInteractive", "-Command", PATH_SCRIPT], { timeoutMs: 30_000, env: { GG_PATH_DIR: path.dirname(exe), GG_PATH_PREFIX: l.versions + path.sep } });
-    notes.push(r.ok ? "Added the engine to your user PATH (open a new terminal to use `ggengine`)." : "Couldn't update your PATH; run ggengine by its full path.");
+    const ok = await updateWindowsPath(e, path.dirname(exe), l.versions + path.sep);
+    notes.push(ok ? "Added the engine to your user PATH (open a new terminal to use `ggengine`)." : "Couldn't update your PATH; run ggengine by its full path.");
     return notes;
   }
   fs.mkdirSync(l.bin, { recursive: true, mode: 0o700 });
@@ -623,7 +719,8 @@ export async function registerMcp(e: EngineEnv, l: Layout, c: Current, consent: 
   if (!(await confirm(e, consent, `Register the engine's MCP server with Claude Code (claude mcp add --scope user ggengine -- ${exe} mcp)?`))) {
     return { mcp: "declined", mcpConfig: config, message: "Not registered. Later: ggd engine register" };
   }
-  await e.run(claude, ["mcp", "remove", "--scope", "user", "ggengine"], { timeoutMs: 30_000 }); // a stale entry; failing is fine
+  // Only an entry ggd itself made (recorded in current.json) is replaced; one the person made is theirs, and `add` says so if it exists.
+  if (c.mcp) await e.run(claude, ["mcp", "remove", "--scope", "user", "ggengine"], { timeoutMs: 30_000 });
   const r = await e.run(claude, ["mcp", "add", "--scope", "user", "ggengine", "--", exe, "mcp"], { timeoutMs: 30_000 });
   if (!r.ok) return { mcp: "failed", mcpConfig: config, message: `claude mcp add failed: ${r.err.trim().split("\n")[0]?.slice(0, 160) || "error"}` };
   c.mcp = { agent: "claude", exe };
@@ -689,6 +786,13 @@ export async function engineStatus(e: EngineEnv, o: { cfg: StoreCfg; licenseFile
   s.license = ent.state;
   if ("message" in ent) s.message = ent.message;
   if (manifest) {
+    try {
+      noteFresh(l, manifest, Math.floor(e.now() / 1000));
+    } catch (err) {
+      s.license = "unavailable";
+      s.message = (err as Error).message;
+      return s;
+    }
     s.latest = manifest.version;
     s.updateAvailable = !!cur && compareVersions(manifest.version, cur.version) === 1;
   }
@@ -707,7 +811,7 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
       if (claude) await e.run(claude, ["mcp", "remove", "--scope", "user", "ggengine"], { timeoutMs: 30_000 });
     }
     if (e.platform === "win32") {
-      await e.run(powershellExe(e.env), ["-NoProfile", "-NonInteractive", "-Command", PATH_SCRIPT], { timeoutMs: 30_000, env: { GG_PATH_DIR: "", GG_PATH_PREFIX: l.versions + path.sep } });
+      await updateWindowsPath(e, null, l.versions + path.sep);
     } else {
       const link = path.join(l.userBin, "ggengine");
       const st = fs.lstatSync(link, { throwIfNoEntry: false });

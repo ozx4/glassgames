@@ -7,8 +7,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { realSetupRun, type SetupRun } from "../src/setup_run.ts";
 import {
-  PRODUCTION, PRODUCTION_STORE, RELEASE_KEY_PEM, checkListing, compareVersions, engineStatus, installEngine, layout, platformId, readCurrent, registerCommand, removeEngine,
-  signerMatches, storeConfig, verifyManifest, type EngineEnv, type StoreCfg, type Trust,
+  PRODUCTION, PRODUCTION_STORE, RELEASE_KEY_PEM, checkFresh, checkListing, compareVersions, downloadBundle, editPathValue, engineStatus, installEngine, layout, platformId, readCurrent, readSeen,
+  registerCommand, removeEngine, signerMatches, storeConfig, verifyManifest, type EngineEnv, type StoreCfg, type Trust,
 } from "../src/engine_install.ts";
 
 // A fake store: the manifest endpoint and the download endpoint, authorized by license; everything signed with a test P-256 key.
@@ -20,6 +20,7 @@ const sign = (text: string, key = KEY.privateKey) => crypto.sign("sha256", Buffe
 const b64u = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const GOOD = "gge1." + b64u({ v: 1, product: "glassgames-engine" }) + ".c2ln";
 const MEMBER = (exp: number) => "ggm1." + b64u({ v: 1, product: "glassgames-membership", exp }) + ".c2ln";
+const NOW_SEC = 1_790_000_000;
 const sha = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
 
 function tmp(prefix = "ggeng-"): string {
@@ -41,7 +42,7 @@ function bundle(version: string, extra?: (dir: string) => void): Buffer {
 interface Fx {
   e: EngineEnv;
   home: string;
-  log: { url: string; auth?: string }[];
+  log: { url: string; auth?: string; body?: unknown; redirect?: string }[];
   runs: { cmd: string; args: string[] }[];
   say: string[];
   set: (o: Partial<Server>) => void;
@@ -57,6 +58,40 @@ interface Server {
   redirectTo?: string;
   expiredMembership?: boolean;
   omitPlatform?: boolean;
+  issuedAt?: number;
+  minVersion?: string;
+  /** The body arrives in pieces, this many ms apart (a long download that keeps making progress). */
+  dripMs?: number;
+  /** After this many bytes the body stops (a stall). */
+  stallAfter?: number;
+  dlStatus?: number;
+  redirectStatus?: number;
+  dlStatusAfterRedirect?: number;
+}
+
+/** The bundle as a body: whole, or dripped in 4 pieces `dripMs` apart, or cut off to stall. */
+function body(srv: Server, signal?: AbortSignal | null): Response {
+  if (!srv.dripMs && srv.stallAfter === undefined) return new Response(new Uint8Array(srv.bytes));
+  const b = srv.bytes;
+  const cut = srv.stallAfter ?? b.length;
+  const pieces = 4;
+  let i = 0;
+  const rs = new ReadableStream({
+    start(c) {
+      // like a real fetch, an aborted signal errors the body too
+      signal?.addEventListener("abort", () => { try { c.error(signal.reason); } catch {} });
+    },
+    async pull(c) {
+      if (srv.stallAfter !== undefined && i === pieces) return new Promise(() => {}); // never sends more
+      if (i >= pieces) return c.close();
+      if (srv.dripMs) await new Promise((r) => setTimeout(r, srv.dripMs));
+      const from = Math.floor((b.length * i) / pieces);
+      const to = Math.min(Math.floor((b.length * (i + 1)) / pieces), cut);
+      c.enqueue(b.subarray(from, to));
+      i++;
+    },
+  });
+  return new Response(rs);
 }
 
 function fixture(over: Partial<Server> = {}, platform: NodeJS.Platform = "linux", arch = "x64", yes = true): Fx {
@@ -68,22 +103,23 @@ function fixture(over: Partial<Server> = {}, platform: NodeJS.Platform = "linux"
   const f = async (url: string, init?: RequestInit): Promise<Response> => {
     const u = new URL(url);
     const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
-    log.push({ url, auth });
+    log.push({ url, auth, body: init?.body, redirect: init?.redirect });
     const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
     if (srv.status) return json(srv.status, { error: "forced" });
     if (u.pathname === "/api/membership/refresh") return json(402, {});
-    if (u.hostname === "cdn.example.com") return new Response(srv.bytes);
+    if (u.hostname === "cdn.example.com") return srv.dlStatusAfterRedirect ? new Response("denied", { status: srv.dlStatusAfterRedirect }) : body(srv, init?.signal);
     if (!auth?.startsWith("License gg")) return json(401, { error: "invalid" });
     if (auth.startsWith("License ggm1.") && srv.expiredMembership) return json(403, { error: "license expired" });
     if (u.pathname === "/api/engine/manifest") {
       const pid = platformId(platform, arch);
       const plat = srv.omitPlatform ? {} : { [pid]: { file: `ggengine-${srv.version}-${pid}.tar.gz`, size: srv.bytes.length, sha256: srv.badHash ? "0".repeat(64) : sha(srv.bytes), exe: "ggengine", platformSignature: srv.entrySig } };
-      const text = srv.manifestText ?? JSON.stringify({ v: 1, product: "glassgames-engine", version: srv.version, platforms: plat });
+      const text = srv.manifestText ?? JSON.stringify({ v: 1, product: "glassgames-engine", version: srv.version, issuedAt: srv.issuedAt ?? NOW_SEC - 100, minVersion: srv.minVersion ?? "0.1.0", platforms: plat });
       return json(200, { manifest: text, signature: srv.signature ?? sign(srv.manifestText ?? text) });
     }
     if (u.pathname === "/api/engine/download") {
-      if (srv.redirectTo) return new Response(null, { status: 302, headers: { Location: srv.redirectTo } });
-      return new Response(srv.bytes);
+      if (srv.redirectTo) return new Response(null, { status: srv.redirectStatus ?? 302, headers: { Location: srv.redirectTo } });
+      if (srv.dlStatus) return new Response("{}", { status: srv.dlStatus });
+      return body(srv, init?.signal);
     }
     return json(404, {});
   };
@@ -106,6 +142,7 @@ function saveLicense(fx: Fx, text = GOOD, name = "engine-license"): void {
   fs.writeFileSync(path.join(dir, name), text);
 }
 const opts = (more: object = {}) => ({ cfg: CFG, yes: true, mcp: false, ...more });
+const FAST: StoreCfg = { ...CFG, timing: { headersMs: 400, stallMs: 300 } };
 const installedAnything = (fx: Fx) => fs.existsSync(layout(fx.e.env, fx.home).versions) && fs.readdirSync(layout(fx.e.env, fx.home).versions).length > 0;
 
 test("installs for a saved engine license: verified, on PATH, runnable", async () => {
@@ -179,7 +216,7 @@ test("a download larger than the signed size is refused", async () => {
   const fx = fixture();
   saveLicense(fx);
   const real = fx.e.fetch;
-  fx.e.fetch = async (u, i) => (u.includes("/download") ? new Response(Buffer.concat([bundle("0.1.0"), Buffer.alloc(5000)])) : real(u, i));
+  fx.e.fetch = async (u, i) => (u.includes("/download") ? new Response(new Uint8Array(Buffer.concat([bundle("0.1.0"), Buffer.alloc(5000)]))) : real(u, i));
   const r = await installEngine(fx.e, opts());
   assert.equal(r.ok, false);
   assert.match(r.message, /larger than|bytes/);
@@ -253,13 +290,13 @@ test("a Developer ID build is checked with codesign against Drycraf's team", asy
   let failCodesign = true;
   fx.e.run = async (c, a, o) => (c === "/usr/bin/codesign" ? (fx.runs.push({ cmd: c, args: a }), { ok: !failCodesign, out: "", err: "" }) : base(c, a, o));
   const strict: StoreCfg = { ...CFG, trust: { ...TEST_TRUST, requirePlatformSignature: true } };
-  assert.match((await installEngine(fx.e, opts({ cfg: strict }))).message, /codesign check failed/);
+  assert.match((await installEngine(fx.e, opts({ cfg: strict }))).message, /codesign --verify fails/);
   assert.equal(installedAnything(fx), false);
   failCodesign = false;
   const r = await installEngine(fx.e, opts({ cfg: strict }));
   assert.equal(r.ok, true, r.message);
-  const cs = fx.runs.find((x) => x.cmd === "/usr/bin/codesign")!;
-  assert.ok(cs.args.some((a) => a.includes('"VL2TD4J8XF"') && a.includes("notarized")));
+  const cs = fx.runs.filter((x) => x.cmd === "/usr/bin/codesign");
+  assert.ok(cs.some((x) => x.args.some((a) => a.includes('"VL2TD4J8XF"') && a.includes("notarized"))));
 });
 
 test("update installs only a newer version; the same or an older one is left alone", async () => {
@@ -274,7 +311,10 @@ test("update installs only a newer version; the same or an older one is left alo
   assert.equal(readCurrent(l)!.version, "0.2.0");
   assert.equal(JSON.parse(execFileSync(path.join(fx.home, ".local", "bin", "ggengine"), ["help"], { encoding: "utf8" })).version, "0.2.0");
   fx.set({ version: "0.1.5", bytes: bundle("0.1.5") });
-  assert.equal((await installEngine(fx.e, opts({ update: true }))).action, "current");
+  const back = await installEngine(fx.e, opts({ update: true }));
+  assert.equal(back.action, "refused");
+  assert.match(back.message, /older than 0\.2\.0/);
+  assert.equal(readCurrent(l)!.version, "0.2.0");
   const none = fixture();
   saveLicense(none);
   assert.match((await installEngine(none.e, opts({ update: true }))).message, /isn't installed/);
@@ -400,4 +440,151 @@ test("version order and signer names", () => {
   assert.ok(signerMatches('CN="Drycraf Inc.", O="Drycraf Inc.", L=X, C=US', "Drycraf Inc."));
   assert.ok(!signerMatches('CN=Not Drycraf Inc., O=Evil', "Drycraf Inc."));
   assert.ok(!signerMatches('CN=Evil, O=Drycraf Inc.X', "Drycraf Inc."));
+});
+
+// ---------- the review's fixes ----------
+
+test("a download longer than the headers deadline works while bytes keep coming (and a stalled one fails)", async () => {
+  const fx = fixture({ dripMs: 200 }); // four pieces, 800 ms in all: longer than headersMs (400)
+  saveLicense(fx);
+  const t0 = Date.now();
+  const r = await installEngine(fx.e, opts({ cfg: FAST }));
+  assert.equal(r.ok, true, r.message);
+  assert.ok(Date.now() - t0 > 700, "the download really took longer than the headers deadline");
+  const stalled = fixture({ stallAfter: 1000 });
+  saveLicense(stalled);
+  const s = await installEngine(stalled.e, opts({ cfg: FAST }));
+  assert.equal(s.ok, false);
+  assert.match(s.message, /stalled/);
+});
+
+test("the headers deadline still applies: a store that never answers is given up on", async () => {
+  const fx = fixture();
+  saveLicense(fx);
+  const real = fx.e.fetch;
+  fx.e.fetch = (u, i) => (u.includes("/download") ? new Promise<Response>((_, rej) => i?.signal?.addEventListener("abort", () => rej(new Error("aborted")))) : real(u, i));
+  const r = await installEngine(fx.e, opts({ cfg: FAST }));
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Can't reach the store/);
+});
+
+test("freshness: stale, future-dated, replayed and below-minimum manifests are refused; the mark survives remove", async () => {
+  const stale = fixture({ issuedAt: NOW_SEC - 91 * 86_400 });
+  saveLicense(stale);
+  assert.match((await installEngine(stale.e, opts())).message, /more than 90 days old/);
+  const future = fixture({ issuedAt: NOW_SEC + 3 * 86_400 });
+  saveLicense(future);
+  assert.match((await installEngine(future.e, opts())).message, /future/);
+  const fx = fixture({ version: "0.2.0", bytes: bundle("0.2.0"), minVersion: "0.2.0", issuedAt: NOW_SEC - 10 });
+  saveLicense(fx);
+  assert.equal((await installEngine(fx.e, opts())).ok, true);
+  const l = layout(fx.e.env, fx.home);
+  assert.equal(readSeen(l)!.minVersion, "0.2.0");
+  // an older issuedAt (a replay) and a version below the highest minVersion, even after remove and on a "fresh" install
+  fx.set({ issuedAt: NOW_SEC - 5000 });
+  assert.match((await installEngine(fx.e, opts({ update: true }))).message, /older than one/);
+  await removeEngine(fx.e, true);
+  assert.equal(readSeen(l)!.minVersion, "0.2.0");
+  fx.set({ version: "0.1.0", bytes: bundle("0.1.0"), minVersion: "0.1.0", issuedAt: NOW_SEC - 1 });
+  assert.match((await installEngine(fx.e, opts())).message, /older than 0\.2\.0|below the minimum/);
+  assert.equal(fs.existsSync(l.versions), false);
+  // a manifest can't name a version under its own minimum
+  const text = JSON.stringify({ v: 1, product: "glassgames-engine", version: "0.1.0", issuedAt: NOW_SEC, minVersion: "0.3.0", platforms: {} });
+  assert.throws(() => verifyManifest(TEST_TRUST, { manifest: text, signature: sign(text) }), /below its own minimum/);
+  assert.throws(() => checkFresh({ v: 1, product: "glassgames-engine", version: "0.1.5", issuedAt: NOW_SEC, minVersion: "0.1.0", platforms: {} }, { version: "0.1.0", issuedAt: NOW_SEC - 1, minVersion: "0.2.0" }, NOW_SEC), /below the minimum/);
+});
+
+test("a manifest without issuedAt and minVersion is not accepted", () => {
+  const text = JSON.stringify({ v: 1, product: "glassgames-engine", version: "0.1.0", platforms: {} });
+  assert.throws(() => verifyManifest(TEST_TRUST, { manifest: text, signature: sign(text) }), /issuedAt and minVersion/);
+});
+
+test("pre-release identifiers order by SemVer: rc.10 is after rc.9, numeric before alphanumeric", () => {
+  assert.equal(compareVersions("1.0.0-rc.10", "1.0.0-rc.9"), 1);
+  assert.equal(compareVersions("1.0.0-rc.2", "1.0.0-rc.10"), -1);
+  assert.equal(compareVersions("1.0.0-alpha", "1.0.0-1"), 1);
+  assert.equal(compareVersions("1.0.0-rc.1", "1.0.0-rc.1.1"), -1);
+});
+
+test("Windows PATH: edited unexpanded, our entries replaced, others (with %VAR%) kept exactly", async () => {
+  const pre = "C:\\Users\\a\\.glassgames\\engine\\versions\\";
+  assert.equal(editPathValue("%USERPROFILE%\\bin;C:\\Tools;" + pre + "0.1.0", pre + "0.2.0", pre), "%USERPROFILE%\\bin;C:\\Tools;" + pre + "0.2.0");
+  assert.equal(editPathValue("%USERPROFILE%\\bin;" + pre.toUpperCase() + "0.1.0;", null, pre), "%USERPROFILE%\\bin");
+  assert.equal(editPathValue("", pre + "0.1.0", pre), pre + "0.1.0");
+  assert.equal(editPathValue("A;a;B", "a", "zzz"), "A;B;a".replace("A;B;a", "B;a"));
+  // the registry round trip: read unexpanded, write back with the same type, never a plain expanded string
+  const fx = fixture({}, "win32", "x64");
+  fx.e.env = { ...fx.e.env, SystemRoot: "C:\\Windows" };
+  const writes: { env?: Record<string, string | undefined> }[] = [];
+  fx.e.run = async (_c, a, o) => {
+    if (a.at(-1)!.includes("GetValue")) return { ok: true, out: JSON.stringify({ value: "%USERPROFILE%\\bin;C:\\Old\\versions\\0.1.0", kind: "ExpandString" }), err: "" };
+    writes.push({ env: o?.env });
+    assert.ok(a.at(-1)!.includes("SendMessageTimeout") && a.at(-1)!.includes("SetValue"), "writes with the registry API and broadcasts WM_SETTINGCHANGE");
+    return { ok: true, out: "", err: "" };
+  };
+  const { updateWindowsPath } = await import("../src/engine_install.ts");
+  assert.equal(await updateWindowsPath(fx.e, "C:\\New\\versions\\0.2.0", "C:\\Old\\versions\\"), true);
+  assert.deepEqual(writes[0].env, { GG_PATH_VALUE: "%USERPROFILE%\\bin;C:\\New\\versions\\0.2.0", GG_PATH_KIND: "ExpandString" });
+});
+
+test("the license goes only in the Authorization header: refresh has an empty body; manifest and refresh refuse redirects", async () => {
+  const fx = fixture();
+  saveLicense(fx, MEMBER(1_000), "membership-license");
+  await installEngine(fx.e, opts());
+  const refresh = fx.log.find((q) => q.url.endsWith("/api/membership/refresh"))!;
+  assert.equal(refresh.body, "{}");
+  assert.ok(refresh.auth?.startsWith("License ggm1."));
+  assert.equal(refresh.redirect, "error");
+  assert.equal(fx.log.find((q) => q.url.endsWith("/api/engine/manifest"))!.redirect, "error");
+  for (const q of fx.log) assert.ok(!String(q.body ?? "").includes("ggm1."));
+});
+
+test("the download names the manifest version it verified; a 409 is explained", async () => {
+  const fx = fixture();
+  saveLicense(fx);
+  await installEngine(fx.e, opts());
+  assert.ok(fx.log.some((q) => q.url.includes("/api/engine/download?platform=linux-x64&version=0.1.0")));
+  const stale = fixture({ dlStatus: 409 });
+  saveLicense(stale);
+  assert.match((await installEngine(stale.e, opts())).message, /release changed/);
+});
+
+test("presigned hop: a 307 is followed (https, no license); a 403 there is called an expired or refused link", async () => {
+  const ok = fixture({ redirectTo: "https://cdn.example.com/x", redirectStatus: 307 });
+  saveLicense(ok);
+  assert.equal((await installEngine(ok.e, opts())).ok, true);
+  assert.equal(ok.log.find((q) => q.url.startsWith("https://cdn.example.com"))!.auth, undefined);
+  const denied = fixture({ redirectTo: "https://cdn.example.com/x", dlStatusAfterRedirect: 403 });
+  saveLicense(denied);
+  const r = await installEngine(denied.e, opts());
+  assert.match(r.message, /download link was refused \(403/);
+  assert.doesNotMatch(r.message, /license/);
+});
+
+test("an interrupted run's .stage-* folders are cleaned up on the next install", async () => {
+  const fx = fixture();
+  saveLicense(fx);
+  const l = layout(fx.e.env, fx.home);
+  fs.mkdirSync(path.join(l.root, ".stage-abandoned", "unpacked"), { recursive: true });
+  assert.equal((await installEngine(fx.e, opts())).ok, true);
+  assert.deepEqual(fs.readdirSync(l.root).filter((n) => n.startsWith(".stage-")), []);
+});
+
+test("an MCP entry the person made is not removed; one ggd made is replaced", async () => {
+  const fx = fixture();
+  saveLicense(fx);
+  fs.mkdirSync(path.join(fx.home, ".local", "bin"), { recursive: true });
+  fs.writeFileSync(path.join(fx.home, ".local", "bin", "claude"), "#!/bin/sh\n", { mode: 0o755 });
+  await installEngine(fx.e, opts());
+  await registerCommand(fx.e, true);
+  assert.ok(!fx.runs.some((x) => x.args[1] === "remove"), "no remove before ggd has made an entry");
+  assert.ok(fx.runs.some((x) => x.args[1] === "add"));
+  await registerCommand(fx.e, true);
+  assert.ok(fx.runs.some((x) => x.args[1] === "remove"), "its own entry is replaced");
+});
+
+test("the signer must be exactly one O = Drycraf Inc. (update.ts's parser)", () => {
+  assert.ok(!signerMatches('CN=x, O="Drycraf Inc.", O=Evil', "Drycraf Inc."));
+  assert.ok(!signerMatches('CN="x\\, O=Drycraf Inc."', "Drycraf Inc."));
+  assert.ok(signerMatches('CN=x, O="Drycraf, Inc.", C=US', "Drycraf Inc."));
 });

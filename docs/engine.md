@@ -20,6 +20,10 @@ ggd engine register [--yes] [--json]     # register the engine's MCP server with
   same key as `packaging/glassgames-release.pub`; the bundle's size and SHA-256 equal the signed manifest's entry; the unpacked
   files are plain files; the executable has its Developer ID (macOS) or Authenticode (Windows) signature, which a release
   build must have; and it runs and reports the manifest's version. A failure leaves nothing installed.
+- **Freshness**: the signed manifest carries `issuedAt` and `minVersion`. ggd refuses a manifest more than 90 days old, one older than
+  the newest it has seen, and any version below the manifest's own `minVersion` or the highest `minVersion` it has ever seen. That mark
+  is kept in `~/.glassgames/engine-seen.json`, which `remove` leaves alone, so a fresh install can't be rolled back to a retired release.
+  The release signer re-signs at least monthly (engine delivery's `engine/package/README.md`).
 - **Where**: `~/.glassgames/engine/` (versions, a stable `bin/ggengine`), and `ggengine` is linked into `~/.local/bin` on macOS
   and Linux or added to the user PATH on Windows. `remove` takes all of it, and the MCP registration, away.
 - `status` says the installed version, whether the license is valid, expired or invalid (the store decides), and whether

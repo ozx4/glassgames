@@ -180,8 +180,10 @@ test("both installers end with \"Open when installed\": the studio opens once se
   const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed/);
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/, "ticked unless the person unticks it");
-  assert.match(wxs, /<CustomAction Id="StartSetup"[^>]*Set-Location \$HOME; ggd open&quot;" \/>/, "Finish runs ggd open: setup the first time, then the studio");
-  assert.match(wxs, /<Shortcut Id="SetupShortcut" Name="GlassGames" [\s\S]*?ggd\.exe' open&quot;"/, "the Start menu's GlassGames opens the studio");
+  assert.match(wxs, /<Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartApp" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" \/>/);
+  assert.match(wxs, /<CustomAction Id="StartApp"[^>]*ExeCommand="&quot;\[APPFOLDER\]GlassGames\.exe&quot;" \/>/, "Finish runs the app, not PowerShell");
+  assert.ok(!/powershell/i.test(/<CustomAction Id="StartApp"[^>]*>/.exec(wxs)![0]), "no PowerShell in Finish");
+  assert.match(wxs, /<Shortcut Id="AppShortcut" Name="GlassGames" [^>]*Target="\[APPFOLDER\]GlassGames\.exe"[^>]*Icon="GlassGames\.ico"/, "the Start menu's GlassGames opens the app, with the GlassGames icon");
   const model = fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Model.swift"), "utf8");
   assert.match(model, /if !wasComplete, report\?\.complete == true \{[\s\S]*?finished\(\)/);
   // Setup done: the app becomes the Manage studio window (owner, 2026-12-13: "the Manage Studio interface needs to be the
@@ -238,4 +240,89 @@ test("the Mac app never reads a row's binding inside a change to the list the ro
       assert.doesNotMatch(text, bad, `${f}: a change to a list reads the row binding ${row}; read what it needs first`);
     }
   }
+});
+
+test("the Windows MSI ships the Studio Manager: its folder, the glassgames:// keys, the WebView2 check, and ggd where it always was", () => {
+  const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
+  // ggd.exe and MinGit stay in Programs\ggd (install.ps1 and the app expect it there); the app has its own folder.
+  assert.match(wxs, /<Directory Id="INSTALLFOLDER" Name="ggd">/);
+  assert.match(wxs, /<Directory Id="APPFOLDER" Name="GlassGames" \/>/);
+  assert.match(wxs, /<File Id="GgdExe" Source="ggd\.exe" Name="ggd\.exe" \/>/);
+  assert.match(wxs, /<Files Include="app\\\*\*" \/>/, "every file of the publish folder");
+  assert.match(wxs, /ARPPRODUCTICON" Value="GlassGames\.ico"/);
+  // The link: URL protocol, icon and command, each under HKCU, and the whole key removed on uninstall.
+  const root = 'Root="HKCU" Key="Software\\Classes\\glassgames';
+  assert.ok(wxs.includes(`${root}" Type="string" Value="URL:GlassGames"`));
+  assert.ok(wxs.includes(`${root}" Name="URL Protocol"`));
+  assert.ok(wxs.includes(`${root}\\DefaultIcon" Type="string" Value="&quot;[APPFOLDER]GlassGames.exe&quot;,0"`));
+  assert.ok(wxs.includes(`${root}\\shell\\open\\command" Type="string" Value="&quot;[APPFOLDER]GlassGames.exe&quot; &quot;%1&quot;"`));
+  assert.match(wxs, /<RemoveRegistryKey Action="removeOnUninstall" Root="HKCU" Key="Software\\Classes\\glassgames" \/>/);
+  assert.match(wxs, /<RemoveFolder Id="RemoveAppFolder" Directory="APPFOLDER" On="uninstall" \/>/);
+  // The app's data (%LOCALAPPDATA%\GlassGames) is the person's: the package neither installs nor removes it.
+  assert.ok(!/LocalAppDataFolder"[\s\S]*Name="GlassGames"[\s\S]*RemoveFolderEx/.test(wxs) && !/RemoveFolderEx/.test(wxs));
+  // WebView2's Evergreen runtime, in HKLM (both views) and HKCU; the MSI alone stops with a message that names Microsoft's link.
+  const guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+  assert.ok(wxs.includes(`Root="HKLM" Key="SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${guid}" Name="pv"`));
+  assert.ok(wxs.includes(`Root="HKLM" Key="SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\${guid}" Name="pv"`));
+  assert.ok(wxs.includes(`Root="HKCU" Key="SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\${guid}" Name="pv"`));
+  assert.match(wxs, /<Launch Condition="Installed OR [^"]*WV2_HKCU[^"]*"\s+Message="GlassGames needs the Microsoft Edge WebView2 Runtime[^"]*LinkId=2124703/);
+  // An upgrade over an older MSI (one with no app too) keeps working: the same UpgradeCode, and the same component GUIDs.
+  assert.match(wxs, /UpgradeCode="c4c49932-ac22-4911-95bd-44ec36eba06e"/);
+  assert.match(wxs, /<MajorUpgrade AllowSameVersionUpgrades="yes"/);
+  for (const g of ["0bd4ef6f-7241-4670-b156-dfc491d57ca4", "3e2a95fa-4718-4b90-a146-ffcdbf30e140"]) assert.ok(wxs.includes(g), `component ${g} keeps its GUID`);
+});
+
+test("the setup installs Microsoft's WebView2 bootstrapper first when the runtime is missing, and the build records its hash", () => {
+  const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "setup.wxs"), "utf8");
+  const pkg = /<ExePackage Id="WebView2"[\s\S]*?\/>/.exec(wxs)?.[0] ?? "";
+  assert.match(pkg, /SourceFile="MicrosoftEdgeWebview2Setup\.exe"/);
+  assert.match(pkg, /InstallArguments="\/silent \/install"/);
+  assert.match(pkg, /DetectCondition="[^"]*WV2_HKLM64[^"]*WV2_HKLM32[^"]*WV2_HKCU/, "present in either HKLM view or HKCU: skipped");
+  assert.ok(wxs.indexOf("<ExePackage") < wxs.indexOf("<MsiPackage"), "the runtime goes in before the MSI");
+  const sh = fs.readFileSync(path.join(PACKAGING, "windows", "build-setup.sh"), "utf8");
+  assert.ok(sh.includes("https://go.microsoft.com/fwlink/p/?LinkId=2124703"), "Microsoft's official link");
+  assert.match(sh, /--proto '=https'/);
+  assert.match(sh, /MicrosoftEdgeWebview2Setup\.exe sha256 \$\(shasum -a 256/, "the hash is in the build log");
+  assert.match(sh, /Get-AuthenticodeSignature[\s\S]*O=Microsoft Corporation/, "and Windows must trust it as Microsoft's");
+});
+
+test("the Windows build bakes the license key and refuses to run without it, in test builds and releases", () => {
+  const sh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
+  assert.match(sh, /\[\[ "\$key" =~ \^\[A-Za-z0-9_-\]\{42\}\[AEIMQUYcgkosw048\]\$ \]\] \|\| \{ echo "error: a build needs the store's public key/);
+  assert.match(sh, /-p:GGLicenseKey=\$Key/);
+  assert.match(sh, /dotnet publish appsrc\\src\\GlassGames\.App\\GlassGames\.App\.csproj/);
+  assert.match(sh, /-c', 'Release', '-p:Platform=x64'/);
+  assert.match(sh, /COPYFILE_DISABLE=1 tar --no-xattrs --exclude='\._\*'/);
+  assert.match(sh, /node -p "require\('\$root\/package\.json'\)\.version"/, "the version is package.json's");
+  const all = fs.readFileSync(path.join(PACKAGING, "windows", "build-windows.sh"), "utf8");
+  assert.match(all, /node packaging\/build\.ts --target win-x64[\s\S]*build-msi\.sh[\s\S]*build-setup\.sh/, "one command: ggd.exe, the app and MSI, then the setup");
+  // The refusal runs: no key, nothing is built, nothing is uploaded (a stand-in ggd.exe and host that would fail if reached).
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-wintest-"));
+  const exe = path.join(dir, "ggd.exe");
+  fs.writeFileSync(exe, "MZ");
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, GGD_WIN_BUILD_HOST: "no-such-host.invalid" };
+  for (const [script, args] of [["build-msi.sh", ["--exe", exe]], ["build-windows.sh", ["--exe", exe]]] as const) {
+    const r = spawnSync("bash", [path.join(PACKAGING, "windows", script), ...args], { env, encoding: "utf8" });
+    assert.equal(r.status, 2, script);
+    assert.match(r.stderr, /a build needs the store's public key/, script);
+  }
+  const bad = spawnSync("bash", [path.join(PACKAGING, "windows", "build-msi.sh"), "--exe", exe], { env: { ...env, GG_LICENSE_KEY: "A".repeat(43), GG_STORE_URL: "https://evil.example/x" }, encoding: "utf8" });
+  assert.match(bad.stderr, /GG_STORE_URL 'https:\/\/evil\.example\/x' is not an origin/, "a store address with a path is refused");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("the Windows app has the GlassGames icon: an .ico of nine sizes, as the exe's icon and the window's", () => {
+  const art = fs.readFileSync(path.join(PACKAGING, "windows", "render-art.swift"), "utf8");
+  assert.match(art, /for px in \[16, 20, 24, 32, 40, 48, 64, 128, 256\]/);
+  assert.match(art, /px >= 256 \? rep\.representation\(using: \.png/, "the 256 entry is a PNG");
+  const app = path.join(PACKAGING, "windows", "app", "src", "GlassGames.App");
+  assert.match(fs.readFileSync(path.join(app, "GlassGames.App.csproj"), "utf8"), /<ApplicationIcon>Assets\\GlassGames\.ico<\/ApplicationIcon>/);
+  assert.match(fs.readFileSync(path.join(app, "MainWindow.cs"), "utf8"), /AppWindow\.SetIcon\(icon\)/);
+  const ico = fs.readFileSync(path.join(app, "Assets", "GlassGames.ico"));
+  assert.equal(ico.readUInt16LE(2), 1, "an icon file");
+  const sizes = Array.from({ length: ico.readUInt16LE(4) }, (_, i) => ico[6 + 16 * i] || 256);
+  assert.deepEqual(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
+  const last = 6 + 16 * 8;
+  assert.equal(ico.subarray(ico.readUInt32LE(last + 12), ico.readUInt32LE(last + 12) + 4).toString("latin1"), "\x89PNG");
+  assert.match(fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8"), /<Icon Id="GlassGames\.ico" SourceFile="glassgames\.ico" \/>/);
 });

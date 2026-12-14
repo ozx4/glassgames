@@ -23,6 +23,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- GlassGames.ico is packaging/windows/render-art.swift's (the Mac app's mark on its silver tile, 16 to 256), kept here so the app
+         builds from a checkout; build-app-win.sh renders it afresh. The same file is the window's icon (MainWindow). -->
+    <ApplicationIcon>Assets\GlassGames.ico</ApplicationIcon>
     <!-- Program.cs is the entry point: a second launch hands its link to the first. -->
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <Version>0.1.0</Version>
@@ -32,6 +35,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\mark-sage.svg" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\GlassGames.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fonts\Quantico-Bold.ttf" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fonts\OFL.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

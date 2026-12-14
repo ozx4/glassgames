@@ -6,7 +6,7 @@ namespace GlassGames.ViewModels;
 /// <summary>
 /// Pictures of a step for review, with no program run (the Mac's Snapshot.seed): GG_STEP is welcome, side, game, invite, run,
 /// done or manage; GG_SIDE host or join; GG_STATE (run) is fresh, busy, waiting, tools, failed or complete; GG_GAME (game) is
-/// local (the default) or github; GG_STANDUP=1 adds the "Build it with your agent" card.
+/// local (the default) or github (GG_REPO=new shows the new-repo form); GG_STANDUP=1 adds the "Build it with your agent" card.
 /// </summary>
 public static class Demo
 {
@@ -27,7 +27,15 @@ public static class Demo
         ];
         if (side == Side.Join) m.Tools = m.Tools.Where(t => t.Need != Tool.Needs.Host).ToList();
         if ((GgEnv.Get("GG_GAME") ?? "local") == "local") { m.A.GameKind = "local"; m.A.LocalName = "my-game"; }
-        else { m.A.GameKind = "github"; m.A.Github = "example/my-game"; }
+        else
+        {
+            m.A.GameKind = "github";
+            m.A.Github = "example/my-game";
+            m.Gh = SetupModel.GitHubState.Ready;
+            m.GhRepos = [new("example/my-game", true, "A game made together"), new("example/platformer", false, "Jump and run"), new("example/tools", false, null)];
+            m.GhOwners = ["example", "example-studio"];
+            if (GgEnv.Get("GG_REPO") == "new") { m.A.NewRepo = true; m.A.NewRepoName = "my-next-game"; }
+        }
         m.A.HostLine = m.A.GameKind == "github" ? null : "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game";
         m.A.JoinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123";
         m.A.CloneDir = Path.Combine(GgEnv.Home, "Developer");

@@ -34,7 +34,7 @@ internal sealed class SetupView
             SetupModel.Step.Run => Run(),
             _ => new Grid(),
         };
-        root.Children.Add(_m.CurrentStep == SetupModel.Step.Run ? new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } : body);
+        root.Children.Add(_m.CurrentStep is SetupModel.Step.Run or SetupModel.Step.Game ? new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } : body);
         if (_m.Failure is { } f && _m.CurrentStep != SetupModel.Step.Run)
         {
             var w = Parts.Warn(f);
@@ -60,6 +60,7 @@ internal sealed class SetupView
             _folder.Foreground = f.Length == 0 ? G.Ink3 : G.Sage;
         }
         if (_joinTable is not null) _joinTable.Child = JoinRows();
+        NewRepoNote();
     }
 
     private FrameworkElement Footer()
@@ -188,11 +189,11 @@ internal sealed class SetupView
         choices.ColumnDefinitions.Add(new ColumnDefinition());
         choices.ColumnDefinitions.Add(new ColumnDefinition());
         var a = Choice("local", "", "Local game", "A new game on this PC. No GitHub needed.");
-        var b = Choice("github", "", "Connect GitHub", "A repo you have, as owner/name.");
+        var b = Choice("github", "", "Connect GitHub", "A repo you have, or a new one.");
         Grid.SetColumn(b, 1);
         choices.Children.Add(a);
         choices.Children.Add(b);
-        var s = Parts.VStack(0, Head("", "Your game", "Start a local game with a name, or use a repo on GitHub. The rest sets itself up."), choices);
+        var s = Parts.VStack(0, Head("", "Your game", "Start a local game with a name, or use GitHub: a repo you have, or a new one. The rest sets itself up."), choices);
         if (_m.A.GameKind == "local") s.Children.Add(Wrap(LocalGame()));
         else if (_m.A.GameKind == "github") s.Children.Add(Wrap(GitHubGame()));
         return s;
@@ -227,13 +228,138 @@ internal sealed class SetupView
         return G.Raised(new StackPanel { Spacing = 10, Children = { G.Well(name, 8, new Thickness(11, 9, 11, 9)), row } }, 14, pad: new Thickness(16));
     }
 
+    // The GitHub picker (the Mac's GitHubGame, RepoPicker and NewRepoForm): gh missing, gh signed out, then the person's repos or a new one.
+
+    private StackPanel? _repoList;
+    private TextBlock? _newRepoNote;
+
     private FrameworkElement GitHubGame()
     {
-        var repo = Parts.Field(_m.A.Github, "owner/name", v => _m.Edit(() => _m.A.Github = v), mono: true, size: 13, fg: G.Sage);
-        var s = new StackPanel { Spacing = 10 };
-        s.Children.Add(G.Text("The repo setup should use. It must already exist, and you need access to it.", 12.5, G.Ink2, wrap: true));
-        s.Children.Add(G.Well(repo, 8, new Thickness(11, 9, 11, 9)));
+        _repoList = null; _newRepoNote = null;
+        var s = new StackPanel { Spacing = 12 };
+        switch (_m.Gh)
+        {
+            case SetupModel.GitHubState.Unknown:
+                s.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new ProgressRing { Width = 14, Height = 14, IsActive = true }, G.Text("Looking at GitHub…", 12.5, G.Ink2) } });
+                break;
+            case SetupModel.GitHubState.Missing:
+                s.Children.Add(G.Text("This needs the GitHub command line tool.", 12.5, G.Ink2, wrap: true));
+                s.Children.Add(new StackPanel
+                {
+                    Orientation = Orientation.Horizontal, Spacing = 8,
+                    Children = { G.Key("Get GitHub CLI", () => Opener.Url("https://cli.github.com/"), G.KeyKind.Compact), G.Key("Check again", () => _ = _m.CheckGitHubAsync(), G.KeyKind.Compact) },
+                });
+                s.Children.Add(TypedRepo());
+                break;
+            case SetupModel.GitHubState.SignedOut:
+                s.Children.Add(G.Text("Sign in to GitHub so your repos can be listed.", 12.5, G.Ink2, wrap: true));
+                s.Children.Add(G.Key("Sign in to GitHub", _m.SignInToGitHub, G.KeyKind.Compact));
+                if (_m.GhNote is { } n) s.Children.Add(G.Text(n, 12, G.Amber, wrap: true));
+                s.Children.Add(TypedRepo());
+                break;
+            case SetupModel.GitHubState.SigningIn:
+                if (_m.GhCode is { } code)
+                {
+                    s.Children.Add(G.Text("Enter this code on GitHub", 12, G.Ink2));
+                    s.Children.Add(G.Text(code, 26, G.Sage, semibold: true, mono: true));
+                    s.Children.Add(G.Text("Your browser opens GitHub. Waiting for you to finish there.", 11.5, G.Ink3, wrap: true));
+                }
+                else s.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new ProgressRing { Width = 14, Height = 14, IsActive = true }, G.Text("Starting GitHub sign-in…", 12.5, G.Ink2) } });
+                s.Children.Add(G.Key("Cancel", _m.StopGitHubSignIn, G.KeyKind.Quiet));
+                break;
+            default:
+                s.Children.Add(Parts.Segmented([("list", "Your repos"), ("new", "New repo")], _m.CreatingRepo ? "new" : "list", id => _m.UseNewRepo(id == "new")));
+                s.Children.Add(_m.CreatingRepo ? NewRepoForm() : RepoPicker());
+                break;
+        }
         return G.Raised(s, 14, pad: new Thickness(16));
+    }
+
+    /// <summary>When the list can't be had, a repo can still be typed.</summary>
+    private FrameworkElement TypedRepo() =>
+        G.Well(Parts.Field(_m.A.Github, "owner/name", v => _m.Edit(() => _m.A.Github = v), mono: true, size: 13, fg: G.Sage), 8, new Thickness(11, 9, 11, 9));
+
+    private FrameworkElement RepoPicker()
+    {
+        var s = new StackPanel { Spacing = 8 };
+        s.Children.Add(G.Well(Parts.Field(_m.RepoQuery, "Search your repos", v => { _m.RepoQuery = v; FillRepos(); }, size: 13), 8, new Thickness(11, 8, 11, 8)));
+        _repoList = new StackPanel { Spacing = 2 };
+        FillRepos();
+        s.Children.Add(new ScrollViewer { Content = _repoList, MaxHeight = 140, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        s.Children.Add(G.Text("Or type one that isn't listed:", 11.5, G.Ink3));
+        s.Children.Add(TypedRepo());
+        return s;
+    }
+
+    private void FillRepos()
+    {
+        if (_repoList is null) return;
+        _repoList.Children.Clear();
+        if (_m.GhLoading) { _repoList.Children.Add(G.Text("Loading your repos…", 12.5, G.Ink2)); return; }
+        var shown = _m.ShownRepos;
+        foreach (var r in shown)
+        {
+            var picked = string.Equals(_m.A.Github.Trim(), r.NameWithOwner, StringComparison.OrdinalIgnoreCase);
+            var icon = G.Icon(picked ? "\uE73E" : r.IsPrivate ? "\uE72E" : "\uEA3A", 13, picked ? G.Sage : G.Ink3);
+            icon.Width = 16;
+            var name = G.Text(r.NameWithOwner, 13, picked ? G.Sage : G.Ink, mono: true);
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            var text = Parts.VStack(1, name);
+            if (r.Description is { } d)
+            {
+                var dt = G.Text(d, 11.5, G.Ink3);
+                dt.TextTrimming = TextTrimming.CharacterEllipsis;
+                text.Children.Add(dt);
+            }
+            var row = Parts.Cols("auto *", icon, text);
+            text.Margin = new Thickness(10, 0, 0, 0);
+            var pick = r;
+            var b = G.Bare(new Border { Padding = new Thickness(8, 6, 8, 6), Child = row }, () => _m.PickRepo(pick), 8);
+            _repoList.Children.Add(b);
+        }
+        if (shown.Count == 0)
+        {
+            var q = _m.RepoQuery.Trim();
+            var note = _m.GhNote ?? (q.Length == 0 ? null : "No repo matches.");
+            if (note is not null) _repoList.Children.Add(G.Text(note, 12.5, G.Ink2, wrap: true));
+        }
+    }
+
+    /// <summary>A repo setup makes on GitHub: its owner (the person, or one of their organizations), its name, and who can see it.</summary>
+    private FrameworkElement NewRepoForm()
+    {
+        var s = new StackPanel { Spacing = 10 };
+        FrameworkElement owner = _m.GhOwners.Count > 0
+            ? Parts.Picker(_m.GhOwners.Select(o => (o, o)).ToList(), _m.NewRepoOwner, o => _m.Edit(() => _m.A.NewRepoOwner = o), 150)
+            : G.Well(Parts.Field(_m.A.NewRepoOwner ?? "", "owner", v => _m.Edit(() => _m.A.NewRepoOwner = v.Trim()), mono: true, size: 13), 8, new Thickness(11, 8, 11, 8));
+        var name = G.Well(Parts.Field(_m.A.NewRepoName ?? "", "my-game", v => _m.Edit(() => _m.A.NewRepoName = v), mono: true, size: 13, fg: G.Sage), 8, new Thickness(11, 8, 11, 8));
+        s.Children.Add(Parts.Cols("auto 16 *", owner, G.Text("/", 15, G.Ink3), name));
+        ((FrameworkElement)((Grid)s.Children[0]).Children[1]).VerticalAlignment = VerticalAlignment.Center;
+        var priv = new ToggleSwitch { IsOn = _m.A.NewRepoPublic != true, OnContent = "Private: only people you invite can see it", OffContent = "Public: anyone can see it", FontSize = 12.5 };
+        priv.Toggled += (_, _) => _m.Edit(() => _m.A.NewRepoPublic = !priv.IsOn);
+        s.Children.Add(priv);
+        _newRepoNote = G.Text("", 12, G.Ink3, wrap: true);
+        s.Children.Add(_newRepoNote);
+        NewRepoNote();
+        return s;
+    }
+
+    private void NewRepoNote()
+    {
+        if (_newRepoNote is null) return;
+        var name = _m.A.NewRepoName ?? "";
+        if (_m.NewRepoTaken)
+        {
+            _newRepoNote.Text = $"You have {_m.NewRepoFull} already. Pick it under Your repos.";
+            _newRepoNote.Foreground = G.Amber;
+        }
+        else
+        {
+            _newRepoNote.Text = name.Length == 0
+                ? "GlassGames makes the repo and starts the game in it."
+                : $"GlassGames makes {_m.NewRepoFull} on GitHub and starts the game in ~\\GlassGames\\{GameName.Folder(name)}.";
+            _newRepoNote.Foreground = G.Ink3;
+        }
     }
 
     // MARK: The joiner's answers

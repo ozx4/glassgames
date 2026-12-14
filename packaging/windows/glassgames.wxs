@@ -2,17 +2,34 @@
 <!--
   GlassGames for Windows: a per-user MSI (no administrator rights), built with WiX 5 by packaging/windows/build-msi.sh.
 
-  It installs the signed ggd.exe where install.ps1 does (%LOCALAPPDATA%\Programs\ggd), puts that folder on the user's
-  PATH, and adds GlassGames to the Start menu (`ggd open`: the studio, after setting up the first time). It carries
-  git too (MinGit, Git for Windows' portable build, in ggd\git): ggd uses it first, and its cmd folder goes at the end
-  of the PATH, so a git the person has comes first and a coding agent finds one either way. MinGit is GPL-2.0: its
+  It installs the Studio Manager, GlassGames.exe (the WinUI app in packaging/windows/app, self-contained, so nothing else is
+  needed to run it), in %LOCALAPPDATA%\Programs\GlassGames; the whole publish folder is harvested from app\ by `Files`. Beside
+  it, as before, the signed ggd.exe in %LOCALAPPDATA%\Programs\ggd (install.ps1 and the app both expect it there), on the
+  user's PATH. The app has a folder of its own so that uninstalling it is one folder, and ggd's folder (a command-line tool,
+  with MinGit in git\) keeps the place it has always had. Programs\GlassGames and Programs\ggd both go on uninstall.
+
+  GlassGames in the Start menu starts GlassGames.exe, with the GlassGames icon. glassgames:// (the links the store's
+  emails and the browser hand over) is registered for this user in HKCU\Software\Classes\glassgames, pointing at the app,
+  and removed on uninstall. The app's own data (%LOCALAPPDATA%\GlassGames: the licenses) is the person's, never installed
+  by this package and never removed by it.
+
+  The app shows the purchase page in Microsoft's WebView2 runtime. The MSI looks for it (Evergreen, per machine or per
+  user, 64- or 32-bit view) and stops with a plain message when it is missing; GlassGames Setup (setup.wxs) installs
+  Microsoft's bootstrapper first, so the usual download never meets that message.
+
+  It carries git too (MinGit, Git for Windows' portable build, in ggd\git): ggd uses it first, and its cmd folder goes at the
+  end of the PATH, so a git the person has comes first and a coding agent finds one either way. MinGit is GPL-2.0: its
   LICENSE.txt is installed beside it, and its source is at https://github.com/git-for-windows/git (the release
-  build-msi.sh names). Its last page has "Open when installed", ticked: Finish then runs `ggd open` in a PowerShell
-  window that stays open, which joins a studio the first time (hosting one needs a Mac or Linux computer) and then
-  opens it. Uninstalling takes all of it away again.
+  build-msi.sh names). The last page has "Open when installed", ticked: Finish opens the Studio Manager, which sets the
+  studio up the first time and is the Manage window after. Uninstalling takes all of it away again.
 
   The UpgradeCode and the component GUIDs never change: they are how a newer GlassGames MSI finds and replaces an older
-  one, and how Windows tracks what each component installed.
+  one (one from before the app included: its components are removed, the new ones installed), and how Windows tracks
+  what each component installed. The harvested app files get GUIDs from their paths, the same each build.
+
+  `wix build` runs no ICE validation, so the harvested app files (no registry key path, which ICE38 asks of a per-user file;
+  no RemoveFolder for each folder, ICE64) need no suppression. Windows Installer removes the files and the folders it
+  made, which is proved on a real PC (packaging/windows/app/README.md).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="GlassGames" Manufacturer="Drycraf, Inc." Version="$(Version)" UpgradeCode="c4c49932-ac22-4911-95bd-44ec36eba06e"
@@ -28,6 +45,15 @@
     <Property Id="ARPHELPLINK" Value="https://github.com/ozx4/glassgames" />
     <Property Id="ARPNOREPAIR" Value="1" />
 
+    <!-- WebView2: Microsoft's Evergreen runtime, which the app's purchase page needs. Its version ("pv") is in the registry
+         under this client id: per machine in HKLM (the 32-bit view's key on a 64-bit PC), or per user in HKCU. 0.0.0.0 means
+         it was removed. -->
+    <Property Id="WV2_HKLM64"><RegistrySearch Id="Wv2Hklm64" Root="HKLM" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" Bitness="always64" /></Property>
+    <Property Id="WV2_HKLM32"><RegistrySearch Id="Wv2Hklm32" Root="HKLM" Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" Bitness="always64" /></Property>
+    <Property Id="WV2_HKCU"><RegistrySearch Id="Wv2Hkcu" Root="HKCU" Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" Name="pv" Type="raw" Bitness="always64" /></Property>
+    <Launch Condition="Installed OR (WV2_HKLM64 AND WV2_HKLM64 &lt;&gt; &quot;0.0.0.0&quot;) OR (WV2_HKLM32 AND WV2_HKLM32 &lt;&gt; &quot;0.0.0.0&quot;) OR (WV2_HKCU AND WV2_HKCU &lt;&gt; &quot;0.0.0.0&quot;)"
+            Message="GlassGames needs the Microsoft Edge WebView2 Runtime, and this PC doesn't have it yet. Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 (Microsoft's own page; no administrator needed), then run this installer again. GlassGames Setup installs it for you." />
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="ggd">
@@ -39,22 +65,36 @@
             <RegistryValue Root="HKCU" Key="Software\Drycraf\GlassGames" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" Permanent="no" />
             <Environment Id="GitPath" Name="PATH" Value="[INSTALLFOLDER]git\cmd" Part="last" Action="set" System="no" Permanent="no" />
+            <RemoveFolder Id="RemoveGitDir" Directory="GitDir" On="uninstall" />
             <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
             <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
           </Component>
         </Directory>
+        <Directory Id="APPFOLDER" Name="GlassGames" />
       </Directory>
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenu" Guid="3e2a95fa-4718-4b90-a146-ffcdbf30e140">
-        <Shortcut Id="SetupShortcut" Name="GlassGames" Description="Open the GlassGames studio (the first time, join one)"
-                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
-                  Arguments="-NoExit -NoLogo -Command &quot;Set-Location $HOME; &amp; '[INSTALLFOLDER]ggd.exe' open&quot;"
-                  Icon="GlassGames.ico" />
+        <Shortcut Id="AppShortcut" Name="GlassGames" Description="Open GlassGames: set up a studio, and manage it"
+                  Target="[APPFOLDER]GlassGames.exe" WorkingDirectory="APPFOLDER" Icon="GlassGames.ico" />
         <RegistryValue Root="HKCU" Key="Software\Drycraf\GlassGames" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+
+    <!-- The app: its folder, the glassgames:// link for this user (the same keys the app writes for itself when it runs) and
+         every file of the publish folder. -->
+    <ComponentGroup Id="App" Directory="APPFOLDER">
+      <Component Id="AppProtocol" Guid="6a0f1b0e-2f4c-4d9b-9b52-1c0e55a7e3d1">
+        <RegistryValue Root="HKCU" Key="Software\Classes\glassgames" Type="string" Value="URL:GlassGames" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\glassgames" Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\glassgames\DefaultIcon" Type="string" Value="&quot;[APPFOLDER]GlassGames.exe&quot;,0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\glassgames\shell\open\command" Type="string" Value="&quot;[APPFOLDER]GlassGames.exe&quot; &quot;%1&quot;" />
+        <RemoveRegistryKey Action="removeOnUninstall" Root="HKCU" Key="Software\Classes\glassgames" />
+        <RemoveFolder Id="RemoveAppFolder" Directory="APPFOLDER" On="uninstall" />
+      </Component>
+      <Files Include="app\**" />
+    </ComponentGroup>
 
     <!-- MinGit, file by file (build-msi.sh unpacks it into git\ beside this file). -->
     <ComponentGroup Id="Git" Directory="GitDir">
@@ -64,6 +104,7 @@
     <Feature Id="Main" Title="GlassGames">
       <ComponentRef Id="Ggd" />
       <ComponentRef Id="StartMenu" />
+      <ComponentGroupRef Id="App" />
       <ComponentGroupRef Id="Git" />
     </Feature>
 
@@ -72,16 +113,14 @@
     <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
     <WixVariable Id="WixUIBannerBmp" Value="banner.bmp" />
     <WixVariable Id="WixUIDialogBmp" Value="dialog.bmp" />
-    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="ggd is installed and on your PATH. GlassGames is in the Start menu: it opens the studio whenever you want it." />
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed (the first time, you join a studio first)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="GlassGames is in the Start menu: it sets up your studio the first time and manages it after. ggd, the command-line tool, is on your PATH." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
     <UI>
-      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartSetup" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartApp" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
     </UI>
-    <!-- A new PowerShell window that stays open, with ggd and its git on its PATH (this install's PATH change reaches
-         new windows only after the installer has finished): `ggd open` sets up if this PC isn't yet, then opens the
-         studio in it. -->
-    <CustomAction Id="StartSetup" Directory="INSTALLFOLDER" Return="asyncNoWait" Impersonate="yes"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoExit -NoLogo -Command &quot;$env:Path += ';[INSTALLFOLDER];[INSTALLFOLDER]git\cmd'; Set-Location $HOME; ggd open&quot;" />
+    <!-- The Studio Manager, as the person (the installer runs as them, per user). Asynchronous: Finish doesn't wait for the app to close. -->
+    <CustomAction Id="StartApp" Directory="APPFOLDER" Return="asyncNoWait" Impersonate="yes"
+                  ExeCommand="&quot;[APPFOLDER]GlassGames.exe&quot;" />
   </Package>
 </Wix>

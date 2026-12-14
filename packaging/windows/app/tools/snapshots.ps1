@@ -20,6 +20,8 @@ $setup = [ordered]@{
   'setup-welcome'        = @{ GG_STEP = 'welcome' }
   'setup-side'           = @{ GG_STEP = 'side'; GG_SIDE = 'host' }
   'setup-game'           = @{ GG_STEP = 'game'; GG_SIDE = 'host' }
+  'setup-game-github'    = @{ GG_STEP = 'game'; GG_SIDE = 'host'; GG_GAME = 'github' }
+  'setup-game-newrepo'   = @{ GG_STEP = 'game'; GG_SIDE = 'host'; GG_GAME = 'github'; GG_REPO = 'new' }
   'setup-invite'         = @{ GG_STEP = 'invite'; GG_SIDE = 'join' }
   'setup-run-waiting'    = @{ GG_STEP = 'run'; GG_SIDE = 'host'; GG_STATE = 'waiting' }
   'setup-run-tools'      = @{ GG_STEP = 'run'; GG_SIDE = 'host'; GG_STATE = 'tools' }
@@ -54,7 +56,7 @@ if ($Set -in 'setup', 'all')  { $setup.GetEnumerator()  | ForEach-Object { $all[
 if ($Set -in 'manage', 'all') { $manage.GetEnumerator() | ForEach-Object { $all[$_.Key] = $_.Value } }
 if ($Set -in 'engine', 'all') { $engine.GetEnumerator() | ForEach-Object { $all[$_.Key] = $_.Value } }
 
-$names = 'GG_SNAPSHOT','GG_FAKE','GG_STEP','GG_SIDE','GG_STATE','GG_MANAGE','GG_MANAGE_FRESH','GG_ENGINE','GG_PLAN','GG_POPOVER','GG_STANDUP','GG_ERROR','GG_DATA_DIR','GG_LICENSE_FILE','GG_MEMBERSHIP_FILE'
+$names = 'GG_SNAPSHOT','GG_FAKE','GG_STEP','GG_SIDE','GG_STATE','GG_MANAGE','GG_MANAGE_FRESH','GG_ENGINE','GG_PLAN','GG_POPOVER','GG_STANDUP','GG_ERROR','GG_GAME','GG_REPO','GG_DATA_DIR','GG_LICENSE_FILE','GG_MEMBERSHIP_FILE'
 foreach ($name in $all.Keys) {
   if ($Only.Count -gt 0 -and $Only -notcontains $name) { continue }
   foreach ($n in $names) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }

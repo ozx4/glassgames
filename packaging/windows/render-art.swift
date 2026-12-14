@@ -143,25 +143,44 @@ let splash = bitmap(440, 264) {
 }
 writeBMP(splash, out.appendingPathComponent("splash.bmp"))
 
-// The icon: the mark on a silver tile, PNG entries from 16 to 256 (Windows Vista and later read them).
-var pngs: [(Int, Data)] = []
-for px in [16, 24, 32, 48, 64, 128, 256] {
+// The icon: the mark on a silver tile, in the sizes Windows asks for (16 to 256, with the in-between ones the shell uses at
+// other scales: 20, 24, 40). 256 is a PNG entry; the smaller ones are classic 32-bit DIB entries, which every Windows
+// reader takes (resource compilers, the installer's ARP, the title bar). The app and both installers use this one file.
+func dib(_ rep: NSBitmapImageRep) -> Data {
+    let px = rep.pixelsWide
+    var d = Data()
+    func u16(_ v: Int) { d.append(contentsOf: [UInt8(v & 0xff), UInt8(v >> 8 & 0xff)]) }
+    func u32(_ v: Int) { d.append(contentsOf: [UInt8(v & 0xff), UInt8(v >> 8 & 0xff), UInt8(v >> 16 & 0xff), UInt8(v >> 24 & 0xff)]) }
+    let maskRow = ((px + 31) / 32) * 4
+    u32(40); u32(px); u32(px * 2); u16(1); u16(32); u32(0); u32(px * px * 4 + maskRow * px); u32(0); u32(0); u32(0); u32(0)
+    for y in stride(from: px - 1, through: 0, by: -1) {
+        for x in 0..<px {
+            let c = rep.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+            let a = c.alphaComponent
+            d.append(contentsOf: [UInt8((c.blueComponent * 255).rounded()), UInt8((c.greenComponent * 255).rounded()), UInt8((c.redComponent * 255).rounded()), UInt8((a * 255).rounded())])
+        }
+    }
+    d.append(Data(count: maskRow * px))
+    return d
+}
+var images: [(Int, Data)] = []
+for px in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
     let rep = bitmap(px, px) {
         let inset = CGFloat(px) * 0.06
         tile(CGRect(x: inset, y: inset * 1.4, width: CGFloat(px) - inset * 2, height: CGFloat(px) - inset * 2))
     }
-    pngs.append((px, rep.representation(using: .png, properties: [:])!))
+    images.append((px, px >= 256 ? rep.representation(using: .png, properties: [:])! : dib(rep)))
 }
-var ico = Data([0, 0, 1, 0, UInt8(pngs.count), 0])
-var offset = 6 + 16 * pngs.count
-for (px, png) in pngs {
+var ico = Data([0, 0, 1, 0, UInt8(images.count), 0])
+var offset = 6 + 16 * images.count
+for (px, image) in images {
     let n = px >= 256 ? 0 : UInt8(px)
     ico.append(contentsOf: [n, n, 0, 0, 1, 0, 32, 0])
-    ico.append(contentsOf: withUnsafeBytes(of: UInt32(png.count).littleEndian, Array.init))
+    ico.append(contentsOf: withUnsafeBytes(of: UInt32(image.count).littleEndian, Array.init))
     ico.append(contentsOf: withUnsafeBytes(of: UInt32(offset).littleEndian, Array.init))
-    offset += png.count
+    offset += image.count
 }
-for (_, png) in pngs { ico.append(png) }
+for (_, image) in images { ico.append(image) }
 try ico.write(to: out.appendingPathComponent("glassgames.ico"))
 
 // The license page: LICENSE as RTF, one paragraph per blank-line-separated block.

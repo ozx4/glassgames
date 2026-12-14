@@ -11,6 +11,7 @@ app uses, and checks licenses with the same rules (`Engine.swift`: `EngineLicens
 | `src/GlassGames.App` | The WinUI 3 app (Windows App SDK, unpackaged, self-contained): `Design/G.cs` (the materials), `Views/`, `Shell/` (single instance, the `glassgames://` registration, minimum size, snapshot mode) |
 | `tests/GlassGames.Core.Tests` | A console runner (no test framework); `make-vectors.mjs` signs its license vectors with Node's Ed25519 |
 | `tools/snapshots.ps1` | Draws every state to a PNG on a Windows desktop |
+| `../build-windows.sh` | One command on a Mac: ggd.exe, the app, the MSI and GlassGames Setup (see Installing) |
 
 ## Build and test
 
@@ -38,3 +39,34 @@ and `GG_SITE_URL` apply (and `GG_LICENSE_PUBKEY` only while no key is baked).
 Mac's (`GG_SIDE`, `GG_STATE`, `GG_MANAGE`, `GG_MANAGE_FRESH`, `GG_ENGINE`, `GG_PLAN`, `GG_POPOVER`, `GG_STANDUP`, `GG_ERROR`, `GG_DELAY`,
 `GG_SIZE=WxH`). The web view draws a placeholder. A snapshot needs a signed-in desktop; over SSH, run `tools/snapshots.ps1` as a
 scheduled task in the user's session (`schtasks /Create /IT /SC ONCE ...`, then `/Run`, then `/Delete`).
+
+## Installing
+
+The app ships in the Windows installer (`../glassgames.wxs`, the per-user MSI; `../setup.wxs`, GlassGames Setup around it).
+
+```sh
+GG_LICENSE_KEY=<base64url public key> GGD_WIN_BUILD_HOST=<ssh host> ../build-windows.sh
+# a test build against the local store adds GG_STORE_URL=http://127.0.0.1:8795 GG_SITE_URL=http://127.0.0.1:4334
+```
+
+It builds `ggd.exe`, then on the Windows host publishes this app (`dotnet publish -c Release -p:Platform=x64`, self-contained) and
+builds `dist/ggd-win-x64.msi` and `dist/ggd-win-x64-setup.exe` (the version is `package.json`'s). It stops at once without
+`GG_LICENSE_KEY`; `--unbaked` is the development build. Nothing is signed (`../../sign-windows.sh` does that, after the owner's go-ahead).
+
+- **Where.** The app is in `%LOCALAPPDATA%\Programs\GlassGames` (its own folder, so removing it is one folder). `ggd.exe` and MinGit
+  stay in `%LOCALAPPDATA%\Programs\ggd`, where `install.ps1` and this app look for them.
+- **Start menu and Finish.** "GlassGames" in the Start menu and the last page's "Open when installed" start `GlassGames.exe`.
+- **Icon.** `GlassGames.ico` (16, 20, 24, 32, 40, 48, 64, 128, 256 px; the 256 is a PNG) is rendered by `../render-art.swift` from the mark.
+  It is the exe's icon, the window's icon (`AppWindow.SetIcon`), the shortcut's and the installer's `ARPPRODUCTICON`. The copy in
+  `src/GlassGames.App/Assets` lets the app build from a checkout; the build script renders it afresh.
+- **Links.** The MSI registers `glassgames://` for the user (`HKCU\Software\Classes\glassgames`: URL Protocol, DefaultIcon,
+  `shell\open\command` = `"...\GlassGames.exe" "%1"`), the keys the app writes for itself too, and removes them on uninstall.
+- **WebView2.** The purchase page needs Microsoft's Evergreen WebView2 runtime. The MSI looks for it (HKLM, HKLM's 32-bit view, HKCU) and
+  stops with a message naming Microsoft's download when it is missing. GlassGames Setup installs Microsoft's bootstrapper first on a PC
+  without it (downloaded at build time from Microsoft's link; its SHA-256 and signature are checked and logged), so the download people
+  use never meets that message.
+- **Upgrading.** The MSI keeps its UpgradeCode and the older components' GUIDs: a newer MSI replaces an older one, one from before the app
+  existed included.
+- **Uninstalling** (Apps & features, or `msiexec /x`) removes the app folder, the shortcut and the protocol keys. **It leaves the person's
+  data in place**: `%LOCALAPPDATA%\GlassGames` (the licenses and the app's settings) is not installed by the package and is never removed by it.
+  A reinstall finds the licenses where they were.

@@ -14,6 +14,11 @@ public sealed class Answers
     /// <summary>The host's game: "local" (a name, in ~\GlassGames\NAME) or "github" (OWNER/NAME in <see cref="Github"/>).</summary>
     public string? GameKind { get; set; }
     public string? LocalName { get; set; }
+    /// <summary>Connect GitHub's "New repo": setup makes NewRepoOwner/NewRepoName on GitHub, instead of using a repo in the list.</summary>
+    public bool? NewRepo { get; set; }
+    public string? NewRepoOwner { get; set; }
+    public string? NewRepoName { get; set; }
+    public bool? NewRepoPublic { get; set; }
     /// <summary>The line setup printed for co-devs, when this window ran it.</summary>
     public string? HostLine { get; set; }
 }
@@ -43,6 +48,19 @@ public sealed class SetupModel
     public bool Installing { get; private set; }
     public IReadOnlyList<Tool> Tools { get; set; } = [];
     private bool _openedWhenInstalled;
+
+    // The host's GitHub choice (the Mac's GitHubState).
+    public enum GitHubState { Unknown, Missing, SignedOut, SigningIn, Ready }
+    public GitHubState Gh { get; set; } = GitHubState.Unknown;
+    /// <summary>The one-time code gh shows while the person signs in in the browser.</summary>
+    public string? GhCode { get; set; }
+    public IReadOnlyList<GHRepo> GhRepos { get; set; } = [];
+    /// <summary>Where a new repo can go: the person's GitHub account, then their organizations.</summary>
+    public IReadOnlyList<string> GhOwners { get; set; } = [];
+    public bool GhLoading { get; set; }
+    public string? GhNote { get; set; }
+    public string RepoQuery { get; set; } = "";
+    private GitHubCli.Login? _ghLogin;
 
     public SetupReport? Report { get; set; }
     /// <summary>The step running now (by id), or "all" for a whole run.</summary>
@@ -116,6 +134,7 @@ public sealed class SetupModel
 
     public void Go(Step to)
     {
+        if (to != Step.Game) StopGitHubSignIn();
         Failure = null;
         Approving = false;
         CurrentStep = to;
@@ -149,9 +168,33 @@ public sealed class SetupModel
     public bool GameOK => Fake || A.GameKind switch
     {
         "local" => LocalFolder.Length > 0,
-        "github" => GameName.IsRepo(A.Github.Trim()),
+        "github" => CreatingRepo ? GameName.IsRepo(NewRepoFull) && !NewRepoTaken : GameName.IsRepo(A.Github.Trim()),
         _ => false,
     };
+
+    /// <summary>Connect GitHub, making a new repo rather than using one the person has.</summary>
+    public bool CreatingRepo => A.GameKind == "github" && A.NewRepo == true;
+
+    public string NewRepoOwner => A.NewRepoOwner is { Length: > 0 } o ? o : GhOwners.FirstOrDefault() ?? "";
+
+    /// <summary>The new repo's name as GitHub will have it (and its folder, ~\GlassGames\NAME).</summary>
+    public string NewRepoFull => $"{NewRepoOwner}/{GameName.Folder(A.NewRepoName ?? "")}";
+
+    /// <summary>The person already has a repo by that name: they pick it from the list instead.</summary>
+    public bool NewRepoTaken => GhRepos.Any(r => string.Equals(r.NameWithOwner, NewRepoFull, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The game's GitHub repo: the one picked, or the one setup makes.</summary>
+    public string GameRepo => CreatingRepo ? NewRepoFull : A.Github.Trim();
+
+    public IReadOnlyList<GHRepo> ShownRepos => GitHubCli.Filter(GhRepos, RepoQuery);
+
+    public void UseNewRepo(bool on)
+    {
+        A.HostLine = null;
+        A.NewRepo = on;
+        Save();
+        Notify();
+    }
 
     public void ChooseGame(string kind)
     {
@@ -159,6 +202,94 @@ public sealed class SetupModel
         A.GameKind = kind;
         Save();
         Notify();
+        if (kind == "github") _ = CheckGitHubAsync();
+    }
+
+    /// <summary>Looks at the GitHub CLI: installed, signed in, and then the person's repos.</summary>
+    public async Task CheckGitHubAsync()
+    {
+        if (Fake || Gh == GitHubState.SigningIn) return;
+        if (GitHubCli.Path is null) Gh = GitHubState.Missing;
+        else if (await GitHubCli.SignedInAsync())
+        {
+            Gh = GitHubState.Ready;
+            Notify();
+            if (GhRepos.Count == 0) await LoadReposAsync();
+        }
+        else Gh = GitHubState.SignedOut;
+        Notify();
+    }
+
+    public async Task LoadReposAsync()
+    {
+        GhLoading = true;
+        Notify();
+        try
+        {
+            GhRepos = await GitHubCli.ReposAsync();
+            GhNote = GhRepos.Count == 0 ? "No repos listed. Type owner/name below." : null;
+            GhOwners = await GitHubCli.OwnersAsync();
+            if (A.NewRepoOwner is { } o && !GhOwners.Contains(o)) A.NewRepoOwner = null;
+        }
+        finally { GhLoading = false; Notify(); }
+    }
+
+    public void PickRepo(GHRepo r)
+    {
+        A.HostLine = null;
+        A.Github = r.NameWithOwner;
+        Save();
+        Notify();
+    }
+
+    /// <summary><c>gh auth login --web</c>, its one-time code shown here; <c>gh auth status</c> is polled until it says signed in.</summary>
+    public void SignInToGitHub()
+    {
+        if (Fake || Gh == GitHubState.SigningIn || GitHubCli.Path is not { } g) return;
+        Gh = GitHubState.SigningIn;
+        GhCode = null;
+        GhNote = null;
+        var login = new GitHubCli.Login();
+        _ghLogin = login;
+        login.Begin(g, code => { GhCode = code; Notify(); });
+        Notify();
+        _ = Task.Run(async () =>
+        {
+            DateTime? endedAt = null;
+            while (Gh == GitHubState.SigningIn && ReferenceEquals(_ghLogin, login))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2));
+                if (await GitHubCli.SignedInAsync())
+                {
+                    login.Stop();
+                    _ghLogin = null;
+                    GhCode = null;
+                    Gh = GitHubState.Ready;
+                    await LoadReposAsync();
+                    return;
+                }
+                // gh ended without a sign-in (cancelled in the browser, or it failed): one more look, then say so.
+                if (!login.Running)
+                {
+                    endedAt ??= DateTime.UtcNow;
+                    if ((DateTime.UtcNow - endedAt.Value).TotalSeconds > 4)
+                    {
+                        Gh = GitHubState.SignedOut;
+                        GhCode = null;
+                        GhNote = "GitHub sign-in didn't finish. Try again.";
+                        Notify();
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    public void StopGitHubSignIn()
+    {
+        _ghLogin?.Stop();
+        _ghLogin = null;
+        if (Gh == GitHubState.SigningIn) { Gh = GitHubState.SignedOut; GhCode = null; Notify(); }
     }
 
     public bool CanContinue
@@ -208,6 +339,7 @@ public sealed class SetupModel
         switch (CurrentStep)
         {
             case Step.Side or Step.Welcome: Tools = Engine.Tools.Look(A.Side); break;
+            case Step.Game when A.GameKind == "github": await CheckGitHubAsync(); break;
             case Step.Run: await SetUpAsync(); break;
         }
     }
@@ -237,7 +369,7 @@ public sealed class SetupModel
     /// </summary>
     public IReadOnlyList<string> AnswerFlags => Guard(BuildFlags());
 
-    private static readonly string[] ValueOptions = ["--name", "--github", "--join", "--repo", "--dir", "--invite", "--only"];
+    private static readonly string[] ValueOptions = ["--name", "--github", "--new-github", "--join", "--repo", "--dir", "--invite", "--only"];
 
     public static IReadOnlyList<string> Guard(IReadOnlyList<string> f)
     {
@@ -255,6 +387,7 @@ public sealed class SetupModel
                 // Only the game, and whether the agent is added: the rest of setup has its defaults.
                 var f = new List<string> { "--host", "--no-open" };
                 if (A.GameKind == "local") f.AddRange(["--new-workspace", "--name", LocalFolder]);
+                else if (A.GameKind == "github" && CreatingRepo) { f.AddRange(["--new-github", NewRepoFull]); if (A.NewRepoPublic == true) f.Add("--public"); }
                 else if (A.GameKind == "github") f.AddRange(["--github", A.Github.Trim()]);
                 var claude = Engine.Tools.ClaudeInstalled || (Fake && Tools.Any(t => t.Id == "claude" && t.Found));
                 f.Add(claude ? "--add-claude-mcp" : "--no-agent");

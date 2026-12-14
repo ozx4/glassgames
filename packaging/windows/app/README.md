@@ -29,7 +29,7 @@ dotnet build src\GlassGames.App\GlassGames.App.csproj -c Release -p:Platform=x64
 Baked in at build time, the way the Mac bakes `GG_LICENSE_KEY` (a security review: a runtime variable must not be able to point a
 release at another store): `-p:GGLicenseKey=<base64url of the 32-byte key>`, and `-p:GGStoreUrl=` and `-p:GGSiteUrl=` (production,
 https://glassgames.dev, by default). A test build against the local store names them:
-`-p:GGStoreUrl=http://127.0.0.1:8795 -p:GGSiteUrl=http://127.0.0.1:4334`. `-p:GGUnbaked=true` bakes no address, and then `GG_STORE_URL`
+`-p:GGStoreUrl=http://127.0.0.1:8795 -p:GGSiteUrl=http://127.0.0.1:4334`. A Release build stops with an error unless the key is 43 characters of base64url and both addresses are origins (https, or http on 127.0.0.1 or localhost); `-p:GGUnbaked=true` says on purpose that a development build bakes nothing. It bakes no address, and then `GG_STORE_URL`
 and `GG_SITE_URL` apply (and `GG_LICENSE_PUBKEY` only while no key is baked).
 
 ## Snapshot mode

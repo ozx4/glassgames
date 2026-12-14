@@ -517,3 +517,123 @@ enum GitHubCLI {
         }
     }
 }
+
+// MARK: - Managing the studio (ggd host invite|requests|approve|deny|people, ggd settings)
+
+/// What `ggd ... --json` returns for the Manage window. Every call exits 0 with an object, or nonzero with
+/// `{"error":"message"}` on stdout.
+enum Manage {
+    struct Invite: Decodable, Equatable, Identifiable {
+        let id: String
+        /// Only the call that makes an invite returns its code (and the line to send); the list never does.
+        let code: String?
+        let line: String?
+        let role: String
+        let created: Double?
+        let expires: Double
+        let used: Bool?
+    }
+
+    struct Request: Decodable, Equatable, Identifiable {
+        let id: String
+        /// "person" or "machine".
+        let kind: String
+        let login: String?
+        let name: String?
+        let machine: String?
+        let tags: [String]?
+        let os: String?
+        let role: String?
+        let at: Double
+
+        var isMachine: Bool { kind == "machine" }
+        /// Who is asking: a person's login, else a machine's name.
+        var who: String { login ?? machine ?? name ?? id }
+    }
+
+    struct People: Decodable, Equatable {
+        /// login to role.
+        let people: [String: String]
+        /// tag to the login it is claimed for, or "machine:NAME" for a tagged machine of its own.
+        let devices: [String: String]
+
+        init(people: [String: String], devices: [String: String] = [:]) { self.people = people; self.devices = devices }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: Key.self)
+            people = try c.decode([String: String].self, forKey: .people)
+            devices = try c.decodeIfPresent([String: String].self, forKey: .devices) ?? [:]
+        }
+        private enum Key: String, CodingKey { case people, devices }
+    }
+
+    struct Settings: Decodable, Equatable {
+        var layout: String?
+        /// "half" (beside you) or "full" (its own window).
+        var window: String?
+        /// claude, codex, gemini, opencode, antigravity, hermes, or "none" (a shell); absent until chosen.
+        var agent: String?
+        var bypass: Bool?
+        var ownWindows: Bool?
+    }
+
+    /// Runs `ggd ARGS --json` and returns its object, or throws the command's own message (kept plain, with anything
+    /// that looks like a token removed).
+    static func call(_ args: [String]) async throws -> [String: Any] {
+        let r = await Runner.run(Engine.ggd, args + ["--json"])
+        return try object(r)
+    }
+
+    static func object(_ r: RunResult) throws -> [String: Any] {
+        let parsed = (try? JSONSerialization.jsonObject(with: Data(r.out.utf8))) as? [String: Any]
+        if r.code != 0 {
+            if let e = parsed?["error"] as? String, !e.isEmpty { throw EngineError.failed(plain(e)) }
+            let line = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+            throw EngineError.failed(plain(line ?? "ggd stopped with code \(r.code)"))
+        }
+        guard let parsed else { throw EngineError.failed("ggd gave an answer this app can't read") }
+        return parsed
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any], key: String? = nil) throws -> T {
+        let value: Any = key.flatMap { object[$0] } ?? object
+        guard JSONSerialization.isValidJSONObject(value) else { throw EngineError.failed("ggd gave an answer this app can't read") }
+        do { return try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: value)) }
+        catch { throw EngineError.failed("ggd gave an answer this app can't read") }
+    }
+
+    /// One short plain line: no control characters, anything that looks like a token replaced, cut at 160 characters.
+    static func plain(_ s: String) -> String {
+        var t = s.unicodeScalars.map { $0.value < 32 || $0.value == 127 ? " " : String($0) }.joined()
+        t = t.trimmingCharacters(in: .whitespaces)
+        t = redact(t)
+        if t.count > 160 { t = String(t.prefix(157)) + "…" }
+        return t
+    }
+
+    /// Replaces what looks like a secret: a known key prefix, a bearer value, or a long run of key characters.
+    static func redact(_ s: String) -> String {
+        let patterns = [
+            #"(?i)bearer\s+\S+"#,
+            #"\b(?:tskey|ghp|gho|ghs|ghu|ghr|github_pat|sk|xox[a-z])[-_][A-Za-z0-9_-]{8,}"#,
+            #"\b[A-Fa-f0-9]{32,}\b"#,
+            #"[A-Za-z0-9_\-+/=]{28,}"#,
+            #"(?i)(token|secret|password|key)\s*[=:]\s*\S+"#,
+        ]
+        var t = s
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p) else { continue }
+            t = re.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "[hidden]")
+        }
+        return t
+    }
+
+    /// A time as a person says it: "in 23 hours", "2 minutes ago".
+    static func when(_ unix: Double, now: Date = Date()) -> String {
+        let secs = Int(unix - now.timeIntervalSince1970)
+        let n = abs(secs)
+        let (v, unit): (Int, String) = n < 5400 ? (max(1, (n + 30) / 60), "minute") : n < 129_600 ? ((n + 1800) / 3600, "hour") : ((n + 43_200) / 86_400, "day")
+        let span = "\(v) \(unit)\(v == 1 ? "" : "s")"
+        if n < 45 { return secs >= 0 ? "in a moment" : "just now" }
+        return secs >= 0 ? "in \(span)" : "\(span) ago"
+    }
+}

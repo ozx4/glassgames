@@ -96,6 +96,46 @@ struct CheckEngine {
             check(false, "a bad answer is refused")
         } catch { check(!error.localizedDescription.isEmpty, "a bad answer is refused: \(error.localizedDescription)") }
 
+        // The Manage window's JSON (ggd host invite|requests|approve|deny|people, ggd settings), as the contract gives it.
+        func obj(_ json: String) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] ?? [:] }
+        do {
+            let made = try Manage.decode(Manage.Invite.self, obj(#"{"invite":{"id":"K7QM2D","code":"K7QM-2DXR-9PFA-3HWE","role":"dev","expires":1765843200,"line":"ggd join K7QM-2DXR-9PFA-3HWE"}}"#), key: "invite")
+            check(made.code == "K7QM-2DXR-9PFA-3HWE" && made.line == "ggd join K7QM-2DXR-9PFA-3HWE" && made.expires == 1765843200, "a new invite: code, line and expiry")
+            let list = try Manage.decode([Manage.Invite].self, obj(#"{"invites":[{"id":"K7QM2D","role":"dev","created":1765756800,"expires":1765843200,"used":false}]}"#), key: "invites")
+            check(list.count == 1 && list[0].code == nil && list[0].used == false, "the invite list has no codes")
+            let reqs = try Manage.decode([Manage.Request].self, obj(#"{"requests":[{"id":"r1","kind":"person","login":"sam@example.com","name":"Sam","machine":"sams-laptop","os":"macOS","role":"dev","at":1765760000},{"id":"r2","kind":"machine","machine":"build-box","tags":["tag:buildbox"],"os":"windows","role":"dev","at":1765760100}]}"#), key: "requests")
+            check(reqs.count == 2 && reqs[0].who == "sam@example.com" && !reqs[0].isMachine, "a person's request is named by login")
+            check(reqs[1].who == "build-box" && reqs[1].isMachine && reqs[1].tags == ["tag:buildbox"], "a machine's request is named by machine, with its tags")
+            let p = try Manage.decode(Manage.People.self, obj(#"{"people":{"owner@example.com":"owner","sam@example.com":"dev"},"devices":{"tag:buildbox":"machine:build-box"}}"#))
+            check(p.people["sam@example.com"] == "dev" && p.devices["tag:buildbox"] == "machine:build-box", "people and devices")
+            let p2 = try Manage.decode(Manage.People.self, obj(#"{"people":{"a@example.com":"owner"}}"#))
+            check(p2.devices.isEmpty, "people with no devices key")
+            let st = try Manage.decode(Manage.Settings.self, obj(#"{"layout":"minimal","window":"full","agent":"claude","bypass":false,"default":true,"ownWindows":true}"#))
+            check(st.layout == "minimal" && st.window == "full" && st.agent == "claude" && st.bypass == false && st.ownWindows == true, "settings")
+            let bare = try Manage.decode(Manage.Settings.self, obj(#"{"bypass":false}"#))
+            check(bare.layout == nil && bare.agent == nil, "settings with nothing chosen yet")
+        } catch { check(false, "manage decoders: \(error.localizedDescription)") }
+
+        // A failure is `{"error":"message"}` with a nonzero exit; the line never carries a token.
+        do {
+            _ = try Manage.object(RunResult(code: 1, out: #"{"error":"no such request r9"}"#, err: ""))
+            check(false, "a failed call throws")
+        } catch { check(error.localizedDescription == "no such request r9", "a failed call says why: \(error.localizedDescription)") }
+        do {
+            _ = try Manage.object(RunResult(code: 2, out: "", err: "\nboom\nmore"))
+            check(false, "a failed call with no JSON throws")
+        } catch { check(error.localizedDescription == "boom", "a failed call with no JSON: the first line of stderr") }
+        do {
+            _ = try Manage.object(RunResult(code: 1, out: #"{"error":"denied with tskey-auth-k1234567890abcdef and Bearer abc.def.ghi and ghp_abcdefghijklmnop1234"}"#, err: ""))
+            check(false, "a token in an error throws")
+        } catch {
+            let m = error.localizedDescription
+            check(!m.contains("tskey") && !m.contains("abc.def") && !m.contains("ghp_") && m.contains("[hidden]"), "tokens in an error are hidden: \(m)")
+        }
+        check(Manage.plain("the code is 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok") == "the code is [hidden] ok", "a long hex string is hidden")
+        check(Manage.plain("Sam can't join: sams-laptop.tail1234.ts.net is offline") == "Sam can't join: sams-laptop.tail1234.ts.net is offline", "names and hosts are kept")
+        check(Manage.when(1_000_000 + 2 * 3600, now: Date(timeIntervalSince1970: 1_000_000)) == "in 2 hours" && Manage.when(1_000_000 - 150, now: Date(timeIntervalSince1970: 1_000_000)) == "3 minutes ago", "times read as a person says them")
+
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

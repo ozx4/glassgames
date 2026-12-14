@@ -107,7 +107,7 @@ personal (they live on the person's computer, in `~/.config/glassgames/games/ID.
 
 ```sh
 ggd games [list] [--refresh] [--json]   # id, name, repo, github, local, lastActivity, lastOpened, current, thumbnail, thumbnailKind, hero, settings
-ggd games add --folder PATH | --github OWNER/NAME | --new [--name NAME] [--asset-command CMD]
+ggd games add --folder PATH | --github OWNER/NAME | --new-github OWNER/NAME [--public] [--description TEXT] | --new [--name NAME] [--asset-command CMD]
 ggd games remove GAME | ggd games rename GAME NEW NAME   # a game's folder and the person's settings stay
 ggd games open GAME [--terminal rex|cmux|tmux]           # the workspace on that game, with its settings
 ggd games settings GAME [set KEY VALUE | unset KEY]      # layout, window, tab, theme, agent, bypass, default, hero, ownWindows

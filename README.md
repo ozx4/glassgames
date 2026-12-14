@@ -153,7 +153,7 @@ start-by-default, and the hero resource. Anything you leave unset follows your w
 
 ```sh
 ggd games                                    # list them: name, repo, last activity, thumbnail
-ggd games add --folder ~/GlassGames/moon     # or --github OWNER/NAME, or --new [--name NAME]
+ggd games add --folder ~/GlassGames/moon     # or --github OWNER/NAME, --new-github OWNER/NAME (makes the repo), or --new [--name NAME]
 ggd games open moon                          # the workspace on that game, with your settings for it
 ggd games settings moon set theme ember      # layout, window, tab, theme, agent, bypass, default, hero
 ggd games hero moon scene/dome               # the thumbnail's picture (none: back to the default)

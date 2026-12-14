@@ -369,7 +369,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     const { gamesCommand } = await import("./games_cmd.ts");
     const { readState, hostDir } = await import("./host_state.ts");
-    return gamesCommand(pos, { json: opt.json === true, refresh: opt.refresh === true, folder: str(opt.folder), github: str(opt.github), newGame: opt.new === true, name: str(opt.name), assetCommand: str(opt["asset-command"]), all: opt.all === true }, {
+    return gamesCommand(pos, { json: opt.json === true, refresh: opt.refresh === true, folder: str(opt.folder), github: str(opt.github), newGithub: str(opt["new-github"]), public: opt.public === true, description: str(opt.description), newGame: opt.new === true, name: str(opt.name), assetCommand: str(opt["asset-command"]), all: opt.all === true }, {
       config,
       out: (l) => console.log(l),
       hosting: () => !!readState(hostDir()).run,

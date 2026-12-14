@@ -36,7 +36,7 @@ struct Answers: Codable, Equatable {
 }
 
 @MainActor @Observable
-final class SetupModel {
+final class SetupModel: GitHubChoosing {
     enum Step: String, CaseIterable {
         case welcome, side, game, invite, run, done
 
@@ -72,7 +72,7 @@ final class SetupModel {
     var tools: [Tool] = []
 
     // Host: the GitHub choice
-    enum GitHubState { case unknown, fetching, missing, signedOut, signingIn, ready }
+    typealias GitHubState = GitHubConnectState
     var gh: GitHubState = .unknown
     var ghCode: String?
     var ghRepos: [GHRepo] = []
@@ -81,7 +81,7 @@ final class SetupModel {
     var ghLoading = false
     var ghNote: String?
     var repoQuery = ""
-    private var ghLogin: GitHubCLI.Login?
+    var ghLogin: GitHubCLI.Login?
 
     // Run
     var report: SetupReport?
@@ -208,101 +208,29 @@ final class SetupModel {
     /// Connect GitHub, making a new repo rather than using one the person has.
     var creatingRepo: Bool { a.gameKind == "github" && a.newRepo == true }
 
-    var newRepoOwner: String { a.newRepoOwner ?? ghOwners.first ?? "" }
-
     /// The new repo's name as GitHub will have it (and its folder, ~/GlassGames/NAME).
     var newRepoNameText: String {
         get { a.newRepoName ?? "" }
         set { a.newRepoName = newValue }
     }
 
-    var newRepoFull: String { "\(newRepoOwner)/\(GameName.folder(a.newRepoName ?? ""))" }
-
-    /// The person already has a repo by that name: they pick it from the list instead.
-    var newRepoTaken: Bool { ghRepos.contains { $0.nameWithOwner.lowercased() == newRepoFull.lowercased() } }
-
     /// The game's GitHub repo: the one picked, or the one setup makes.
     var gameRepo: String { creatingRepo ? newRepoFull : a.github }
 
-    func useNewRepo(_ on: Bool) {
-        a.hostLine = nil
-        withAnimation(.smooth(duration: 0.2)) { a.newRepo = on }
-    }
+    // The GitHub flow (GitHubConnect.swift) reads and sets the choice in setup's answers.
+    var isFake: Bool { fake }
+    var pickedRepo: String { get { a.github } set { a.github = newValue } }
+    func setCreatingRepo(_ on: Bool) { a.newRepo = on }
+    var newOwnerChoice: String? { get { a.newRepoOwner } set { a.newRepoOwner = newValue } }
+    var newRepoPublic: Bool { get { a.newRepoPublic == true } set { a.newRepoPublic = newValue } }
+    var newRepoDescription: String { get { "" } set { } }
+    var asksDescription: Bool { false }
+    func choiceChanged() { a.hostLine = nil }
 
     func chooseGame(_ kind: String) {
         a.hostLine = nil
         withAnimation(.smooth(duration: 0.25)) { a.gameKind = kind }
         if kind == "github" { Task { await checkGitHub() } }
-    }
-
-    /// Looks at the GitHub CLI: installed, signed in, and then the person's repos.
-    func checkGitHub() async {
-        guard !fake, gh != .signingIn else { return }
-        if GitHubCLI.path == nil {
-            // Choosing a GitHub game is the yes: ggd fetches the pinned GitHub CLI itself (no browser, no installer, no password).
-            gh = .fetching
-            ghNote = nil
-            let r = await Deps.install("gh")
-            if let p = r.path { GitHubCLI.managed = p }
-            if GitHubCLI.path == nil { gh = .missing; ghNote = r.message; return }
-        }
-        if await GitHubCLI.signedIn() {
-            gh = .ready
-            if ghRepos.isEmpty { await loadRepos() }
-        } else {
-            gh = .signedOut
-        }
-    }
-
-    func loadRepos() async {
-        ghLoading = true
-        defer { ghLoading = false }
-        ghRepos = await GitHubCLI.repos()
-        ghNote = ghRepos.isEmpty ? "No repos listed. Type owner/name below." : nil
-        ghOwners = await GitHubCLI.owners()
-        if let o = a.newRepoOwner, !ghOwners.contains(o) { a.newRepoOwner = nil }
-    }
-
-    func pickRepo(_ r: GHRepo) { a.hostLine = nil; a.github = r.nameWithOwner }
-
-    /// `gh auth login --web`, its one-time code shown here; `gh auth status` is polled until it says signed in.
-    func signInToGitHub() {
-        guard !fake, gh != .signingIn, let g = GitHubCLI.path else { return }
-        gh = .signingIn
-        ghCode = nil
-        ghNote = nil
-        let login = GitHubCLI.Login()
-        ghLogin = login
-        login.start(g) { [weak self] code in self?.ghCode = code }
-        Task { [weak self] in
-            var endedAt: Date?
-            while let self, self.gh == .signingIn, self.ghLogin === login {
-                try? await Task.sleep(for: .seconds(2))
-                if await GitHubCLI.signedIn() {
-                    login.stop()
-                    self.ghLogin = nil
-                    self.ghCode = nil
-                    self.gh = .ready
-                    await self.loadRepos()
-                    return
-                }
-                // gh ended without a sign-in (cancelled in the browser, or it failed): one more look, then say so.
-                if !login.running {
-                    if endedAt == nil { endedAt = Date() } else if Date().timeIntervalSince(endedAt!) > 4 {
-                        self.gh = .signedOut
-                        self.ghCode = nil
-                        self.ghNote = "GitHub sign-in didn't finish. Try again."
-                        return
-                    }
-                }
-            }
-        }
-    }
-
-    func stopGitHubSignIn() {
-        ghLogin?.stop()
-        ghLogin = nil
-        if gh == .signingIn { gh = .signedOut; ghCode = nil }
     }
 
     var canContinue: Bool {

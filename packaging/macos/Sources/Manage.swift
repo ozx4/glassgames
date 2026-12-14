@@ -88,6 +88,10 @@ final class ManageModel {
     var editing: String?
     var assets: [Manage.AssetThumb] = []
     var adding = false
+    /// Games being added from GitHub or elsewhere: a card each while ggd works (cloning, making), or why it failed.
+    var pending: [PendingGame] = []
+    /// The GitHub flow of the Add a game panel (GitHubConnect.swift).
+    let github = GitHubSession()
     /// Counts up when a picture was drawn again, so the cards read the file again.
     var thumbRev = 0
     var drawing = false

@@ -622,3 +622,42 @@ test("a later game whose repo name can't be a mirror folder (a leading dot) is l
   const names = mirrorGames(cfg, () => undefined).map((m) => m.game.name);
   assert.doesNotThrow(() => runArgs({ ...SETTINGS, mirrorNames: names }), "the container's arguments accept what is left");
 });
+
+test("ggd games add --new-github makes the repo through setup's own path: a game started here, then gh repo create, private unless --public, with a description", async () => {
+  const r = rig();
+  const home = path.join(r.dir, "home");
+  fs.mkdirSync(home);
+  const gh: string[][] = [];
+  let taken = false;
+  const ctx = async () => ({
+    d: {
+      run: async (cmd: string, args: string[], o?: { timeoutMs?: number }) => {
+        if (cmd !== "gh") return realSetupRun(cmd, args, o);
+        gh.push(args);
+        if (args[0] === "auth") return { ok: true, out: "", err: "" };
+        if (args[0] === "repo" && args[1] === "view") return taken ? { ok: true, out: "{}", err: "" } : { ok: false, out: "", err: "Could not resolve to a Repository" };
+        return { ok: true, out: "", err: "" };
+      },
+      home,
+    } as never,
+    say: () => undefined,
+  });
+  const made = await r.run(["add"], { json: true, newGithub: "example-org/star-fall", description: "A small platformer" }, { ctx });
+  assert.deepEqual([made.json.added, made.json.github], ["star-fall", "example-org/star-fall"]);
+  const create = gh.find((a) => a[1] === "create")!;
+  assert.deepEqual(create.slice(0, 5), ["repo", "create", "example-org/star-fall", "--private", "--description"]);
+  assert.equal(create[5], "A small platformer");
+  assert.ok(fs.existsSync(path.join(home, "GlassGames", "star-fall", ".git")), "the game is started in its folder first");
+  const cfg = parseConfig(JSON.parse(fs.readFileSync(r.file, "utf8")), r.dir);
+  assert.equal(findGame(gamesOf(cfg), "star-fall").github, "example-org/star-fall");
+  // Public on request.
+  gh.length = 0;
+  await r.run(["add"], { json: true, newGithub: "example-org/sky-pier", public: true }, { ctx });
+  assert.ok(gh.find((a) => a[1] === "create")!.includes("--public"));
+  assert.ok(!gh.find((a) => a[1] === "create")!.includes("--description"));
+  // A name that is taken on GitHub is refused, in words.
+  taken = true;
+  await assert.rejects(() => r.run(["add"], { json: true, newGithub: "example-org/old-one" }, { ctx }), /already on GitHub/);
+  await assert.rejects(() => r.run(["add"], { json: true, newGithub: "not a repo" }, { ctx }), /--new-github is OWNER\/NAME/);
+  await assert.rejects(() => r.run(["add"], { json: true, newGithub: "a/b", github: "c/d" }, { ctx }), /needs one of/);
+});

@@ -925,7 +925,7 @@ async function missingOnGitHub(c: Ctx, repo: string): Promise<boolean> {
  * A new game on GitHub: started in ~/GlassGames/NAME as a local one is (the starter files and the agent's brief), then
  * made on GitHub from that folder and pushed to it (gh repo create --source --push), so the repo is never empty.
  */
-async function createGame(c: Ctx, repo: string, pub: boolean): Promise<string> {
+export async function createGame(c: GameCtx, repo: string, pub: boolean, description?: string): Promise<string> {
   const { d, say } = c;
   const name = repo.split("/")[1];
   const dir = path.join(d.home, "GlassGames", gameFolderName(name) || "game");
@@ -948,7 +948,7 @@ async function createGame(c: Ctx, repo: string, pub: boolean): Promise<string> {
   if (!(await d.run("gh", ["auth", "status"], { timeoutMs: 20_000 })).ok) throw new Error(`Making ${repo} on GitHub needs the GitHub CLI signed in: gh auth login`);
   if ((await d.run("gh", ["repo", "view", repo, "--json", "name"], { timeoutMs: 30_000 })).ok) throw new Error(`${repo} is already on GitHub: bring it with --github ${repo}`);
   await stageGame(c, dir, name);
-  const r = await d.run("gh", ["repo", "create", repo, pub ? "--public" : "--private", "--source", dir, "--remote", "origin", "--push"], { timeoutMs: 600_000 });
+  const r = await d.run("gh", ["repo", "create", repo, pub ? "--public" : "--private", ...(description ? ["--description", description] : []), "--source", dir, "--remote", "origin", "--push"], { timeoutMs: 600_000 });
   if (!r.ok) {
     // Not made: the folder goes too, so the next run starts whole. Made (gh had set origin) but not pushed: the folder
     // stays, and the next run pushes it.

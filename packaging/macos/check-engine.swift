@@ -444,6 +444,35 @@ struct CheckEngine {
         check(ml("glassgames://manage/games/\(String(repeating: "a", count: 40))") == .game(String(repeating: "a", count: 40)), "a 40-character id is the longest")
         check(ManageLink.validID("ember-drake") && !ManageLink.validID("") && !ManageLink.validID("Ember") && !ManageLink.validID("a\n") && !ManageLink.validID("a\nb"), "ids are checked as ggd checks them")
 
+        // Adding a game from GitHub: gh's and git's messages in plain words, and the words ggd is asked in.
+        let said = [
+            ("GraphQL: Name already exists on this account (createRepository)", "example/star-fall", "example/star-fall already exists on GitHub. Choose it from the list, or pick another name."),
+            ("Couldn't make example/star-fall on GitHub: GraphQL: example-studio forbids you from creating private repositories", "example-studio/star-fall", "That organization doesn't let you create repos. Ask one of its owners, or create it under your own account."),
+            ("Couldn't clone example-studio/hidden: remote: Repository not found.", "example-studio/hidden", "You don't have access to example-studio/hidden, or it doesn't exist. Check the name, or ask the owner to invite you."),
+            ("GraphQL: Could not resolve to a Repository with the name 'example/nope'.", "example/nope", "You don't have access to example/nope, or it doesn't exist. Check the name, or ask the owner to invite you."),
+            ("fatal: unable to access 'https://github.com/example/x.git/': Could not resolve host: github.com", "example/x", "Couldn't reach GitHub. Check your internet connection and try again."),
+            ("Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host i/o timeout", "example/x", "Couldn't reach GitHub. Check your internet connection and try again."),
+            ("gh: To use GitHub CLI, run: gh auth login", "example/x", "Your GitHub sign-in has ended. Sign in again and try again."),
+            ("/Users/ada/GlassGames/x is already there and isn't a checkout of example/x: move it aside", "example/x", "There is already a different folder with that name in ~/GlassGames. Move it aside, or pick another name."),
+            ("Something odd\nwith a second line", "example/x", "GitHub said: Something odd"),
+        ]
+        for (raw, repo, want) in said { check(GitHubError.plain(raw, repo: repo) == want, "plain words for: \(raw.prefix(60))") }
+        check(GitHubError.plain("name already exists").hasPrefix("that repo already exists on GitHub."), "with no repo named, it says 'that repo'")
+        check(GameSource.github("example/moon").args(name: "") == ["games", "add", "--github", "example/moon"], "an existing repo is cloned with --github")
+        check(GameSource.github("example/moon").args(name: "  Moon Harbor ") == ["games", "add", "--github", "example/moon", "--name", "Moon Harbor"], "the display name is trimmed and optional")
+        check(GameSource.newGitHub(repo: "example-studio/ember-keep", isPublic: false, description: "").args(name: "") == ["games", "add", "--new-github", "example-studio/ember-keep"], "a new repo is private unless asked")
+        check(GameSource.newGitHub(repo: "example/a", isPublic: true, description: " A keep that burns ").args(name: "A") == ["games", "add", "--new-github", "example/a", "--public", "--description", "A keep that burns", "--name", "A"], "public and described, in ggd's words")
+        check(GameSource.newGitHub(repo: "example/a", isPublic: false, description: String(repeating: "x", count: 500)).args(name: "")[5].count == 350, "a description is cut at GitHub's 350")
+        check(GameSource.folder("/Users/ada/g").args(name: "") == ["games", "add", "--folder", "/Users/ada/g"] && GameSource.newLocal.args(name: "") == ["games", "add", "--new"], "folders and new workspaces as before")
+        check(GameSource.github("example/moon").repo == "example/moon" && GameSource.newLocal.repo == nil && GameSource.github("example/moon").working == "Cloning example/moon from GitHub…", "what the card says while it works")
+        func repo(_ n: String, _ at: String?) -> GHRepo { GHRepo(nameWithOwner: n, isPrivate: false, description: nil, pushedAt: at) }
+        let merged = GitHubCLI.merge([[repo("me/old", "2026-01-01T00:00:00Z"), repo("me/new", "2026-12-01T00:00:00Z"), repo("me/never", nil)], [repo("Org/mid", "2026-06-01T00:00:00Z"), repo("ME/NEW", "2026-12-01T00:00:00Z")]])
+        check(merged.map { $0.nameWithOwner } == ["me/new", "Org/mid", "me/old", "me/never"], "the person's and their orgs' repos, newest activity first, none twice, never-pushed last: \(merged.map { $0.nameWithOwner })")
+        do {
+            let r = try JSONDecoder().decode([GHRepo].self, from: Data(#"[{"nameWithOwner":"a/b","isPrivate":true,"description":null,"pushedAt":"2026-12-01T00:00:00Z"},{"nameWithOwner":"a/c","isPrivate":false,"description":"x"}]"#.utf8))
+            check(r[0].pushedAt == "2026-12-01T00:00:00Z" && r[1].pushedAt == nil && r[0].isPrivate, "gh's repo list decodes with and without pushedAt")
+        } catch { check(false, "gh repo list decodes: \(error)") }
+
         // The games: what `ggd games list --json` and `ggd games settings --json` say.
         do {
             let list = try Manage.decode([Manage.Game].self, obj(#"{"games":[{"id":"ember-drake","name":"Ember Drake","repo":"/Users/ada/GlassGames/drake","github":"example-org/ember-drake","local":false,"lastActivity":"2026-12-14T13:17:14.000Z","lastOpened":null,"current":true,"thumbnail":"/t/ember-drake.png","thumbnailKind":"scene","hero":null,"settings":{}},{"id":"moon-base","name":"Moon Base","repo":"/Users/ada/GlassGames/moon","github":null,"local":true,"lastActivity":null,"lastOpened":"2026-12-14T13:20:00.000Z","current":false,"thumbnail":null,"thumbnailKind":null,"hero":"scene/dome","settings":{"theme":"ember","layout":"verbose","tab":"claims","default":true,"bypass":false}}],"current":"ember-drake"}"#), key: "games")

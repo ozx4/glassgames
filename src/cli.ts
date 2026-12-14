@@ -66,6 +66,7 @@ import { describeItems, flatten, workProvider, workRefs } from "./project/work.t
 import { RunError } from "./run.ts";
 import { defaultConfig, packaged, readAsset, selfArgv, version } from "./self.ts";
 import { Sources } from "./sources.ts";
+import { CHILD_ENV } from "./studio/switch.ts";
 import { png, type Ground } from "./view/draw.ts";
 
 
@@ -210,6 +211,23 @@ export async function main(argv: string[]): Promise<number> {
     live: ["live/view.ts", () => import("./live/view.ts")],
     "bridge-serve": ["bridge.ts", () => import("./bridge.ts")],
   };
+  // The studio runs under a supervisor, so switching games starts the next studio after this one has exited: one
+  // studio at a time, however many switches (src/studio/switch.ts).
+  if (cmd === "studio" && process.env[CHILD_ENV] !== "1" && !argv.includes("--pane") && process.stdout.isTTY) {
+    const { superviseStudio } = await import("./studio/switch.ts");
+    let live: ReturnType<typeof spawn> | undefined;
+    for (const sig of ["SIGTERM", "SIGHUP"] as const) process.on(sig, () => live?.kill(sig));
+    return superviseStudio(argv.slice(1), {
+      run: (args, env) =>
+        new Promise<number>((resolve) => {
+          const [exe, ...pre] = packaged ? [process.execPath, "studio"] : [process.execPath, path.resolve(import.meta.dirname, "studio/app.ts")];
+          const c = spawn(exe, [...pre, ...args], { stdio: "inherit", env: { ...process.env, ...env } });
+          live = c;
+          c.on("error", () => resolve(1));
+          c.on("exit", (code) => resolve(code ?? 1));
+        }),
+    });
+  }
   if (Object.hasOwn(scripts, cmd)) {
     const [file, load] = scripts[cmd];
     if (packaged) {
@@ -394,6 +412,10 @@ export async function main(argv: string[]): Promise<number> {
       const g = chooseGame(loadConfig(info.configFile), gameKey);
       game = g;
       info = { name: g.name, repo: g.repo ?? info.repo, configFile: info.configFile };
+    } else if (gameKey !== undefined && pos[0] !== "setup") {
+      // A co-dev has no hub.json of the studio's: the game's id goes to the shared studio, which knows its games.
+      if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(gameKey)) throw new Error(`"${gameKey.slice(0, 40)}" isn't a game id (lowercase letters, digits and dashes)`);
+      game = { id: gameKey };
     }
     if (pos[0] === "setup") {
       const { runSetup } = await import("./workspace/setup.ts");

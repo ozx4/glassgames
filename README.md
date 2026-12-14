@@ -162,7 +162,8 @@ ggd games thumb --refresh                    # draw the thumbnails again (they r
 
 A studio from before this is a list of one game and works as it did. `hub.json` gains a `games` list when you add a
 second; its first game stays the file's own `project` and `github`. Hosting mirrors every game; the shared studio shows
-the others' art, and its tasks stay with the first game for now.
+each game's art, tasks and ideas through the bridge, which keeps the games apart (a co-dev opens one with
+`ggd workspace launch --game ID`). Only the first game's shared repo (a game without GitHub) goes through the studio's door.
 
 ## Install and set up
 

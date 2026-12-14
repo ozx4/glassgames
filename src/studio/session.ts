@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../config.ts";
+import { gamesOf } from "../games.ts";
 import { selfArgv } from "../self.ts";
 import { makeIdentify, plainAddress, tailnetSelf, tailscaleWhois, type Person, type Whois } from "../identity.ts";
 
@@ -186,7 +187,13 @@ if (import.meta.main) {
   }
   const view = viewFor(process.env.STUDIO_VIEW);
   if (!view) process.stdout.write(`Welcome to the Terminal Studio, ${who.name} (${who.role}).\n`);
-  const [studio, ...studioArgs] = selfArgv(["studio", ...(view ? ["--pane", view] : [])]);
+  // A game of the studio, when the co-dev asked for one the studio holds; otherwise its first.
+  const wantGame = process.env.STUDIO_GAME ? gamesOf(cfg).find((g) => g.id === process.env.STUDIO_GAME) : undefined;
+  if (process.env.STUDIO_GAME && !wantGame) {
+    process.stderr.write(`This studio has no game "${process.env.STUDIO_GAME.slice(0, 40)}": ${gamesOf(cfg).map((g) => g.id).join(", ")}\n`);
+    process.exit(1);
+  }
+  const [studio, ...studioArgs] = selfArgv(["studio", ...(view ? ["--pane", view] : []), ...(wantGame ? ["--game", wantGame.id] : [])]);
   const r = spawnSync(studio, studioArgs, { stdio: "inherit", env: studioEnv(who, { ...process.env, GLASSGAMES_CONFIG: config, HUB_RUNNER: "/run/hub/runner.sock" }) });
   process.exit(r.status ?? 0);
 }

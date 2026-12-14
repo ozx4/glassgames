@@ -112,8 +112,13 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
     const g = all.find((x) => x.id === id)!;
     return sourcesOf(game.name, g.project?.repo, g.sources);
   });
-  // The other games: art and a place in the list. Their tasks stay with the first game's bridge for now.
-  const games = mirrored.length > 1 ? mirrored.map(({ id }) => ({ id, name: all.find((x) => x.id === id)!.name, sources: sources.filter((s) => all.find((x) => x.id === id)!.sources.includes(s.id)).map((s) => s.id) })) : undefined;
+    // Each game's own project (its refs and phases) and GitHub repo: its tasks come through the bridge, which keeps them apart.
+  const games = mirrored.length > 1
+    ? mirrored.map(({ id }) => {
+        const g = all.find((x) => x.id === id)!;
+        return { id, name: g.name, sources: sources.filter((s) => g.sources.includes(s.id)).map((s) => s.id), ...(g.project ? { project: { name: g.project.name, refs: g.project.refs, phases: g.project.phases } } : {}), ...(g.github ? { github: g.github } : {}) };
+      })
+    : undefined;
   return {
     name: cfg.name,
     host: "0.0.0.0",

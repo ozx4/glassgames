@@ -37,7 +37,9 @@ export function paneArgv(p: PaneSpec, o: { config?: string; agentArgs?: string[]
   if (o.remote !== undefined && p.kind === "studio") {
     parseRemote(o.remote);
     if (p.view !== undefined && !(REMOTE_VIEWS as readonly string[]).includes(p.view)) throw new Error(`The shared studio has no "${p.view}" view.`);
-    return ["ssh", "-t", "--", o.remote, ...(p.view ? ["pane", p.view] : [])];
+    // A game of the studio: `pane VIEW GAME` (the door opens that game's view), and `game GAME` for the whole studio.
+    if (o.game !== undefined && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(o.game)) throw new Error(`"${o.game.slice(0, 40)}" isn't a game id`);
+    return ["ssh", "-t", "--", o.remote, ...(p.view ? ["pane", p.view, ...(o.game ? [o.game] : [])] : o.game ? ["game", o.game] : [])];
   }
   const base = selfArgv([], o);
   const cfg = [...(o.config ? ["--config", o.config] : []), ...(o.game ? ["--game", o.game] : [])];

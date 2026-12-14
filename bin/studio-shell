@@ -11,10 +11,27 @@ view=""
 git=""
 repo=""
 join=""
+game=""
 if [ "${1:-}" = "-c" ]; then
   case "${2:-}" in
-    "pane tasks"|"pane timeline"|"pane activity"|"pane features"|"pane github"|"pane world"|"pane assets"|"pane scenes"|"pane overview"|"pane phases"|"pane code")
-      view="${2#pane }" ;;
+    "pane "*|"game "*)
+      # `pane VIEW [GAME]` or `game GAME`: GAME a game's id (lowercase letters, digits, dashes); the studio checks it is one of its games.
+      rest="${2#* }"
+      case "${2%% *}" in
+        pane)
+          v="${rest%% *}"
+          g=""
+          [ "$rest" != "$v" ] && g="${rest#* }"
+          case "$v" in
+            tasks|timeline|activity|features|github|world|assets|scenes|overview|phases|code) view="$v" ;;
+            *) g="" ;;
+          esac ;;
+        *) g="$rest" ;;
+      esac
+      case "$g" in
+        ""|-*|*[!abcdefghijklmnopqrstuvwxyz0123456789-]*) ;;
+        *) [ "${#g}" -le 40 ] && game="$g" ;;
+      esac ;;
     "join "*)
       # An invite code's join token: the door asks the host, it lets nobody in by itself.
       t="${2#join }"
@@ -48,6 +65,7 @@ exec env -i \
   STUDIO_GIT="$git" \
   STUDIO_REPO="$repo" \
   STUDIO_JOIN="$join" \
+  STUDIO_GAME="$game" \
   GLASSGAMES_CONFIG=/run/hub/hub.json \
   HUB_RUNNER=/run/hub/runner.sock \
   /usr/local/bin/node /app/src/studio/session.ts

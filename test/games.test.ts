@@ -40,19 +40,19 @@ const loaded = (o: Parameters<typeof manifest>[0] = {}, commit = "c1"): Loaded =
 
 const hubJson = (dir: string, extra: Record<string, unknown> = {}) => {
   const file = path.join(dir, "hub.json");
-  fs.writeFileSync(file, JSON.stringify({ name: "Studio", localOwner: true, people: {}, dataDir: path.join(dir, "data"), sources: [{ id: "dragon", name: "Dragon", repo: "/g/dragon", command: ["tool", "{repo}"] }], project: { name: "Dragon", refs: ["repo:dragon"], phases: [], repo: "/g/dragon" }, github: "example-org/dragon", ...extra }, null, 2));
+  fs.writeFileSync(file, JSON.stringify({ name: "Studio", localOwner: true, people: {}, dataDir: path.join(dir, "data"), sources: [{ id: "drake", name: "Drake", repo: "/g/drake", command: ["tool", "{repo}"] }], project: { name: "Drake", refs: ["repo:drake"], phases: [], repo: "/g/drake" }, github: "example-org/drake", ...extra }, null, 2));
   return file;
 };
 
 // ---------- the model and its migration ----------
 
 test("a studio with no games list is a list of one, with everything it had", () => {
-  const cfg = parseConfig({ name: "S", people: {}, sources: [{ id: "a", repo: "/g/a", command: ["t"] }, { id: "b", repo: "/g/b", command: ["t"] }], project: { name: "Dragon Quest", refs: ["repo:dq"], phases: [], repo: "/g/a" }, github: "o/dq" }, "/");
+  const cfg = parseConfig({ name: "S", people: {}, sources: [{ id: "a", repo: "/g/a", command: ["t"] }, { id: "b", repo: "/g/b", command: ["t"] }], project: { name: "Ember Drake", refs: ["repo:ed"], phases: [], repo: "/g/a" }, github: "o/ed" }, "/");
   const games = gamesOf(cfg);
   assert.equal(games.length, 1);
-  assert.deepEqual({ id: games[0].id, name: games[0].name, github: games[0].github, repo: games[0].repo, sources: games[0].sources }, { id: "dragon-quest", name: "Dragon Quest", github: "o/dq", repo: "/g/a", sources: ["a", "b"] });
+  assert.deepEqual({ id: games[0].id, name: games[0].name, github: games[0].github, repo: games[0].repo, sources: games[0].sources }, { id: "ember-drake", name: "Ember Drake", github: "o/ed", repo: "/g/a", sources: ["a", "b"] });
   // Seen as that game, the config is the config it was (the games list aside).
-  const same = withGame(cfg, "dragon-quest");
+  const same = withGame(cfg, "ember-drake");
   assert.deepEqual(same.project, cfg.project);
   assert.equal(same.github, cfg.github);
   assert.deepEqual(same.sources, cfg.sources);
@@ -99,11 +99,11 @@ test("adding a game to a one-game hub.json makes a list of two and changes nothi
   assert.equal(added.id, "moon-base");
   const after = parseConfig(JSON.parse(fs.readFileSync(file, "utf8")), dir);
   const [first, second] = gamesOf(after);
-  assert.deepEqual({ id: first.id, name: first.name, sources: first.sources, github: first.github }, { id: "dragon", name: "Dragon", sources: ["dragon"], github: "example-org/dragon" });
+  assert.deepEqual({ id: first.id, name: first.name, sources: first.sources, github: first.github }, { id: "drake", name: "Drake", sources: ["drake"], github: "example-org/drake" });
   assert.deepEqual(second.sources, ["moon-base"]);
   assert.deepEqual(after.project, before.project, "the studio's own project is still the first game's");
   assert.equal(after.github, before.github);
-  assert.deepEqual(withGame(after, "dragon").sources.map((s) => s.id), ["dragon"], "the first game doesn't pick up the new game's art");
+  assert.deepEqual(withGame(after, "drake").sources.map((s) => s.id), ["drake"], "the first game doesn't pick up the new game's art");
   assert.equal(fs.statSync(file).mode & 0o077, 0, "hub.json names people: 0600");
   assert.throws(() => addGame(file, { name: "moon base", repo: "/g/other" }), /already a game named/);
   assert.throws(() => addGame(file, { name: "Other", repo: "/g/moon" }), /already one of the games/);
@@ -118,10 +118,10 @@ test("remove and rename: the first game's place is taken by the next, the last g
   addGame(file, { name: "Moon Base", repo: "/g/moon", assetCommand: ["tool"] });
   assert.equal(renameGame(file, "moon-base", "Lunar Base").id, "moon-base");
   assert.equal(gamesOf(parseConfig(JSON.parse(fs.readFileSync(file, "utf8")), dir))[1].name, "Lunar Base");
-  assert.throws(() => renameGame(file, "dragon", "lunar base"), /already a game named/);
-  renameGame(file, "dragon", "Dragon Rising");
-  assert.equal(parseConfig(JSON.parse(fs.readFileSync(file, "utf8")), dir).project?.name, "Dragon Rising");
-  removeGame(file, "dragon");
+  assert.throws(() => renameGame(file, "drake", "lunar base"), /already a game named/);
+  renameGame(file, "drake", "Ember Rising");
+  assert.equal(parseConfig(JSON.parse(fs.readFileSync(file, "utf8")), dir).project?.name, "Ember Rising");
+  removeGame(file, "drake");
   const left = parseConfig(JSON.parse(fs.readFileSync(file, "utf8")), dir);
   assert.equal(left.project?.name, "Lunar Base");
   assert.equal(left.github, undefined, "the removed game's GitHub repo went with it");
@@ -229,12 +229,12 @@ test("a thumbnail is a PNG of the card's size: pixels scaled in whole multiples,
 });
 
 test("the placeholder is never blank, is the same for the same name, and shows the initials", () => {
-  assert.equal(initialsOf("Dragon Quest"), "DQ");
+  assert.equal(initialsOf("Ember Drake"), "ED");
   assert.equal(initialsOf("moon"), "MO");
   assert.equal(initialsOf("  !! "), "GG");
   assert.equal(initialsOf("a"), "A");
-  const a = placeholderCard("Dragon Quest");
-  assert.ok(a.equals(placeholderCard("Dragon Quest")));
+  const a = placeholderCard("Ember Drake");
+  assert.ok(a.equals(placeholderCard("Ember Drake")));
   assert.ok(!a.equals(placeholderCard("Moon Base")));
   const d = decodeSync(a);
   assert.equal(d.w, THUMB_W);
@@ -316,63 +316,63 @@ test("ggd games list --json: every game with name, repo, last activity and a thu
   const out = await r.run(["list"]);
   assert.equal(out.code, 0);
   assert.equal(out.json.games.length, 2);
-  const [dragon, moon] = out.json.games;
-  assert.deepEqual({ id: dragon.id, name: dragon.name, repo: dragon.repo, github: dragon.github, local: dragon.local }, { id: "dragon", name: "Dragon", repo: "/g/dragon", github: "example-org/dragon", local: false });
+  const [drake, moon] = out.json.games;
+  assert.deepEqual({ id: drake.id, name: drake.name, repo: drake.repo, github: drake.github, local: drake.local }, { id: "drake", name: "Drake", repo: "/g/drake", github: "example-org/drake", local: false });
   assert.equal(moon.local, true);
   assert.match(moon.lastActivity, /^\d{4}-\d\d-\d\dT/, "the newest commit's time");
-  assert.equal(dragon.lastActivity, null, "no folder here, no activity");
+  assert.equal(drake.lastActivity, null, "no folder here, no activity");
   for (const g of out.json.games) {
     assert.equal(g.thumbnailKind, "placeholder", "a list answers at once with what is kept, else the placeholder");
     assert.ok(fs.existsSync(g.thumbnail));
   }
-  assert.equal(out.json.current, "dragon");
+  assert.equal(out.json.current, "drake");
   // --refresh draws the art's own.
   const fresh = await r.run(["list"], { json: true, refresh: true });
   assert.deepEqual(fresh.json.games.map((g: { thumbnailKind: string }) => g.thumbnailKind), ["scene", "placeholder"], "the fake art has a scene; a game with no art source keeps the placeholder");
   // The plain list is one line a game.
   const plain = await r.run(["list"], {});
-  assert.match(plain.lines[0], /^\* dragon\s+Dragon\s+example-org\/dragon/);
+  assert.match(plain.lines[0], /^\* drake\s+Drake\s+example-org\/drake/);
 });
 
 test("ggd games settings: set, unset and read back as JSON with the options a sheet offers", async () => {
   const r = rig();
-  const set = await r.run(["settings", "dragon", "set", "theme", "midnight"]);
+  const set = await r.run(["settings", "drake", "set", "theme", "midnight"]);
   assert.equal(set.json.settings.theme, "midnight");
-  await r.run(["settings", "dragon", "set", "tab", "claims"]);
-  const read = await r.run(["settings", "Dragon"]);
+  await r.run(["settings", "drake", "set", "tab", "claims"]);
+  const read = await r.run(["settings", "Drake"]);
   assert.deepEqual(read.json.settings, { theme: "midnight", tab: "claims" });
   assert.deepEqual(read.json.options.themes.map((t: { id: string }) => t.id), ["slate", "midnight", "ember", "moss"]);
   assert.equal(read.json.options.themes[1].swatch.length, 3);
   assert.deepEqual(read.json.options.layouts, ["minimal", "standard", "verbose"]);
   assert.ok(read.json.options.tabs.some((t: { id: string }) => t.id === "overview"));
   assert.ok(read.json.options.agents.some((a: { id: string }) => a.id === "none"));
-  const un = await r.run(["settings", "dragon", "unset", "theme"]);
+  const un = await r.run(["settings", "drake", "unset", "theme"]);
   assert.deepEqual(un.json.settings, { tab: "claims" });
-  await assert.rejects(() => r.run(["settings", "dragon", "set", "theme", "neon"]), /theme is one of/);
-  await assert.rejects(() => r.run(["settings", "dragon", "frob"]), /ggd games settings GAME/);
+  await assert.rejects(() => r.run(["settings", "drake", "set", "theme", "neon"]), /theme is one of/);
+  await assert.rejects(() => r.run(["settings", "drake", "frob"]), /ggd games settings GAME/);
   await assert.rejects(() => r.run(["settings", "nobody"]), /No game "nobody"/);
   assert.equal(gameOptions().layouts instanceof Array, true);
 });
 
 test("ggd games hero: the chosen asset is the thumbnail; none goes back to the default; a name that isn't in the art is refused", async () => {
   const r = rig();
-  const set = await r.run(["hero", "dragon", "hero/idle"]);
+  const set = await r.run(["hero", "drake", "hero/idle"]);
   assert.equal(set.json.hero, "hero/idle");
   assert.equal(set.json.thumbnailKind, "hero");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(r.dir, "data", "thumbs", "dragon.json"), "utf8")).asset, "hero/idle");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(r.dir, "data", "thumbs", "drake.json"), "utf8")).asset, "hero/idle");
   const list = await r.run(["list"]);
   assert.equal(list.json.games[0].hero, "hero/idle");
-  await assert.rejects(() => r.run(["hero", "dragon", "hero/nothing"]), /No asset/);
-  const none = await r.run(["hero", "dragon", "none"]);
+  await assert.rejects(() => r.run(["hero", "drake", "hero/nothing"]), /No asset/);
+  const none = await r.run(["hero", "drake", "none"]);
   assert.equal(none.json.hero, null);
   assert.equal(none.json.thumbnailKind, "scene");
-  const assets = await r.run(["assets", "dragon"]);
+  const assets = await r.run(["assets", "drake"]);
   assert.equal(assets.json.assets.length, 3);
 });
 
 test("ggd games thumb draws the thumbnails again only when the art changed", async () => {
   const r = rig();
-  const one = await r.run(["thumb", "dragon"]);
+  const one = await r.run(["thumb", "drake"]);
   assert.equal(one.json.thumbnails[0].redrawn, true);
   assert.equal((await r.run(["thumb"])).json.thumbnails[0].redrawn, false);
   assert.equal((await r.run(["thumb"], { json: true, refresh: true })).json.thumbnails[0].redrawn, true);
@@ -420,10 +420,10 @@ test("ggd games add: a folder, a new local workspace, or a GitHub repo, with set
 test("ggd games open hands the game's id to the opener; without one it says so", async () => {
   const r = rig();
   let opened = "";
-  const o = await r.run(["open", "Dragon"], { json: true }, { open: async (id) => ((opened = id), 0) });
+  const o = await r.run(["open", "Drake"], { json: true }, { open: async (id) => ((opened = id), 0) });
   assert.equal(o.code, 0);
-  assert.equal(opened, "dragon");
-  await assert.rejects(() => r.run(["open", "dragon"]), /runs from the ggd command/);
+  assert.equal(opened, "drake");
+  await assert.rejects(() => r.run(["open", "drake"]), /runs from the ggd command/);
   await assert.rejects(() => r.run(["open"], { json: true }, { open: async () => 0 }), /ggd games open GAME/);
 });
 
@@ -435,11 +435,11 @@ test("MCP: games_list, game_open and game_settings, with the JSON the app gets",
   const seen: string[][] = [];
   const run = async (pos: string[], o: { terminal?: string }) => (seen.push([...pos, ...(o.terminal ? [`terminal=${o.terminal}`] : [])]), "{\"ok\":true}");
   assert.equal((await gameTool("/c.json", "games_list", {}, run))[0].text, "{\"ok\":true}");
-  await gameTool("/c.json", "game_open", { game: "dragon", terminal: "tmux" }, run);
-  await gameTool("/c.json", "game_settings", { game: "dragon" }, run);
-  await gameTool("/c.json", "game_settings", { game: "dragon", key: "theme", value: "moss" }, run);
-  await gameTool("/c.json", "game_settings", { game: "dragon", key: "theme", value: "unset" }, run);
-  assert.deepEqual(seen, [["list"], ["open", "dragon", "terminal=tmux"], ["settings", "dragon"], ["settings", "dragon", "set", "theme", "moss"], ["settings", "dragon", "unset", "theme"]]);
+  await gameTool("/c.json", "game_open", { game: "drake", terminal: "tmux" }, run);
+  await gameTool("/c.json", "game_settings", { game: "drake" }, run);
+  await gameTool("/c.json", "game_settings", { game: "drake", key: "theme", value: "moss" }, run);
+  await gameTool("/c.json", "game_settings", { game: "drake", key: "theme", value: "unset" }, run);
+  assert.deepEqual(seen, [["list"], ["open", "drake", "terminal=tmux"], ["settings", "drake"], ["settings", "drake", "set", "theme", "moss"], ["settings", "drake", "unset", "theme"]]);
   await assert.rejects(() => gameTool("/c.json", "game_open", {}, run), /needs the game/);
   await assert.rejects(() => gameTool("/c.json", "game_settings", { game: "d", key: "theme" }, run), /needs a value/);
 });
@@ -448,7 +448,7 @@ test("MCP games_list through the real command lists the games as JSON", async ()
   const r = rig();
   const c = await gameTool(r.file, "games_list", {});
   const j = JSON.parse(c[0].text!);
-  assert.equal(j.games[0].id, "dragon");
+  assert.equal(j.games[0].id, "drake");
 });
 
 // ---------- the host mirrors every game; the panes carry the game ----------
@@ -476,8 +476,11 @@ test("the host container mirrors every game that names a repo, and each game's a
   assert.deepEqual(mirrorGames(cfg).map((m) => m.game.name), ["alpha", "beta"], "a game with no repo has nothing to mirror");
   const out = containerConfig(cfg, { people: {}, hostname: "g", platform: "darwin", port: 8791 }) as { sources: { id: string; repo: string }[]; games: { id: string; sources: string[] }[]; project: { name: string } };
   assert.deepEqual(out.sources.map((s) => [s.id, s.repo]), [["a", "/var/lib/hub/src/alpha"], ["b", "/var/lib/hub/src/beta"]]);
-  assert.deepEqual(out.games, [{ id: "alpha", name: "Alpha", sources: ["a"] }, { id: "beta", name: "Beta", sources: ["b"] }]);
-  assert.equal(out.project.name, "Alpha", "tasks stay with the first game's bridge");
+  assert.deepEqual(out.games, [
+    { id: "alpha", name: "Alpha", sources: ["a"], project: { name: "Alpha", refs: ["repo:alpha"], phases: [] }, github: "o/alpha" },
+    { id: "beta", name: "Beta", sources: ["b"], project: { name: "Beta", refs: ["repo:beta"], phases: [] } },
+  ]);
+  assert.equal(out.project.name, "Alpha", "the first game is the studio's own project; the others carry theirs in games");
   // The container's own config parses, and its second game shows the art only.
   const inside = parseConfig({ ...out, dataDir: "/data", shared: undefined }, "/");
   assert.deepEqual(withGame(inside, "beta").sources.map((s) => s.id), ["b"]);
@@ -503,7 +506,7 @@ test("a pane's command carries the game, for the studio and the agent alike", ()
 test("openGame: the game's layout reaches the launcher, the game is noted as opened, and no terminal app here is said plainly", async () => {
   const { openGame } = await import("../src/games_open.ts");
   const r = rig();
-  setGameSetting("dragon", "layout", "verbose", r.settingsFile);
+  setGameSetting("drake", "layout", "verbose", r.settingsFile);
   const execs: string[][] = [];
   const deps = {
     exec: (cmd: string, args: string[]) => (execs.push([cmd, ...args]), { ok: false, out: "", err: "none" }),
@@ -517,10 +520,10 @@ test("openGame: the game's layout reaches the launcher, the game is noted as ope
     newId: () => "0123456789abcdef",
     saveRecord: () => {},
   };
-  const opened = await openGame(r.file, "Dragon", { settingsFile: r.settingsFile }, deps);
-  assert.deepEqual([opened.game, opened.layout, opened.opened], ["dragon", "verbose", undefined]);
+  const opened = await openGame(r.file, "Drake", { settingsFile: r.settingsFile }, deps);
+  assert.deepEqual([opened.game, opened.layout, opened.opened], ["drake", "verbose", undefined]);
   assert.ok(opened.notes.length === 0 || Array.isArray(opened.notes));
-  assert.ok(loadGameSettings("dragon", r.settingsFile).openedAt! > 0, "opening notes the time: it is the game the studio opens on next");
-  await assert.rejects(() => openGame(r.file, "dragon", { terminal: "vim", settingsFile: r.settingsFile }, deps), /--terminal is one of/);
+  assert.ok(loadGameSettings("drake", r.settingsFile).openedAt! > 0, "opening notes the time: it is the game the studio opens on next");
+  await assert.rejects(() => openGame(r.file, "drake", { terminal: "vim", settingsFile: r.settingsFile }, deps), /--terminal is one of/);
   await assert.rejects(() => openGame(r.file, "nobody", { settingsFile: r.settingsFile }, deps), /No game "nobody"/);
 });

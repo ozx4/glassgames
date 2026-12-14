@@ -14,7 +14,7 @@
 //
 //   node src/studio/app.ts [--config hub.json] [--source ID] [--open trooper/run | scene/enabled] [--mode claims]
 //   keys: Tab / Shift-Tab or 1-9, 0 · / filter · : command · ? help · q quit
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import { StringDecoder } from "node:string_decoder";
@@ -40,8 +40,9 @@ import { brief, claudeCommand, type BriefInput } from "./brief.ts";
 import { findCharacter, NO_INPUT, World, type Input, type Sprites } from "./world.ts";
 import { kittyPlace } from "../workspace/mark.ts";
 import { LAYOUT_NAMES, loadSettings, saveSettings, STUDIO_TABS, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
-import { chooseGame, effectiveSettings, gamesOf, noteOpened, withGame, type Game } from "../games.ts";
+import { chooseGame, effectiveSettings, findGame, gamesOf, noteOpened, withGame, type Game } from "../games.ts";
 import { applyTheme, isThemeName, THEME_NAMES } from "./palettes.ts";
+import { requestSwitch, SWITCH_EXIT } from "./switch.ts";
 import { noteSplit, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
 import { defaultConfig, selfArgv } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
@@ -1840,19 +1841,12 @@ function switchGame(key: string | undefined, step = 0): void {
     st.status = `${hit.name} is the game open.`;
     return render();
   }
-  // Without the old game's --game, --open and --mode: the new game opens on its own tab.
-  const keep: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--game" || args[i] === "--open" || args[i] === "--mode") i++;
-    else keep.push(args[i]);
+  // The supervisor (ggd studio) starts the next studio once this one has exited and put the terminal back.
+  if (!requestSwitch(hit.id)) {
+    st.status = "Switching games needs the studio started by ggd studio.";
+    return render();
   }
-  const argv = selfArgv(["studio", ...keep, "--game", hit.id]);
-  // After the exit handler that puts the terminal back (registered first), so the next studio gets a clean one.
-  process.on("exit", () => {
-    const r = spawnSync(argv[0], argv.slice(1), { stdio: "inherit" });
-    process.exitCode = r.status ?? 1;
-  });
-  process.exit(0);
+  process.exit(SWITCH_EXIT);
 }
 
 function command(text: string) {
@@ -2444,13 +2438,14 @@ async function main(): Promise<void> {
   // The studio shows one game of those it holds: --game, else the one this person opened last. A studio with one game
   // is that game's, as it has always been.
   const gameList = gamesOf(cfgAll);
-  const game = gameList.length > 1 || flag("--game") ? chooseGame(cfgAll, flag("--game")) : undefined;
+  // The shared studio's computer is everyone's: no "last opened" there, so a co-dev's game is the one they asked for, else the first.
+  const game = gameList.length > 1 || flag("--game") ? (session.shared ? findGame(gameList, flag("--game") ?? gameList[0].id) : chooseGame(cfgAll, flag("--game"))) : undefined;
   const cfg = game ? withGame(cfgAll, game.id) : cfgAll;
   if (game) {
     gameHere = { game, index: gameList.findIndex((g) => g.id === game.id), all: gameList };
-    noteOpened(game.id);
+    if (!session.shared) noteOpened(game.id);
   }
-  const mine = effectiveSettings(game?.id);
+  const mine = session.shared ? {} : effectiveSettings(game?.id);
   if (isThemeName(mine.theme)) applyTheme(mine.theme, C as unknown as Record<string, string>, THEME);
   hubCfg = cfg;
   shotsDir = path.join(cfg.dataDir, "shots");
@@ -2509,7 +2504,7 @@ async function main(): Promise<void> {
     process.on("exit", () => out.write(osc7501({ state: "clear", id: "studio" })));
   }
   // The shared studio reaches the owner's Mac only through the bridge, as the person at the keys.
-  const bridge = session.shared && cfg.shared ? new BridgeClient(cfg.shared.bridge, fs.readFileSync(cfg.shared.tokenFile, "utf8").trim(), session.person) : undefined;
+  const bridge = session.shared && cfg.shared ? new BridgeClient(cfg.shared.bridge, fs.readFileSync(cfg.shared.tokenFile, "utf8").trim(), session.person, game?.id) : undefined;
   if (session.shared) {
     st.live.target = sharedLive()[0];
     presenceDir = path.join(cfg.dataDir, "presence");

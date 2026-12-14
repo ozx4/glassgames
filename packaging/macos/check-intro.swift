@@ -14,68 +14,9 @@ func check(_ ok: Bool, _ what: String) {
 }
 func f(_ x: Double, _ d: Int = 2) -> String { String(format: "%.\(d)f", x) }
 
-/// Lighting change between each frame and the one `step` on, over the object's interior (so a moving edge doesn't count):
-/// the largest change in mean brightness, and the largest 99th-percentile change of 12-pixel tile averages.
-func lightingSteps(_ px: [UInt8], width: Int, cols: Int, size: Int, frames: Int, step: Int) -> (Double, Double) {
-    func lum(_ frame: Int) -> ([Double], [Double]) {   // brightness over the graphite ground, and alpha
-        var l = [Double](repeating: 0, count: size * size), a = [Double](repeating: 0, count: size * size)
-        for y in 0..<size { for x in 0..<size {
-            let k = (((frame / cols) * size + y) * width + (frame % cols) * size + x) * 4
-            let al = Double(px[k + 3]) / 255
-            l[y * size + x] = 0.2126 * Double(px[k]) + 0.7152 * Double(px[k + 1]) + 0.0722 * Double(px[k + 2]) + (1 - al) * 15
-            a[y * size + x] = al
-        } }
-        return (l, a)
-    }
-    func blur(_ v: [Double]) -> [Double] {
-        var out = v
-        for y in 2..<(size - 2) { for x in 2..<(size - 2) {
-            var t = 0.0
-            for dy in -2...2 { for dx in -2...2 { t += v[(y + dy) * size + x + dx] } }
-            out[y * size + x] = t / 25
-        } }
-        return out
-    }
-    var worstMean = 0.0, worstP99 = 0.0
-    let all = (0..<frames).map { lum($0) }
-    // Tile averages: small details (a pip, an emboss) moving a few pixels average out; a highlight or a shading change over
-    // part of a face does not. 16-pixel tiles, or 8, then 4, for thin objects (a sword, a key) that have no room for a big one.
-    for tile in [16, 8, 4] {
-        let tiles = size / tile
-        func tileMeans(_ f: Int) -> ([Double], [Bool]) {
-            var m = [Double](repeating: 0, count: tiles * tiles), solid = [Bool](repeating: true, count: tiles * tiles)
-            for ty in 0..<tiles { for tx in 0..<tiles {
-                var t = 0.0
-                for y in 0..<tile { for x in 0..<tile {
-                    let q = (ty * tile + y) * size + tx * tile + x
-                    t += all[f].0[q]
-                    if all[f].1[q] < 0.5 { solid[ty * tiles + tx] = false }
-                } }
-                m[ty * tiles + tx] = t / Double(tile * tile)
-            } }
-            return (m, solid)
-        }
-        let means = (0..<frames).map(tileMeans)
-        var any = false
-        for i in 0..<frames {
-            let j = (i + step) % frames
-            var deltas = [Double](), sumA = 0.0, sumB = 0.0
-            for q in 0..<(tiles * tiles) where means[i].1[q] && means[j].1[q] {
-                deltas.append(abs(means[i].0[q] - means[j].0[q])); sumA += means[i].0[q]; sumB += means[j].0[q]
-            }
-            guard deltas.count >= 4 else { continue }
-            any = true
-            deltas.sort()
-            worstP99 = max(worstP99, deltas[Int(Double(deltas.count - 1) * 0.99)])
-            worstMean = max(worstMean, abs(sumA - sumB) / Double(deltas.count))
-        }
-        if any { break }
-    }
-    return (worstMean, worstP99)
-}
-
-/// The sheets: counts agree with sheets.json, every frame has transparent edges and something in the middle, nothing is
-/// clipped, the loop closes (the last frame leads to the first as smoothly as any other) and the brightness doesn't flicker.
+/// The sheets (kept in assets/intro for a port to a platform without live 3D; the Mac app doesn't use them): counts agree with
+/// sheets.json, every frame has transparent edges and something in the middle, nothing is clipped, and the loop closes (the
+/// last frame leads to the first as smoothly as any other).
 func checkSheets(_ dir: URL) {
     guard let data = try? Data(contentsOf: dir.appendingPathComponent("sheets.json")), let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let frames = meta["frames"] as? Int, let cols = meta["cols"] as? Int, let size = meta["frame"] as? Int, let items = meta["items"] as? [String] else {
@@ -110,19 +51,6 @@ func checkSheets(_ dir: URL) {
         }
         check(edgesClear && !clipped, "\(name): every frame has transparent edges and nothing is clipped")
         check(filled, "\(name): every frame holds an object (covering \(Int(covers.min()! * 100))% to \(Int(covers.max()! * 100))% of the frame)")
-        // What the eye sees at the burst's real speed: the sheet frame changes at most `k` frames in 1/60 s at the fastest
-        // tumble, so compare each frame with the one `k` on (wrapping). Two numbers per step, over the object's own pixels:
-        // the change in its mean brightness, and the 99th-percentile change of 12-pixel tile averages (a glint that pops in or out
-        // shows here; a highlight sliding a few pixels, or a pip moving, does not).
-        let perStep = IntroBurst.fastestTumble * Double(frames) / 60
-        let k = max(1, Int(perStep.rounded(.up)))
-        let (pop, popLocal) = lightingSteps(px, width: img.width, cols: cols, size: size, frames: frames, step: k)
-        // When the frame switches the picture changes by `pop`; at the drawn tumble speed it switches every 1/perStep render
-        // frames, so the average change per 1/60 s is `pop` times the frames advanced in that time.
-        let mean = pop * min(1, perStep), p99 = popLocal * min(1, perStep)
-        check(pop < 9 && popLocal < 25, "\(name): the picture never jumps at a frame switch (mean brightness \(f(pop, 1)), local \(f(popLocal, 1)) of 255; limits 9 and 25)")
-        check(mean < 5.0, "\(name): the mean brightness changes at most \(f(mean, 1)) of 255 per 1/60 s at the fastest tumble (limit 5)")
-        check(p99 < 12.0, "\(name): no glint pops: the 99th-percentile local change is \(f(p99, 1)) of 255 per 1/60 s (limit 12)")
         var diffs = [Double]()
         for i in 0..<frames {
             let j = (i + 1) % frames
@@ -181,9 +109,9 @@ struct CheckIntro {
         check(delays.max()! >= 0.15 && delays.max()! <= 0.25 && delays.min()! < 0.03, "launches are staggered over \(Int(delays.max()! * 1000)) ms")
         check(burst.allSatisfy { p in
             let item = IntroBurst.catalog[p.sprite]
-            let side = item.model ? IntroBurst.modelSide * p.size : IntroBurst.cell * p.size * Double(max(IntroSprites.all[item.spriteIndex].width, IntroSprites.all[item.spriteIndex].height))
-            return side >= 44 && side <= 90
-        }, "pieces are 44 to 90 points across (3D frames \(Int(IntroBurst.modelSide * 0.92)) to \(Int(IntroBurst.modelSide * 1.2)), with the object about 85% of it)")
+            let side = item.model ? IntroBurst.modelSide * (IntroBurst.modelBoost[item.name] ?? 1) * p.size : IntroBurst.cell * p.size * Double(max(IntroSprites.all[item.spriteIndex].width, IntroSprites.all[item.spriteIndex].height))
+            return side >= 44 && side <= 120
+        }, "pieces are 44 to 120 points across (3D: \(Int(IntroBurst.modelSide * 0.92)) to \(Int(IntroBurst.modelSide * 1.2 * 1.35)) with the long thin ones drawn larger, the object about 85% of that)")
         let start = b.burst
         // Drag, not gravity: the speed only falls, the distance only grows, and the direction never changes.
         var drag = true, outward = true
@@ -229,19 +157,32 @@ struct CheckIntro {
             } }
         }
         check(pairs > 0 && near == 0, "once settled (2.4 s to the transition) no two pieces touch (\(near) of \(pairs) pairs closer than 90% of a sprite)")
-        // The 3D pieces tumble continuously: the sheet position moves by a fraction of a frame at 1/240 s, never a jump.
-        var maxFrame = 0.0, wraps = 0
+        // The 3D pieces are live objects, turned every display frame: their angle changes by a few degrees at most per 1/120 s,
+        // however the display is clocked, and their drift and tumble come from the one frame the pixel pieces come from.
+        var maxSpin = 0.0, maxRoll = 0.0, wraps = 0
         for p in burst where IntroBurst.catalog[p.sprite].model {
-            var last: Double?
-            for i in 0...600 {
+            var last: IntroPieceState?
+            for i in 0...900 {
                 guard let s = IntroBurst.state(p, at: start + p.delay + Double(i) / 240, start: start) else { continue }
-                if let l = last { var d = abs(s.turn - l); if d > 0.5 { d = 1 - d; wraps += 1 }; maxFrame = max(maxFrame, d * 96) }
-                last = s.turn
+                if let l = last { maxSpin = max(maxSpin, abs(s.spin - l.spin) * 2 * 180 / .pi); maxRoll = max(maxRoll, abs(s.rotation - l.rotation) * 2 * 180 / .pi); if floor(s.spin / (2 * .pi)) != floor(l.spin / (2 * .pi)) { wraps += 1 } }
+                last = s
             }
         }
-        check(maxFrame < 0.2, "a 3D piece's frame (of 96) never steps more than \(f(maxFrame, 3)) of a sheet frame in 1/240 s (nearest frame, no blending of two different highlights)")
-        check(wraps > 0 && burst.contains { $0.tumbleRate > 0 } && burst.contains { $0.tumbleRate < 0 }, "they tumble round both ways, past the loop's end and back to its start")
-        check(burst.allSatisfy { abs($0.tumbleRate) >= 0.15 && abs($0.tumbleRate) <= 0.32 }, "slow enough that a highlight can't sweep an object in a few frames, fast enough to read as a tumble (0.15 to 0.32 turns a second, \(Int(IntroBurst.fastestTumble * 96 / 60 * 100) / 100) of a frame per 1/60 s at most)")
+        check(maxSpin <= 3.0, "a 3D piece turns at most \(f(maxSpin, 2)) degrees per 1/120 s about its axis (limit 3)")
+        check(maxRoll <= 1.0, "and at most \(f(maxRoll, 2)) degrees per 1/120 s in the plane (limit 1)")
+        check(wraps > 0 && burst.contains { $0.tumbleRate > 0 } && burst.contains { $0.tumbleRate < 0 }, "they tumble round both ways, through whole turns")
+        check(burst.allSatisfy { abs($0.tumbleRate) >= 0.15 && abs($0.tumbleRate) <= 0.32 }, "slowly and steadily: 0.15 to 0.32 turns a second at launch")
+        // One clock: a frame is made of every piece, pixel and 3D together, and each is exactly what its own state says.
+        var oneClock = true
+        for t in stride(from: 1.5, through: 4.5, by: 0.05) {
+            let fr = intro.frame(at: t, idle: 0.2, reach: 0.9)
+            for st in fr.pieces { var own = IntroBurst.state(intro.pieces[st.id], at: t, start: b.burst, idle: 0.2, reach: 0.9); own?.id = st.id; oneClock = oneClock && own == st }
+            let alive = intro.pieces.indices.filter { IntroBurst.state(intro.pieces[$0], at: t, start: b.burst, idle: 0.2, reach: 0.9) != nil }
+            oneClock = oneClock && alive == fr.pieces.map(\.id)
+        }
+        check(oneClock, "pixel and 3D pieces come from one frame, at one time (same launch, drift, drag and fade)")
+        let firstPixel = burst.filter { !IntroBurst.catalog[$0.sprite].model }.map(\.delay).min()!, firstModel = burst.filter { IntroBurst.catalog[$0.sprite].model }.map(\.delay).min()!
+        check(firstPixel < 0.12 && firstModel < 0.12 && IntroBurst.state(burst.first { !IntroBurst.catalog[$0.sprite].model }!, at: start - 0.01, start: start) == nil, "both kinds leave on the same beat, after the tap")
 
         // A narrower window pulls them in, a wide one lets them out.
         check(Intro.reach(width: 620, height: 700) < Intro.reach(width: 936, height: 900) && Intro.reach(width: 620, height: 700) >= 0.6, "a narrow window gets a closer burst")
@@ -338,7 +279,7 @@ struct CheckIntro {
         let r = IntroReducedBeats.standard
         check(abs(r.total - 0.6) < 0.01 && r.destinationAlpha(0) == 0 && r.destinationAlpha(r.total) == 1 && r.iconAlpha(r.holdAt) > 0.99 && r.iconAlpha(r.total) == 0, "reduced: the icon fades in, the app fades up through it, \(r.total) s")
 
-        // The 3D sheets: committed assets (assets/intro), so builds don't render and another platform can use them.
+        // The 3D sheets: committed assets (assets/intro) for a platform that can't render the pieces live.
         if let dir = ProcessInfo.processInfo.environment["GG_INTRO_ASSETS"] {
             checkSheets(URL(fileURLWithPath: dir))
         } else {

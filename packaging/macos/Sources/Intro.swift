@@ -181,14 +181,18 @@ struct IntroPiece: Equatable {
 }
 
 struct IntroPieceState: Equatable {
+    /// The piece's place in `Intro.pieces`: the live 3D scene keeps one node for each.
+    var id = 0
     var sprite: Int
     var position: IntroPoint
     var rotation: Double
     /// A pixel piece's cell, in points.
     var cell: Double
-    /// A 3D piece's side, in points, and how far round its tumble it is (0 up to 1, then round again).
+    /// A 3D piece's side, in points, how far round its tumble it is (0 up to 1, then round again), and the same as an angle
+    /// that only grows (radians), for turning the live 3D object about its tilted axis.
     var side: Double
     var turn: Double
+    var spin: Double
     var alpha: Double
 }
 
@@ -214,6 +218,8 @@ enum IntroBurst {
     static let fastestTumble = 0.3
     /// A 3D piece's sheet frame is this many points on a side (the object fills about 85% of it).
     static let modelSide = 72.0
+    /// Long, thin objects are drawn larger so they read as clearly as a coin: the factor on `modelSide`.
+    static let modelBoost: [String: Double] = ["sword": 1.35, "scroll": 1.25, "key": 1.2, "controller": 1.1, "crystal": 1.05]
     static let seed: UInt64 = 0x474C_4153_5347_414D   // "GLASSGAM"
     static let count = 18
     /// A sprite cell in points: a 10 x 10 sprite is 45 to 60 points across.
@@ -274,7 +280,7 @@ enum IntroBurst {
         let turns = p.tumble0 + p.tumbleRate * (0.55 * tau + 0.45 * 0.5 * (1 - exp(-tau / 0.5)))
         return IntroPieceState(
             sprite: p.sprite, position: pos, rotation: (model ? 0.35 : 1) * (p.spin0 + p.spin * tau), cell: cell * p.size * pop,
-            side: modelSide * p.size * pop, turn: turns - floor(turns),
+            side: modelSide * (modelBoost[catalog[p.sprite].name] ?? 1) * p.size * pop, turn: turns - floor(turns), spin: turns * 2 * Double.pi,
             alpha: Ease.smooth(tau / 0.14) * (1 - Ease.smooth((tau - fullFor) / (life - fullFor))))
     }
 }
@@ -380,7 +386,7 @@ struct Intro {
 
     func frame(at t: Double, idle: Double = 0, reach: Double = 1) -> IntroFrame {
         let t = max(0, t)
-        let live = pieces.compactMap { IntroBurst.state($0, at: t, start: beats.burst, idle: idle, reach: reach) }
+        let live = pieces.enumerated().compactMap { i, p in IntroBurst.state(p, at: t, start: beats.burst, idle: idle, reach: reach).map { st -> IntroPieceState in var s = st; s.id = i; return s } }
         return IntroFrame(icon: icon(at: t), destination: destination(at: t), pieces: live)
     }
 

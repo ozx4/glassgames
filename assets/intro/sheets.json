@@ -14,5 +14,6 @@
     "shield",
     "crystal",
     "scroll"
-  ]
+  ],
+  "note" : "Rotation sheets of the startup animation's 3D pieces, one full tumble about a tilted vertical axis, frame i at angle i\/frames of a turn, row by row. The Mac app renders the same objects live and does not bundle these. A port without a 3D API can draw them: pick the frame from the piece's tumble angle and blend adjacent frames (96 frames is dense enough that a nearest-frame pick steps at half the display rate and looks laggy), or render live with its own 3D API from the geometry in packaging\/macos\/Sources\/IntroModels.swift."
 }

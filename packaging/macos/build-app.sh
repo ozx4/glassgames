@@ -34,9 +34,6 @@ echo "== the pictures (from assets/emblem/mark-sage.svg)"
 swift "$here/render-art.swift" "$work/art" >/dev/null
 iconutil -c icns "$work/art/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp "$work/art/mark.png" "$app/Contents/Resources/mark.png"
-# the startup animation's 3D pieces: pre-rendered rotation sheets (render-intro-3d.swift makes them; they are committed)
-mkdir -p "$app/Contents/Resources/intro"
-cp "$root/assets/intro/"*.png "$root/assets/intro/sheets.json" "$app/Contents/Resources/intro/"
 cp "$here/Resources/fonts/"* "$app/Contents/Resources/fonts/"
 
 echo "== the app ($target)"
@@ -74,7 +71,7 @@ sed -i '' "s|static let bakedStore = \"\"|static let bakedStore = \"$store\"|; s
 echo "== store baked in: $store"
 echo "== site baked in:  $site"
 src="$work/src"
-swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit -framework WebKit \
+swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit -framework WebKit -framework SceneKit -framework Metal -framework QuartzCore \
   "$src"/*.swift -o "$app/Contents/MacOS/GlassGames"
 
 echo "== ggd ($ggd)"

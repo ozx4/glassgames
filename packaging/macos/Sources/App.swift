@@ -274,7 +274,7 @@ enum Snapshot {
         var i = 0
         func next() {
             guard i < count else { exit(0) }
-            IntroPlayer.shared.forced = Double(i) / fps
+            IntroPlayer.shared.show(Double(i) / fps)
             // Let SwiftUI lay the frame out and draw it before it is read.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                 do {

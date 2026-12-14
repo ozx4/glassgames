@@ -120,8 +120,8 @@ final class SetupModel {
 
     /// Setting up waits for a missing program to be installed (it looks again every few seconds).
     var waitingForTools = false
-    /// Setting up started Docker, and waits for it to answer.
-    var startingDocker = false
+    /// What the studio's engine is doing now (its programs downloading, its VM starting), from setup's own lines.
+    var enginePhase: String?
 
     /// Only what a person chooses has a screen: the side, the game (or the co-dev's line). Installing ggd and every step of
     /// setup run by themselves on the Setting up screen (owner, 2026-12-13: "this should all be done on install, and only
@@ -284,7 +284,7 @@ final class SetupModel {
     }
 
     var canContinue: Bool {
-        if running != nil || installing || approving || waitingForTools || startingDocker { return false }
+        if running != nil || installing || approving || waitingForTools { return false }
         switch step {
         case .run: return report?.complete == true || failure != nil || stuck
         case .side: return a.side != nil
@@ -397,6 +397,7 @@ final class SetupModel {
     func setUp() async {
         guard !fake, running == nil, !installing, !waitingForTools, !approving else { return }
         failure = nil
+        enginePhase = nil
         if bundledVersion == nil { bundledVersion = await Installer.bundledVersion() }
         installedVersion = await Engine.version()
         if needsInstall {
@@ -413,17 +414,6 @@ final class SetupModel {
                 tools = Tool.look(side: a.side)
             }
         }
-        // A host's studio runs in Docker: installed but not running, it is started rather than left to stop setup.
-        if a.side == .host, DockerEngine.cli != nil, !(await DockerEngine.running()) {
-            startingDocker = true
-            defer { startingDocker = false }
-            DockerEngine.start()
-            for _ in 0..<40 {
-                try? await Task.sleep(for: .seconds(3))
-                guard step == .run else { return }
-                if await DockerEngine.running() { break }
-            }
-        }
         await refresh()
         guard step == .run, failure == nil else { return }
         if report?.complete == true { finished(); return }
@@ -434,7 +424,6 @@ final class SetupModel {
     var phase: String {
         if installing { return "Installing GlassGames on this Mac" }
         if waitingForTools { return "Waiting for \(missingTools.map(\.name).joined(separator: " and ")) to be installed" }
-        if startingDocker { return "Starting Docker" }
         if approvalPending { return "Waiting for you to approve the studio in your browser" }
         if failure != nil { return "Setup stopped" }
         let id = current ?? report?.steps.first { $0.status == "needed" }?.id
@@ -442,7 +431,7 @@ final class SetupModel {
         case "repo": return creatingRepo ? "Making your repo on GitHub" : "Getting your game ready"
         case "tasks", "config", "service": return "Getting the studio ready"
         case "people", "devices": return "Setting who can join"
-        case "host-up": return "Starting your studio"
+        case "host-up": return enginePhase ?? "Starting your studio"
         case "agent": return "Connecting Claude Code"
         case "finish": return "Checking everything"
         case "tailscale": return "Checking Tailscale"
@@ -456,7 +445,7 @@ final class SetupModel {
     /// Setup ran and stopped short of done with nothing running or waited on (a co-dev's invite to accept, a studio that
     /// didn't come up): the key runs it again.
     var stuck: Bool {
-        report != nil && report?.complete != true && running == nil && !installing && !waitingForTools && !startingDocker && !approving
+        report != nil && report?.complete != true && running == nil && !installing && !waitingForTools && !approving
     }
 
     /// How far setup is: the steps done or not needed, of all of them.
@@ -503,7 +492,9 @@ final class SetupModel {
 
     /// A line setup printed on stderr: the studio's sign-in link (opened once each), and the line for co-devs.
     private func watch(_ line: String) {
-        if let u = SetupLines.signInURL(line) {
+        if let p = SetupLines.enginePhase(line) {
+            enginePhase = p
+        } else if let u = SetupLines.signInURL(line) {
             signInURL = u
             if openedURLs.insert(u).inserted, let url = URL(string: u) { NSWorkspace.shared.open(url) }
         } else if let l = SetupLines.joinLine(line) {

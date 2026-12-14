@@ -1,7 +1,7 @@
 # Hosting a shared studio
 
-A shared studio is one GlassGames terminal studio that everyone on your team uses at once. It runs in a Docker
-container that is its own Tailscale machine, with its own SSH door. Co-devs join with `ssh studio@glassgames` and see the same tasks, ideas,
+A shared studio is one GlassGames terminal studio that everyone on your team uses at once. It runs in a container
+(on a free, open-source engine by default) that is its own Tailscale machine, with its own SSH door. Co-devs join with `ssh studio@glassgames` and see the same tasks, ideas,
 bugs, art and live game, with a line at the top saying who else is in.
 
 This page is for the host (the studio's owner). Co-devs read [joining.md](joining.md). Before you host, read the
@@ -51,7 +51,9 @@ unprivileged user (the **builder**).
 
 ## What you need
 
-- A computer that stays on while the team works, a Mac, Linux or Windows PC, with Docker (Docker Desktop on a Mac or Windows).
+- A computer that stays on while the team works: a Mac, Linux or Windows PC. A Mac needs nothing else for the container (macOS 13 or newer):
+  GlassGames sets up its own free container engine (see [The container engine](#the-container-engine)), with no Docker
+  Desktop, no Homebrew and no admin rights. Linux uses Docker Engine; Windows is covered below.
 - A Tailscale account. The studio's machine signs in with a link you approve in your browser; an auth key is optional.
   You need no admin rights and no changes to your tailnet's policy.
 - git. (Node 24 or newer only if you run GlassGames from a source checkout; the installer's `ggd` carries its own.)
@@ -213,8 +215,10 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
    It asks only what it can't work out (who may join, if you didn't say), and each answer has a flag, so scripts need
    no prompts. It then:
 
-   - checks that Docker is reachable. On a Mac, if Docker Desktop isn't running it starts it, waits up to two minutes,
-     and reminds you to turn on "Start Docker Desktop when you sign in". On Linux it says how to start the engine;
+   - gets the container engine ready. On a Mac that is GlassGames' own Colima: the first time it downloads three
+     pinned programs (checked by SHA-256) and a Linux image, which takes a few minutes, and shows progress; later it just
+     starts the VM if it isn't running. A host that already runs on Docker Desktop or OrbStack keeps using it (see
+     below). On Linux it says how to start Docker Engine;
    - installs the background service if it isn't (the bridge, a launchd agent or a systemd user service; the same
      one `ggd bridge install` makes);
    - writes the container's config into `~/.config/glassgames/host/` (mode 700, files 600) from your `hub.json`
@@ -240,14 +244,60 @@ The same steps without `ggd setup`. One command does the core, and it is safe to
 The service (the bridge) is also the GlassGames service: while `ggd host up` has asked for the studio to be up, it
 checks every minute that Docker is reachable and the container runs. A stopped container is started; a missing one is
 made again from the saved settings. Each action is one line in the service's log. `ggd host down` turns this off.
-On a Mac, the studio comes back after a restart if Docker Desktop starts at sign-in.
+After a restart (or if the engine stops), the service starts GlassGames' own engine itself, then the container
+comes back: nothing to turn on at sign-in. A host that runs on Docker Desktop still depends on Docker Desktop's own
+"Start Docker Desktop when you sign in" setting.
+
+### The container engine
+
+`ggd host up --engine colima|docker` chooses it for a new host; `ggd host status` names the one in use.
+
+| Engine | Where | What it is |
+|---|---|---|
+| `colima` (the Mac default) | macOS | A GlassGames-owned [Colima](https://github.com/abiosoft/colima) profile (`glassgames`, vz virtual machine, docker runtime) with its own [Lima](https://github.com/lima-vm/lima) and docker CLI. Free and open source (MIT, Apache 2.0); no separate Docker install, Homebrew or admin rights. |
+| `docker` | Mac, Linux, Windows | The docker the computer already has: Docker Desktop (paid for companies over 250 people or $10M revenue), OrbStack, or Docker Engine on Linux. |
+
+How the managed engine behaves:
+
+- **Its own folders.** The programs are under `~/.glassgames/tools/<name>/<version>/` (license texts in `LICENSES/`),
+  the VM and its disk under `~/.glassgames/engine/vm` (`GLASSGAMES_TOOLS_HOME` and `GLASSGAMES_ENGINE_HOME` move them).
+  `ggd` reaches the engine by its own socket (`DOCKER_HOST`) and its own docker config, so it never reads or changes
+  your current docker context, never starts, stops or edits your own Colima profiles (`~/.colima`), and never touches
+  `~/.ssh/config`.
+- **Pinned downloads.** Colima, Lima and the docker CLI are fetched once from their projects' release pages; each file
+  is checked against a SHA-256 pinned in `src/tools.ts` before anything is unpacked.
+- **Folders the VM shares.** Only the folders the studio's container binds, read-only: the host state folder
+  (`~/.config/glassgames/host`, with the generated config and any auth key), the bridge's data folder (the token) and the
+  repo mirror, wherever they are. The VM runs your co-devs' build commands, so it does not see the rest of your home
+  folder (`~/.ssh`, `~/.aws` and the like are not in it). If the VM was started sharing different folders (a new
+  place for the mirror, say), `ggd host up` restarts it with the right ones. A folder the VM can't see would show up
+  empty inside the container, so `up` (and the service, when it makes the container again) checks every bound path
+  inside the VM and stops with a message instead. A single file whose folder would share a whole volume or your home
+  folder, and a folder too broad to share (`/`, `/Users`), are refused: keep the studio's files in a folder of their own.
+- **One start at a time.** Starting, stopping and deleting the VM take a lock shared by `ggd host up`, the service and a
+  second `ggd`; `up` also switches the service's supervisor off while it works and back on after. A `colima start` that
+  hangs is ended after 15 minutes. `ggd host down` and `ggd host remove` stop the VM (it holds 4 to 6 GiB while it runs);
+  `up` starts it again.
+- **Same folders everywhere.** The engine's folder, the tools folder and the bridge's port the host was made with are
+  kept in the host state, so setup, the app, the service and its supervisor find the same VM, tools and port without any
+  environment variable (`GLASSGAMES_ENGINE_HOME`, `GLASSGAMES_TOOLS_HOME` and `GLASSGAMES_BRIDGE_PORT`, a whole number
+  from 1024 to 65535, only choose them for a new host).
+- **Resources.** Half your cores (2 to 4), 6 GiB of memory on a 16 GiB Mac or more (4 below), a 100 GiB sparse disk.
+- **Existing hosts.** A studio made before engines were recorded (0.2.x, on Docker Desktop) stays on Docker, with its
+  volumes: `ggd host up` records `docker` and the engine your shell points at (`DOCKER_CONTEXT`, else a local
+  `DOCKER_HOST` socket, else the docker context current then, so a later `docker context use` doesn't move it; a remote
+  `DOCKER_HOST` is refused) and starts no VM. To move a studio to the managed engine, `ggd host remove --purge` and run `ggd host up`
+  again: its data and Tailscale sign-in live in the engine's volumes, so a move starts them afresh, and `--engine` on
+  an existing host is refused rather than done silently.
+- **Removing it.** `ggd host remove --purge` also deletes the VM and its disk. The downloaded programs stay in
+  `~/.glassgames/tools`.
 
 ### Commands
 
 | Command | What it does |
 |---|---|
-| `ggd host up` | Make sure everything is up (see above). Safe to run again. |
-| `ggd host status [--json]` | One line each: the service, Docker, the container (and its uptime and image), Tailscale (online, its name, or sign-in needed), the mirror's last commit, how many people may join. Then ok, or what to do. |
+| `ggd host up [--engine colima\|docker]` | Make sure everything is up (see above). Safe to run again. `--engine` chooses the container engine of a new host. |
+| `ggd host status [--json]` | One line each: the service, the engine, the container (and its uptime and image), Tailscale (online, its name, or sign-in needed), the mirror's last commit, how many people may join. Then ok, or what to do. |
 | `ggd host people add LOGIN ROLE` | Let a person in (viewer, dev or owner). Restarts the container to apply it, which ends every session. |
 | `ggd host people remove LOGIN` | The same, the other way (their claimed devices too). Also unshare the machine. |
 | `ggd host invite [ROLE] [--hours N] [--github USER]` | An invite code for one person (see Invite a co-dev, below). `invite list` shows what is waiting; `invite revoke ID` takes one back. `--link` makes the older Tailscale link instead. |

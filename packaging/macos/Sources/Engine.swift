@@ -261,14 +261,12 @@ struct Tool: Identifiable, Equatable {
     static var claudeInstalled: Bool { Env.which("claude", also: ["\(Env.home.path)/.claude/local"]) != nil }
 
     static func look(side: Side?) -> [Tool] {
-        let home = Env.home.path
         // Git without asking: /usr/bin/git is a stub that offers to install the developer tools when they aren't there.
         let clt = Runner.sync("/usr/bin/xcode-select", ["-p"]) == 0
         let git = clt || Env.which("git", also: []).map { $0 != "/usr/bin/git" } == true
         let tools: [Tool] = [
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: git, get: nil),
             Tool(id: "tailscale", name: "Tailscale", need: .required, does: "your team's private network", found: Env.which("tailscale", also: ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]) != nil, get: URL(string: "https://tailscale.com/download/mac")),
-            Tool(id: "docker", name: "Docker", need: .host, does: "runs the shared studio", found: Env.which("docker", also: ["\(home)/.orbstack/bin"]) != nil, get: URL(string: "https://www.docker.com/products/docker-desktop/")),
             Tool(id: "gh", name: "GitHub CLI", need: .optional, does: "picks your game from your GitHub repos", found: Env.which("gh") != nil, get: URL(string: "https://cli.github.com/")),
             Tool(id: "claude", name: "Claude Code", need: .optional, does: "the agent beside the studio", found: claudeInstalled, get: URL(string: "https://claude.com/product/claude-code")),
         ]
@@ -373,25 +371,6 @@ enum TerminalWindow {
     }
 }
 
-/// Docker for a host's studio: started when it's installed but not running, so setup doesn't stop at "Docker isn't
-/// running" (Docker Desktop, or OrbStack).
-enum DockerEngine {
-    static var cli: String? { Env.which("docker", also: ["/Applications/Docker.app/Contents/Resources/bin", "\(Env.home.path)/.orbstack/bin"]) }
-
-    static func running() async -> Bool {
-        guard let d = cli else { return false }
-        return await Runner.run(d, ["info", "--format", "{{.ServerVersion}}"]).code == 0
-    }
-
-    /// Opens the app that runs it, in the background: Docker Desktop, else OrbStack.
-    static func start() {
-        for app in ["/Applications/Docker.app", "/Applications/OrbStack.app"] where FileManager.default.fileExists(atPath: app) {
-            _ = Runner.sync("/usr/bin/open", ["-g", "-a", app])
-            return
-        }
-    }
-}
-
 /// A game's folder name from what a person typed (src/setup.ts, gameFolderName): letters, digits, dots, dashes and
 /// underscores; "" when nothing is left. The game lands in ~/GlassGames/<this>.
 enum GameName {
@@ -416,6 +395,23 @@ enum SetupLines {
         let u = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
         guard u.hasPrefix("https://login.tailscale.com/"), !u.contains(" "), URL(string: u) != nil else { return nil }
         return u
+    }
+
+    /// What the studio's engine is doing, from the lines `ggd host up` prints while it sets the engine up: the programs
+    /// fetched once (with their percent), the VM started (the first start fetches a Linux image), the studio's image
+    /// built. Nil for any other line. The engine is GlassGames' own and automatic: nothing here asks the person for anything.
+    static func enginePhase(_ line: String) -> String? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if t.hasPrefix("Setting up the studio's engine") { return "Setting up the studio's engine (once)" }
+        if t.hasPrefix("Fetching "), let name = t.dropFirst("Fetching ".count).split(separator: " ").first { return "Downloading \(name) for the studio's engine" }
+        if let r = t.range(of: #"^[a-z]+: [0-9]+%$"#, options: .regularExpression) {
+            let parts = t[r].split(separator: ":")
+            return "Downloading \(parts[0]) for the studio's engine (\(parts[1].trimmingCharacters(in: .whitespaces)))"
+        }
+        if t.hasPrefix("Starting the studio's engine (the first start") { return "Starting the studio's engine for the first time (a few minutes)" }
+        if t.hasPrefix("Starting the studio's engine") { return "Starting the studio's engine" }
+        if t.hasPrefix("Building the studio's image") { return "Building the studio's image (the first time takes a few minutes)" }
+        return nil
     }
 
     /// The line to send a co-dev, from the one setup prints after "Send each co-dev this line".

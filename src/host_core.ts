@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { ROLES, TS_NAME, TS_TAG, type HostConfig, type HubConfig, type Role } from "./config.ts";
+import { gamesOf, withGame } from "./games.ts";
 
 export const CONTAINER = "glassgames-host";
 export const DATA_VOLUME = "glassgames-data";
@@ -75,6 +76,23 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
 }
 
 /**
+ * Every game the shared studio mirrors, the first (the studio's own) first: a folder each under the mirror root. A game
+ * that names no repo to mirror is left out, and so is a second game with a name an earlier one has.
+ */
+export function mirrorGames(cfg: HubConfig): { id: string; game: ReturnType<typeof gameOf> }[] {
+  const out: { id: string; game: ReturnType<typeof gameOf> }[] = [];
+  for (const g of gamesOf(cfg)) {
+    try {
+      const game = gameOf(withGame(cfg, g.id));
+      if (!out.some((o) => o.game.name.toLowerCase() === game.name.toLowerCase())) out.push({ id: g.id, game });
+    } catch {
+      // names no game to mirror
+    }
+  }
+  return out;
+}
+
+/**
  * The container's hub.json, from the owner's own. The project (its name, refs and phases) and github turn the studio's
  * project and GitHub tabs on; what they show comes through the bridge. Left out: work (the bridge serves it), the
  * project's repo and BuildTime settings, and everything else about the owner's computer. The sources that are the game
@@ -83,9 +101,19 @@ export function gameOf(cfg: Pick<HubConfig, "github" | "project">): { name: stri
 export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Record<string, unknown> {
   const { name, shared: servesRepo } = gameOf(cfg);
   const overrides = cfg.hosting?.sources ?? {};
-  const sources = cfg.sources
-    .filter((s) => path.basename(s.repo).toLowerCase() === name.toLowerCase() || s.repo === cfg.project?.repo || Object.hasOwn(overrides, s.id))
-    .map((s) => ({ id: s.id, name: s.name, repo: `/var/lib/hub/src/${name}`, command: Object.hasOwn(overrides, s.id) ? overrides[s.id] : containerCommand(s.command), ...(s.paths ? { paths: s.paths } : {}) }));
+  // One game's art sources, pointed at that game's copy in the container.
+  const sourcesOf = (gname: string, repo: string | undefined, ids: string[]) =>
+    cfg.sources
+      .filter((s) => ids.includes(s.id) && (path.basename(s.repo).toLowerCase() === gname.toLowerCase() || s.repo === repo || Object.hasOwn(overrides, s.id)))
+      .map((s) => ({ id: s.id, name: s.name, repo: `/var/lib/hub/src/${gname}`, command: Object.hasOwn(overrides, s.id) ? overrides[s.id] : containerCommand(s.command), ...(s.paths ? { paths: s.paths } : {}) }));
+  const all = gamesOf(cfg);
+  const mirrored = mirrorGames(cfg);
+  const sources = mirrored.flatMap(({ id, game }) => {
+    const g = all.find((x) => x.id === id)!;
+    return sourcesOf(game.name, g.project?.repo, g.sources);
+  });
+  // The other games: art and a place in the list. Their tasks stay with the first game's bridge for now.
+  const games = mirrored.length > 1 ? mirrored.map(({ id }) => ({ id, name: all.find((x) => x.id === id)!.name, sources: sources.filter((s) => all.find((x) => x.id === id)!.sources.includes(s.id)).map((s) => s.id) })) : undefined;
   return {
     name: cfg.name,
     host: "0.0.0.0",
@@ -99,6 +127,7 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
       return Object.keys(m).length ? { machines: m } : {};
     })(),
     sources,
+    ...(games ? { games } : {}),
     dataDir: "/data",
     ...(cfg.project ? { project: { name: cfg.project.name, refs: cfg.project.refs, phases: cfg.project.phases } } : {}),
     ...(cfg.github ? { github: cfg.github } : {}),

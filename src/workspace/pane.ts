@@ -146,6 +146,10 @@ export interface PaneDeps {
   cli?: string;
   /** The id of the window the launcher laid out for this pane (--own-window): the pane keeps it the game's. */
   ownWindow?: string;
+  /** The file the default agent is read from and saved to (a game's own, src/games.ts); settingsFile when left out. */
+  agentFile?: string;
+  /** The game the pane works on (its id): the hub tools it starts the agent with are that game's. */
+  game?: string;
 }
 
 function selectLoop(initialState: PaneState, project: string, caps: Awaited<ReturnType<typeof probeImages>>, hubTools: boolean, standUp: boolean): Promise<{ state: PaneState; action: PaneAction }> {
@@ -218,9 +222,10 @@ export function runCommand(argv: string[], o: { cwd: string; env?: Record<string
 export async function runAgentPane(d: PaneDeps): Promise<number> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("The agent pane needs a terminal.");
   const list = choices(d.has ?? onPath);
-  const first = paneInit(list, loadSettings(d.settingsFile), { agent: d.agent, start: d.start });
+  const agentFile = d.agentFile ?? d.settingsFile;
+  const first = paneInit(list, loadSettings(agentFile), { agent: d.agent, start: d.start });
   const [mcpNode, mcpCli] = selfArgv([], { cli: d.cli });
-  const mcp = d.config ? hubMcpConfig(mcpNode, mcpCli, d.config) : undefined;
+  const mcp = d.config ? hubMcpConfig(mcpNode, mcpCli, d.config, d.game) : undefined;
   process.stdin.setRawMode(true);
   process.stdin.resume();
   const caps = await probeImages();
@@ -237,8 +242,8 @@ export async function runAgentPane(d: PaneDeps): Promise<number> {
         return 0;
       }
       const spec = findSpec(action.agent)!;
-      const save = settingsOnRun(action, loadSettings(d.settingsFile));
-      if (save) saveSettings(save, d.settingsFile);
+      const save = settingsOnRun(action, loadSettings(agentFile));
+      if (save) saveSettings(save, agentFile);
       process.stdout.write("\x1b[2J\x1b[H");
       // A new game nobody has stood up yet: the agent starts on its brief (AGENTS.md), each time until it is stood up.
       const l = spec.launch(action.bypass, mcp, needsStandUp(d.repo) ? STAND_UP_PROMPT : undefined);

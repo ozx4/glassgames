@@ -33,13 +33,13 @@ export const firstLeaf = (n: Node): PaneSpec => ("pane" in n ? n.pane : firstLea
 export const REMOTE_VIEWS = ["tasks", "timeline", "activity", "features", "github", "world", "assets", "scenes", "overview", "phases", "code"] as const;
 
 /** The command a pane runs. With `remote`, studio panes are SSH sessions to the shared studio: `ssh -t -- user@host pane VIEW`. */
-export function paneArgv(p: PaneSpec, o: { config?: string; agentArgs?: string[]; node?: string; cli?: string; remote?: string }): string[] {
+export function paneArgv(p: PaneSpec, o: { config?: string; agentArgs?: string[]; node?: string; cli?: string; remote?: string; game?: string }): string[] {
   if (o.remote !== undefined && p.kind === "studio") {
     parseRemote(o.remote);
     if (p.view !== undefined && !(REMOTE_VIEWS as readonly string[]).includes(p.view)) throw new Error(`The shared studio has no "${p.view}" view.`);
     return ["ssh", "-t", "--", o.remote, ...(p.view ? ["pane", p.view] : [])];
   }
   const base = selfArgv([], o);
-  const cfg = o.config ? ["--config", o.config] : [];
+  const cfg = [...(o.config ? ["--config", o.config] : []), ...(o.game ? ["--game", o.game] : [])];
   return p.kind === "agent" ? [...base, "workspace", "agent-pane", ...cfg, ...(o.agentArgs ?? [])] : [...base, "studio", ...(p.view ? ["--pane", p.view] : []), ...cfg];
 }

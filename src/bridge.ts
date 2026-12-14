@@ -25,7 +25,7 @@ import path from "node:path";
 import { loadConfig, type HubConfig } from "./config.ts";
 import { defaultConfig } from "./self.ts";
 import { startSupervisor } from "./host_supervisor.ts";
-import { gameOf } from "./host_core.ts";
+import { gameOf, mirrorGames } from "./host_core.ts";
 import { ensureDir, hostDir, readState, recordMirror, withStateLock, writePrivate, writeState } from "./host_state.ts";
 import { logToFile } from "./logfile.ts";
 import { restrictToUser, type AclOptions } from "./private.ts";
@@ -684,6 +684,8 @@ if (import.meta.main) {
   // build checkout (NAME.git in the mirror folder), and the bridge applies pushes to it.
   const served = game?.shared && mirror ? `${path.resolve(mirror)}.git` : undefined;
   const label = game ? (game.github ?? `${game.name} (local)`) : "";
+  // The studio's other games are mirrored beside the first, each in a folder of its own named for the game.
+  const others = mirror ? mirrorGames(cfg).filter((m) => m.game.name !== game?.name).map((m) => ({ ...m.game, dir: path.join(path.dirname(path.resolve(mirror)), m.game.name) })) : [];
   // One sync at a time: a push, a moved branch and the minute can all ask at once.
   const sync = oneAtATime(async () => {
     if (!game || !mirror) return;
@@ -694,6 +696,15 @@ if (import.meta.main) {
       recordMirror(label, sha); // for `ggd host status`
     } catch (e) {
       console.error(`mirror: ${(e as Error).message}`);
+    }
+    for (const o of others) {
+      try {
+        if (o.shared) await syncServed(o.local!, `${o.dir}.git`);
+        const sha = await syncMirror(o.github ?? o.local!, o.dir);
+        console.log(`mirror: ${o.github ?? `${o.name} (local)`} at ${sha.slice(0, 7)}`);
+      } catch (e) {
+        console.error(`mirror: ${o.name}: ${(e as Error).message}`);
+      }
     }
   });
   const server = createBridge({

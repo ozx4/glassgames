@@ -14,7 +14,7 @@
 //
 //   node src/studio/app.ts [--config hub.json] [--source ID] [--open trooper/run | scene/enabled] [--mode claims]
 //   keys: Tab / Shift-Tab or 1-9, 0 · / filter · : command · ? help · q quit
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import { StringDecoder } from "node:string_decoder";
@@ -39,7 +39,9 @@ import { findTheme, THEMES, UNSORTED } from "../project/themes.ts";
 import { brief, claudeCommand, type BriefInput } from "./brief.ts";
 import { findCharacter, NO_INPUT, World, type Input, type Sprites } from "./world.ts";
 import { kittyPlace } from "../workspace/mark.ts";
-import { LAYOUT_NAMES, loadSettings, saveSettings, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
+import { LAYOUT_NAMES, loadSettings, saveSettings, STUDIO_TABS, WINDOW_MODES, type LayoutName, type WindowMode } from "../workspace/saved.ts";
+import { chooseGame, effectiveSettings, gamesOf, noteOpened, withGame, type Game } from "../games.ts";
+import { applyTheme, isThemeName, THEME_NAMES } from "./palettes.ts";
 import { noteSplit, notify, osc52, osc7501, osc7577, osc8, RexLocal, type AgentStatus, type Status } from "./rex.ts";
 import { defaultConfig, selfArgv } from "../self.ts";
 import { STATES, Unavailable, type Ion, type State, type WorkProvider } from "../project/provider.ts";
@@ -48,7 +50,7 @@ import { highlight, listCode, outline, readCode, readCodeSafely, type Symbol } f
 import { at, BOLD, bg, C, clearRegion, fg, fit, fitZoom, parseKeys, picture, RESET, type Caps, type Key, type Region } from "./term.ts";
 
 type Mode = "overview" | "phases" | "claims" | "features" | "activity" | "github" | "assets" | "scenes" | "world" | "code" | "palette" | "checks" | "diff" | "live";
-const MODES: Mode[] = ["overview", "phases", "claims", "features", "activity", "github", "assets", "scenes", "world", "code", "palette", "checks", "diff", "live"];
+const MODES: Mode[] = [...STUDIO_TABS];
 const TITLES: Record<Mode, string> = { overview: "Overview", phases: "Phases", claims: "Claims", features: "Features", activity: "Activity", github: "GitHub", assets: "Assets", scenes: "Scenes", world: "World", code: "Code", palette: "Palette", checks: "Checks", diff: "Diff", live: "Live" };
 const TEXT_MODES = new Set<Mode>(["overview", "code", "phases", "claims", "features", "activity", "github"]);
 /**
@@ -221,6 +223,8 @@ const me = () => myName;
 let buildtime: Estimator | undefined;
 let sources: Sources;
 let srcId = "";
+/** The game this studio shows, and the others it could (only when the studio holds several). */
+let gameHere: { game: Game; index: number; all: Game[] } | undefined;
 let pngCache = new Map<string, Buffer>();
 
 // ---------- layout ----------
@@ -1680,7 +1684,7 @@ function drawHelp() {
     `${BOLD}World${RESET}   an isometric arena with the game's character: WASD move · Space jump · C crouch · F shoot · E use · R new arena`,
     `${BOLD}Live${RESET}    enter connects · s saves a PNG · :live HOST:PORT`,
     "",
-    `${BOLD}Commands${RESET}  :open ASSET · :at REF (art as a commit drew it; :at alone returns) · :diff FROM [TO] · :live HOST:PORT · :shot [FILE] · :task TITLE | NEXT · :sub TITLE · :feature TITLE | PITCH · :comment TEXT (on an idea, bug or PR) · :bug TITLE | WHAT HAPPENED · :source ID · :layout minimal|standard|verbose [half|full] · :q`,
+    `${BOLD}Commands${RESET}  :open ASSET · :at REF (art as a commit drew it; :at alone returns) · :diff FROM [TO] · :live HOST:PORT · :shot [FILE] · :task TITLE | NEXT · :sub TITLE · :feature TITLE | PITCH · :comment TEXT (on an idea, bug or PR) · :bug TITLE | WHAT HAPPENED · :source ID · :game [NAME] (switch games; ctrl+g for the next) · :layout minimal|standard|verbose [half|full] · :q`,
     "",
     `${fg(C.muted)}? or esc closes this${RESET}`,
   ];
@@ -1736,7 +1740,7 @@ function drawHeader(now = performance.now()) {
   const commit = st.loaded?.built.commit ?? "";
   const here = session.shared ? ` · ${fg(C.green)}${session.name} (${session.role})${RESET}${fg(C.muted)}${presence.length ? ` · here: ${presence.map((p) => `${p.name} (${TITLES[p.mode]})`).join(", ")}` : " · nobody else here"}` : ` · ${caps.kitty ? "pixels" : "half blocks"}`;
   const spin = busy() ? `${fg(accent())}${SPIN[Math.floor(now / 90) % SPIN.length]}${RESET}` : `${fg(accent())}◆${RESET}`;
-  const title = `${spin}${BOLD} ${session.shared ? "Terminal Studio" : "Studio"}${RESET}${fg(C.muted)} · ${src?.name ?? ""} · ${st.at ? `at ${st.at}` : commit ? `${commit.slice(0, 7)}${commit.includes("+") ? "+" : ""}` : "…"}${here}${RESET}`;
+  const title = `${spin}${BOLD} ${session.shared ? "Terminal Studio" : "Studio"}${RESET}${fg(C.muted)} · ${gameHere ? `${gameHere.game.name} ${gameHere.index + 1}/${gameHere.all.length}` : (src?.name ?? "")} · ${st.at ? `at ${st.at}` : commit ? `${commit.slice(0, 7)}${commit.includes("+") ? "+" : ""}` : "…"}${here}${RESET}`;
   out.write(`\x1b[?2026h${at(0, 0)}${bg(C.panel)}${fit(`${title}  ${tabs}`, L.cols)}${RESET}\x1b[?2026l`);
 }
 
@@ -1812,6 +1816,44 @@ function render() {
 }
 
 // ---------- keys ----------
+
+/**
+ * Show another game: the studio starts again on it (its tasks, art and settings are the game's), once this one has put the
+ * terminal back. `key` names a game; `step` (1 or -1) goes to the next or the one before.
+ */
+function switchGame(key: string | undefined, step = 0): void {
+  if (session.shared) {
+    st.status = "The shared studio shows its host's first game.";
+    return render();
+  }
+  if (!gameHere) {
+    st.status = "This studio holds one game: ggd games add brings another.";
+    return render();
+  }
+  const { all, index } = gameHere;
+  const hit = step ? all[(index + step + all.length) % all.length] : all.find((g) => g.id === key?.toLowerCase() || g.name.toLowerCase() === key?.toLowerCase() || g.id.startsWith(key?.toLowerCase() ?? "\0"));
+  if (!hit) {
+    st.status = `No game "${(key ?? "").slice(0, 30)}". Games: ${all.map((g) => g.id).join(", ")}`;
+    return render();
+  }
+  if (hit.id === gameHere.game.id) {
+    st.status = `${hit.name} is the game open.`;
+    return render();
+  }
+  // Without the old game's --game, --open and --mode: the new game opens on its own tab.
+  const keep: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--game" || args[i] === "--open" || args[i] === "--mode") i++;
+    else keep.push(args[i]);
+  }
+  const argv = selfArgv(["studio", ...keep, "--game", hit.id]);
+  // After the exit handler that puts the terminal back (registered first), so the next studio gets a clean one.
+  process.on("exit", () => {
+    const r = spawnSync(argv[0], argv.slice(1), { stdio: "inherit" });
+    process.exitCode = r.status ?? 1;
+  });
+  process.exit(0);
+}
 
 function command(text: string) {
   const [cmd, ...rest] = text.trim().split(/\s+/);
@@ -1942,6 +1984,18 @@ function command(text: string) {
       }
       break;
     }
+    case "game": {
+      // Which game the studio shows (a studio can hold several): :game lists them, :game NAME switches.
+      if (!gameHere) {
+        st.status = "This studio holds one game: ggd games add brings another.";
+        break;
+      }
+      if (!arg) {
+        st.status = `Games: ${gameHere.all.map((g, i) => `${i === gameHere!.index ? "▸" : ""}${g.name}`).join(", ")}. :game NAME switches (ctrl+g for the next)`;
+        break;
+      }
+      return switchGame(arg);
+    }
     case "layout":
     case "window": {
       // The workspace's look: saved, then the workspace opens again with it (on this computer, in Rex).
@@ -2054,6 +2108,7 @@ function onKey(k: Key) {
   if (st.help && (k.name === "esc" || k.ch === "?")) return (st.help = false), render();
   const ch = k.name === "char" ? k.ch : undefined;
   if (k.ctrl && ch === "c") process.exit(0);
+  if (k.ctrl && ch === "g" && !pane) return switchGame(undefined, 1);
   if (ch === "q") process.exit(0);
   const goTo = (m: Mode) => {
     st.mode = m;
@@ -2385,7 +2440,18 @@ async function main(): Promise<void> {
     console.error('The studio needs a terminal. In Rex: rex split -b "$REX_BLOCK" --split=right --ratio 60 -- ggd studio');
     process.exit(2);
   }
-  const cfg = loadConfig(flag("--config") ?? defaultConfig());
+  const cfgAll = loadConfig(flag("--config") ?? defaultConfig());
+  // The studio shows one game of those it holds: --game, else the one this person opened last. A studio with one game
+  // is that game's, as it has always been.
+  const gameList = gamesOf(cfgAll);
+  const game = gameList.length > 1 || flag("--game") ? chooseGame(cfgAll, flag("--game")) : undefined;
+  const cfg = game ? withGame(cfgAll, game.id) : cfgAll;
+  if (game) {
+    gameHere = { game, index: gameList.findIndex((g) => g.id === game.id), all: gameList };
+    noteOpened(game.id);
+  }
+  const mine = effectiveSettings(game?.id);
+  if (isThemeName(mine.theme)) applyTheme(mine.theme, C as unknown as Record<string, string>, THEME);
   hubCfg = cfg;
   shotsDir = path.join(cfg.dataDir, "shots");
   sources = new Sources(cfg);
@@ -2477,6 +2543,8 @@ async function main(): Promise<void> {
       // The ten-second look still catches it.
     }
   }
+  // The game's own default tab, when nothing asked for another.
+  if (mine.tab && !pane && !flag("--mode") && !flag("--open")) st.mode = mine.tab;
   if (src) await reload();
   const open = flag("--open");
   if (open) selectKey(open.startsWith("scene") ? "scenes" : "assets", open.replace(/^scene:/, "scene/"));

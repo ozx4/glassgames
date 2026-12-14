@@ -45,6 +45,8 @@ export interface LaunchOpts {
   config?: string;
   agentArgs?: string[];
   remote?: string;
+  /** The game (its id) the panes open on, when the studio holds several. */
+  game?: string;
   /** Only this one (ggd workspace launch --terminal). */
   only?: TerminalApp;
   /** Lay it out without showing it (no app brought forward, no Terminal window). */
@@ -85,7 +87,7 @@ function record(d: LaunchDeps, id: string, rec: WindowRecord): void {
 }
 const agentLabel = (o: LaunchOpts): string | undefined => leaves(LAYOUTS[o.layout].tree).find((p) => p.kind === "agent")?.label;
 
-const argvOf = (o: LaunchOpts) => (p: PaneSpec): string[] => paneArgv(p, { config: o.config, agentArgs: o.agentArgs, remote: o.remote });
+const argvOf = (o: LaunchOpts) => (p: PaneSpec): string[] => paneArgv(p, { config: o.config, agentArgs: o.agentArgs, remote: o.remote, game: o.game });
 const appInstalled = (d: LaunchDeps, name: string): boolean => ["/Applications", path.join(d.home, "Applications")].some((dir) => d.exists(path.join(dir, `${name}.app`)));
 const must = (d: LaunchDeps, cmd: string, args: string[], what: string): string => {
   const r = d.exec(cmd, args, 30_000);
@@ -126,7 +128,7 @@ async function inRex(o: LaunchOpts, d: LaunchDeps, id: string): Promise<true | s
   const created = JSON.parse(run(["new", o.name, "-c", o.dir, "--window", o.name, "--json", "--", ...argvOf(o)(first)])) as { session_id?: string; initial_windows?: { block_ids?: string[] }[] };
   const block = created.initial_windows?.[0]?.block_ids?.[0];
   if (!created.session_id || !block) throw new Error("rex new didn't say which session it made");
-  const bo: BuildOpts = { project: o.name, hubDir: o.dir, mode: "full", opened: block, ...(o.config ? { config: o.config } : {}), ...(o.agentArgs ? { agentArgs: o.agentArgs } : {}), ...(o.remote ? { remote: o.remote } : {}) };
+  const bo: BuildOpts = { project: o.name, hubDir: o.dir, mode: "full", opened: block, ...(o.config ? { config: o.config } : {}), ...(o.agentArgs ? { agentArgs: o.agentArgs } : {}), ...(o.remote ? { remote: o.remote } : {}), ...(o.game ? { game: o.game } : {}) };
   // Every later command names the new session: without it, rex looks for the pane in the caller's own session (found
   // live: run from inside Rex, the new session's first pane was "not found").
   const session = created.session_id;

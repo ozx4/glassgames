@@ -19,7 +19,7 @@ import readline from "node:readline/promises";
 import { ensure as ensureService, linuxSocket, mirrorRoot, PORT_BUSY, probe, type Probe } from "./bridge_service.ts";
 import { loadConfig, parseConfig, type HubConfig } from "./config.ts";
 import {
-  buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
+  buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf, mirrorGames,
   runArgs, runKey, TAILSCALE_VOLUME, validLogin, validRole, validTag, type Inspected, type RunSettings, type StatusReport, type TailscaleView,
 } from "./host_core.ts";
 import { dockerDesktopExe, firstLine, launchDetached, openCommand, realRun, type Run } from "./host_run.ts";
@@ -265,7 +265,7 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   const root = d.mirrorRoot;
   fs.mkdirSync(root, { recursive: true });
   const settings: RunSettings = {
-    image, platform: d.platform, hostname, tags, port: PORT, mirrorRoot: root, mirrorNames: [game.name], hubJson: files(dir).hubJson, tokenFile,
+    image, platform: d.platform, hostname, tags, port: PORT, mirrorRoot: root, mirrorNames: mirrorGames(cfg).map((m) => m.game.name), hubJson: files(dir).hubJson, tokenFile,
     ...(fs.existsSync(files(dir).authKey) ? { authKeyFile: files(dir).authKey } : {}),
     ...(d.platform === "linux" ? { socketDir: path.dirname(linuxSocket(d.home, d.env)) } : {}),
   };

@@ -29,6 +29,7 @@ import { dockerDesktopExe, firstLine, launchDetached, makeRun, openCommand, type
 import { bridgePort, ensureDir, files, hostDir, readMirror, readState, recordedEngine, stateUnreadable, withFresh, withStateLock, writePrivate, writeState, type HostState } from "./host_state.ts";
 import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
 import type { Role } from "./config.ts";
+import { findGame, gamesOf } from "./games.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { approve as approveRequest, codeId, deny as denyRequest, formatCode, hashToken, inviteApi, newCode, newRevoke, newToken, sealInvite, waiting, type InviteApi, type JoinRequest } from "./host_join.ts";
 import { realFetch, type Fetch } from "./setup_tailscale.ts";
@@ -55,6 +56,8 @@ export interface HostOptions {
   /** `ggd host invite`: who it is for, and the Tailscale user API key file (its path is kept, never the key). */
   email?: string;
   github?: string;
+  /** `--game ID` with `--github`: the game whose repo the person is invited to (the first game by default). */
+  game?: string;
   tailscaleApiKeyFile?: string;
   /** Setup has recorded the tailnet policy as done: `up` doesn't print the lines to add. */
   policyDone?: boolean;
@@ -794,6 +797,7 @@ export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promis
   const email = o.email === undefined ? undefined : validEmail(o.email);
   if (o.github !== undefined && !GH_USER.test(o.github)) throw new Error("--github is a GitHub username");
   const cfg = loadConfig(o.config);
+  const ghRepo = githubRepoFor(cfg, o.game, o.github);
   const k = keyFor(s, o.tailscaleApiKeyFile, path.resolve);
   if (k.warn) d.out(`Warning: ${k.warn}`);
   const nodeId = await studioNodeId(d);
@@ -804,14 +808,7 @@ export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promis
   d.out(`Made a single-use Tailscale invite for the studio's machine (${role}${email ? `, emailed to ${email}` : ""}). Whoever accepts it is added as a ${role} the next time ggd host looks (status, invite list, or the service within a few minutes).`);
   d.out("Accepting it restarts the container, which ends every session in the studio.");
   d.out("Anyone who holds the link can accept it and gets this role, so send it only to the person it is for.");
-  const permission = githubPermission(role);
-  if (o.github && permission) {
-    if (!cfg.github) d.out("hub.json has no \"github\": the repo invite wasn't sent.");
-    else {
-      const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", cfg.github, o.github, permission);
-      d.out(r.ok ? `Invited ${o.github} to ${cfg.github} on GitHub (${permission}): GitHub emails them.` : `GitHub refused the repo invite for ${o.github} (${firstLine(r.err) || "failed"}): send it yourself.`);
-    }
-  } else if (o.github) d.out(`${o.github}: an owner has the repo already, so no GitHub invite.`);
+  if (o.github) d.out((await githubAccess(d, ghRepo, o.github, role)).note ?? "");
   const shared = (() => {
     try {
       const g = gameOf(cfg);
@@ -862,6 +859,7 @@ async function inviteCode(roleArg: string | undefined, o: HostOptions, d: HostDe
   const hostname = s.run?.hostname ?? s.hostname ?? cfg.hosting?.hostname ?? DEFAULT_HOSTNAME;
   const tailnet = ts.dnsName?.split(".").slice(1).join(".") || undefined;
   if (o.github !== undefined && !GH_USER.test(o.github)) throw new Error("--github is a GitHub username");
+  const ghRepo = githubRepoFor(cfg, o.game, o.github);
   const hours = o.hours === undefined ? 24 : o.hours;
   if (!Number.isFinite(hours) || hours <= 0) throw new Error("--hours is a number of hours, up to 168 (a week)");
   const ttl = Math.min(WEEK, Math.max(300, Math.round(hours * 3600)));
@@ -904,7 +902,7 @@ async function inviteCode(roleArg: string | undefined, o: HostOptions, d: HostDe
     const line = `ggd join ${shown}`;
     const prompt = `Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code ${shown}`;
     const notes: string[] = [];
-    const gh = await githubAccess(d, cfg.github, o.github, role);
+    const gh = await githubAccess(d, ghRepo, o.github, role);
     if (gh.note) notes.push(gh.note);
     if (!share) notes.push("The code works for someone on your tailnet. For someone on another one, make it with --tailscale-api-key-file KEYFILE, so it carries a link that lets them reach the studio.");
     const hrs = Math.round((expires - nowS) / 3600);
@@ -934,9 +932,22 @@ async function githubAccess(d: HostDeps, repo: string | undefined, user: string 
   if (!permission) return { note: `${user}: an owner has the repo already, so no GitHub invite.` };
   if (!repo) return { note: "hub.json has no \"github\" (the game isn't on GitHub): the repo invite wasn't sent." };
   const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", repo, user, permission);
+  if (r.ok && r.kept) return { note: `${user} already has ${r.kept} access to ${repo} on GitHub, as much as ${permission} gives: nothing changed (access is never lowered).` };
   return r.ok
     ? { note: `Invited ${user} to ${repo} on GitHub (${permission}): GitHub emails them.`, sent: { user, repo, permission } }
     : { note: `GitHub refused the repo invite for ${user} (${firstLine(r.err) || "failed"}): send it yourself.` };
+}
+
+/**
+ * The repo `--github` invites to: the game named by `--game` (the first game by default, which is hub.json's own github).
+ * A game that isn't on GitHub refuses, before anything is made or sent. Undefined when no GitHub user was asked for.
+ */
+export function githubRepoFor(cfg: HubConfig, game: string | undefined, user: string | undefined): string | undefined {
+  if (!user) return undefined;
+  const g = game === undefined ? gamesOf(cfg)[0] : findGame(gamesOf(cfg), game);
+  const repo = g ? g.github : cfg.github;
+  if (!repo) throw new Error(`${g ? `"${g.name}"` : "This game"} isn't on GitHub, so --github can't invite anyone to it (a local game has no repo to invite to)`);
+  return repo;
 }
 
 /** `ggd host requests`: who is waiting at the door with a code. */
@@ -953,6 +964,8 @@ async function requests(o: HostOptions, d: HostDeps): Promise<number> {
 async function answer(what: "approve" | "deny", id: string | undefined, o: HostOptions, d: HostDeps): Promise<number> {
   if (!id || !/^r[0-9a-f]{8}$/.test(id)) throw new Error(`ggd host ${what} ID (ggd host requests lists them)`);
   if (o.github !== undefined && !GH_USER.test(o.github)) throw new Error("--github is a GitHub username");
+  // The game's repo is settled (and a game without GitHub refused) before anyone is let in.
+  const ghRepo = what === "approve" ? githubRepoFor(loadConfig(o.config), o.game, o.github) : undefined;
   const dir = hostDir(d.env, d.home);
   const nowS = Math.floor(d.now() / 1000);
   if (what === "deny") {
@@ -982,7 +995,7 @@ async function answer(what: "approve" | "deny", id: string | undefined, o: HostO
   const used = done.state.codes?.find((c) => c.id === r!.invite);
   if (used) await inviteBox(d).revoke(used.id, used.revokeToken).catch(() => undefined);
   // The host named the person's GitHub user (the Manager's field, or an agent relaying what the person said).
-  const gh = await githubAccess(d, o.github ? loadConfig(o.config).github : undefined, o.github, done.role);
+  const gh = await githubAccess(d, ghRepo, o.github, done.role);
   if (!o.json) {
     d.out(`${r ? who(r) : done.key} may join as ${done.role}.`);
     if (done.note) d.out(done.note);

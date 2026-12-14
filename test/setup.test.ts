@@ -646,7 +646,7 @@ test("flag-only host setup runs every local step with no prompts, never an outwa
   assert.equal(by.finish, "done", "finish ran with the agent step still open");
   assert.equal(result.complete, true, "setup is complete without the coding agent");
   assert.deepEqual(result.urls, ["https://login.tailscale.com/a/abc123"], "the sign-in link comes back as data");
-  assert.equal(result.next.startsWith("ggd setup --host --yes --only agent"), true, "what is left to offer is the optional agent step");
+  assert.equal(result.next, undefined, "with only the optional agent step left there is no next: an agent following it would change the person's Claude config");
   // Written: hub.json (valid, 0600, with the game's GitHub), and the progress file (0600).
   const cfg = loadConfig(h.config);
   assert.equal(cfg.github, "example-org/example-game");
@@ -735,6 +735,12 @@ test("in a terminal it asks the side, the folder and the coding agent: no invite
   assert.ok(!asked.some((q) => /invite|share/i.test(q)), "no invite or share question");
   assert.ok(asked.some((q) => /claude mcp add/.test(q)), "the coding agent is still asked");
   assert.deepEqual(a2.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api"), [], "nothing is sent about people");
+});
+
+test("GitHub usernames follow GitHub's rule: no leading, trailing or doubled hyphen, 39 at most", async () => {
+  const { GH_USER } = await import("../src/github_invite.ts");
+  for (const ok of ["a", "sam-dev", "a-b-c", "a".repeat(39), "Sam1"]) assert.ok(GH_USER.test(ok), ok);
+  for (const bad of ["", "-sam", "sam-", "sam--dev", "sam dev", "a".repeat(40), "sam_dev", "sam\n"]) assert.ok(!GH_USER.test(bad), JSON.stringify(bad));
 });
 
 test("--add-claude-mcp brings the coding agent step back after a no (--no-agent), and a retired --done is ignored with a note", async () => {

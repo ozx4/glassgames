@@ -654,8 +654,9 @@ async function observe(c: Ctx): Promise<Facts> {
 async function report(c: Ctx, f: Facts, statusOnly: boolean): Promise<number> {
   const steps = plan(f);
   const done = complete(steps);
-  // What to run next: a required step first; the optional coding-agent step only when nothing else is open.
-  const next = steps.find((s) => s.status === "needed" && !s.optional) ?? steps.find((s) => s.status === "blocked") ?? steps.find((s) => s.status === "needed");
+  // What to run next: a required step. Never the optional coding-agent step: it changes the person's own Claude config, so an
+  // agent following `next` must not reach it; only the person's own click or flag does.
+  const next = steps.find((s) => s.status === "needed" && !s.optional) ?? steps.find((s) => s.status === "blocked" && !s.optional);
   if (c.o.json) {
     // A host's report carries the line for co-devs (what the finish step prints), once the game is known: the Mac app
     // shows it without rebuilding it.

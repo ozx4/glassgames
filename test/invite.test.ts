@@ -55,19 +55,20 @@ function fakeTailscale() {
 }
 
 /** A running studio on a temp home: fake Docker (with a node ID and a restart log), a fake gh, an owner's hub.json. */
-function studio(o: { tailscale?: "online" | "login"; keyMode?: number; ghFails?: boolean } = {}) {
+function studio(o: { tailscale?: "online" | "login"; keyMode?: number; ghFails?: boolean; ghHas?: Record<string, string>; games?: unknown[] } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-invite-"));
   const data = path.join(home, "data");
   fs.mkdirSync(data, { recursive: true });
   fs.writeFileSync(path.join(data, "bridge.token"), "x".repeat(43), { mode: 0o600 });
   const configFile = path.join(home, "hub.json");
-  fs.writeFileSync(configFile, JSON.stringify({ people: { "owner@github": "owner" }, sources: [], project: { name: "G", refs: ["repo:g"], phases: [] }, github: "example-org/example-game", dataDir: data }));
+  fs.writeFileSync(configFile, JSON.stringify({ people: { "owner@github": "owner" }, sources: [], project: { name: "G", refs: ["repo:g"], phases: [] }, github: "example-org/example-game", dataDir: data, ...(o.games ? { games: o.games } : {}) }));
   const keyFile = path.join(home, "ts.key");
   fs.writeFileSync(keyFile, `${KEY}\n`, { mode: o.keyMode ?? 0o600 });
   const calls: string[][] = [];
   const run: Run = async (cmd, args): Promise<RunResult> => {
     calls.push([cmd, ...args]);
     const ok = (out = ""): RunResult => ({ ok: true, out, err: "" });
+    if (cmd === "gh" && args[1]?.endsWith("/permission")) return o.ghFails ? { ok: false, out: "", err: "HTTP 404: Not Found" } : ok(JSON.stringify({ permission: o.ghHas?.[args[1].split("/").at(-2)!] ?? "none" }));
     if (cmd === "gh") return o.ghFails ? { ok: false, out: "", err: "HTTP 404: Not Found" } : ok();
     if (cmd !== "docker") return ok();
     if (args[0] === "inspect") return ok(JSON.stringify([{ State: { Status: "running" }, Config: { Image: "glassgames:0.1.0", Labels: {} }, Image: "sha256:1" }]));
@@ -107,7 +108,7 @@ test("an invite is created with the right method, path, body and auth, kept as p
   // The line, and the Windows form, carry the host, the repo and the invite; the repo invite went out as push.
   assert.equal(sentLine(t), `curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example-org/example-game --invite ${URL}`);
   assert.match(t.say(), /irm https:\/\/glassgames\.dev\/install\.ps1\)\)\) --join glassgames --repo example-org\/example-game --invite https:\/\/login\.tailscale\.com\/admin\/invite\//);
-  assert.deepEqual(t.calls.find((c) => c[0] === "gh"), ["gh", "api", "-X", "PUT", "repos/example-org/example-game/collaborators/alex-dev", "-f", "permission=push"]);
+  assert.deepEqual(t.calls.find((c) => c[0] === "gh" && c.includes("PUT")), ["gh", "api", "-X", "PUT", "repos/example-org/example-game/collaborators/alex-dev", "-f", "permission=push"]);
   assert.match(t.say(), /ends every session/);
   assert.match(t.say(), /Anyone who holds the link can accept it and gets this role/);
   assert.ok(!/Warning: an owner/.test(t.say()), "no owner warning for a dev");
@@ -120,7 +121,7 @@ test("an invite is created with the right method, path, body and auth, kept as p
 
 test("the GitHub invite follows the role: push for a dev, pull for a viewer, none for an owner; a refused one doesn't lose the Tailscale invite", async () => {
   const t = studio();
-  const perm = (): string[] => t.calls.filter((c) => c[0] === "gh").map((c) => c.at(-1)!);
+  const perm = (): string[] => t.calls.filter((c) => c[0] === "gh" && c.includes("PUT")).map((c) => c.at(-1)!);
   await hostCommand(["invite", "viewer"], { link: true, ...t.o2, github: "v-user", tailscaleApiKeyFile: t.keyFile }, t.deps);
   await hostCommand(["invite", "owner"], { link: true, ...t.o2, github: "o-user" }, t.deps);
   assert.deepEqual(perm(), ["permission=pull"]);
@@ -544,7 +545,7 @@ test("GitHub access rides on a code or an approval only when the host names the 
   const t = studio();
   const box = fakeBox();
   const deps = { ...t.deps, invites: box.api };
-  const gh = () => t.calls.filter((c) => c[0] === "gh").map((c) => c.slice(4).join(" "));
+  const gh = () => t.calls.filter((c) => c[0] === "gh" && c.includes("PUT")).map((c) => c.slice(4).join(" "));
   // a code with no GitHub user sends nothing to GitHub
   await hostCommand(["invite", "dev"], { ...t.o2, json: true }, deps);
   assert.deepEqual(gh(), []);
@@ -568,6 +569,50 @@ test("GitHub access rides on a code or an approval only when the host names the 
   assert.deepEqual(gh().slice(before), ["repos/example-org/example-game/collaborators/sam-dev -f permission=pull"], "the approved role decides the permission");
   assert.deepEqual(JSON.parse(t.out.at(-1)!).approved.github, { user: "sam-dev", repo: "example-org/example-game", permission: "pull" });
   assert.equal(readState(t.dir).people["sam@example.com"], "viewer");
+});
+
+test("--game picks the repo the GitHub invite goes to (the first game by default); a game without GitHub refuses before anything is made or let in", async () => {
+  const games = [{ id: "alpha", name: "Alpha", github: "example-org/alpha" }, { id: "beta", name: "Beta", github: "example-org/beta" }, { id: "solo", name: "Solo" }];
+  const t = studio({ games });
+  const box = fakeBox();
+  const deps = { ...t.deps, invites: box.api };
+  const puts = () => t.calls.filter((c) => c[0] === "gh" && c.includes("PUT")).map((c) => c[4]);
+  await hostCommand(["invite", "dev"], { ...t.o2, json: true, github: "sam-dev" }, deps);
+  assert.deepEqual(puts(), ["repos/example-org/alpha/collaborators/sam-dev"], "the first game by default");
+  await hostCommand(["invite", "dev"], { ...t.o2, json: true, github: "sam-dev", game: "beta" }, deps);
+  assert.deepEqual(puts().at(-1), "repos/example-org/beta/collaborators/sam-dev", "--game names another");
+  assert.deepEqual(JSON.parse(t.out.at(-1)!).invite.github.repo, "example-org/beta");
+  const before = box.puts.length;
+  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, json: true, github: "sam-dev", game: "solo" }, deps), /"Solo" isn't on GitHub/);
+  assert.equal(box.puts.length, before, "no code was made");
+  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, json: true, github: "sam-dev", game: "nope" }, deps), /No game "nope"/);
+  // approve: the same, and a refusal lets nobody in
+  const p = openInvite(parseCode(JSON.parse((await (async () => { t.out.length = 0; await hostCommand(["invite", "dev"], { ...t.o2, json: true }, deps); return t.out.at(-1)!; })())).invite.code)!, box.puts.at(-1)!.box);
+  knockHere({ token: p.token, login: "sam@example.com", name: "Sam", machine: "m" }, t.dir, Math.floor(t.now.t / 1000), () => undefined);
+  t.out.length = 0;
+  await hostCommand(["requests"], { ...t.o2, json: true }, deps);
+  const [req] = JSON.parse(t.out.at(-1)!).requests;
+  await assert.rejects(hostCommand(["approve", req.id], { ...t.o2, json: true, check: req.check, github: "sam-dev", game: "solo" }, deps), /isn't on GitHub/);
+  assert.deepEqual(readState(t.dir).people, { "owner@github": "owner" }, "refused before anyone is let in");
+  await hostCommand(["approve", req.id], { ...t.o2, json: true, check: req.check, github: "sam-dev", game: "beta" }, deps);
+  assert.equal(puts().at(-1), "repos/example-org/beta/collaborators/sam-dev");
+});
+
+test("a GitHub invite never lowers access: the current permission is read first, and an equal or higher one is left alone and said", async () => {
+  const t = studio({ ghHas: { owner1: "admin", writer: "write", reader: "read" } });
+  const box = fakeBox();
+  const deps = { ...t.deps, invites: box.api };
+  const puts = () => t.calls.filter((c) => c[0] === "gh" && c.includes("PUT")).map((c) => c[4]);
+  t.out.length = 0;
+  await hostCommand(["invite", "viewer"], { ...t.o2, github: "writer" }, deps);
+  assert.deepEqual(puts(), [], "a writer asked to be a viewer isn't touched");
+  assert.match(t.say(), /writer already has write access .* never lowered/);
+  await hostCommand(["invite", "dev"], { ...t.o2, github: "owner1" }, deps);
+  assert.deepEqual(puts(), [], "an admin isn't touched either");
+  await hostCommand(["invite", "dev"], { ...t.o2, github: "reader" }, deps);
+  assert.deepEqual(puts(), ["repos/example-org/example-game/collaborators/reader"], "a reader asked to push is raised");
+  await hostCommand(["invite", "dev"], { ...t.o2, github: "newcomer" }, deps);
+  assert.equal(puts().length, 2, "someone with no access is invited");
 });
 
 test("a code can be denied, revoked or listed, and a code for a longer time or another role says so", async () => {

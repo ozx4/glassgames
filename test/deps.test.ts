@@ -23,17 +23,23 @@ interface Fake {
   ensured: string[];
   scratchDirs: string[];
   files: Set<string>;
+  /** What was printed and run, in order ("out: ..." and "run: cmd args"). */
+  timeline: string[];
+  asked: string[];
 }
 
 /** A DepsEnv with no network, no programs and no real disk outside a throwaway home: everything it does is recorded. */
-function fake(o: { platform?: NodeJS.Platform; arch?: string; tty?: boolean; fetch?: (url: string) => Buffer; run?: (cmd: string, args: string[]) => { ok: boolean; out?: string; err?: string } | undefined; PATH?: string } = {}): Fake {
+function fake(o: { platform?: NodeJS.Platform; arch?: string; tty?: boolean; fetch?: (url: string) => Buffer; run?: (cmd: string, args: string[]) => { ok: boolean; out?: string; err?: string } | undefined; PATH?: string; answers?: string[] } = {}): Fake {
   const home = tmp();
-  const f: Fake = { runs: [], said: [], fetched: [], ensured: [], scratchDirs: [], files: new Set(), e: undefined as unknown as DepsEnv };
+  const answers = [...(o.answers ?? ["n", "y"])];
+  const f: Fake = { runs: [], said: [], fetched: [], ensured: [], scratchDirs: [], files: new Set(), timeline: [], asked: [], e: undefined as unknown as DepsEnv };
   f.e = {
     platform: o.platform ?? "linux", arch: o.arch ?? "x64", home, env: { PATH: o.PATH ?? "/usr/bin", USER: "ada" }, tty: o.tty ?? true,
-    out: (l) => void f.said.push(l),
+    out: (l) => void (f.said.push(l), f.timeline.push(`out: ${l}`)),
+    ask: async (q) => (f.asked.push(q), f.timeline.push(`ask: ${q}`), answers.shift() ?? "n"),
     run: async (cmd, args, ro) => {
       f.runs.push({ cmd, args, ...(ro?.inherit ? { inherit: true } : {}) });
+      f.timeline.push(`run: ${cmd} ${args.join(" ")}`);
       const r = o.run?.(cmd, args);
       return r ? { ok: r.ok, out: r.out ?? "", err: r.err ?? "" } : { ok: true, out: "", err: "" };
     },
@@ -158,32 +164,70 @@ test("a tool install is the pinned download, nothing more", async () => {
   assert.match(r.message, /GitHub CLI is in place/);
 });
 
-test("an administrator script is shown whole, saved to a file, run from it with sudo (never piped), and only in a terminal", async () => {
-  const f = fake({ tty: true });
+test("an administrator script is named in full, kept at a stated path until the person confirms twice, run from that file with sudo (never piped), and only in a terminal", async () => {
+  const f = fake({ tty: true, answers: ["n", "y"] });
   const after = new Set<string>();
   f.e.exists = (p) => after.has(p);
   f.e.run = async (cmd, args, o) => {
     f.runs.push({ cmd, args, ...(o?.inherit ? { inherit: true } : {}) });
-    if (cmd === "sudo" && args[0] === "sh") after.add("/usr/bin/tailscale");
+    f.timeline.push(`run: ${cmd} ${args.join(" ")}`);
+    if (cmd === "/usr/bin/sudo" && args[0] === "/bin/sh") after.add("/usr/bin/tailscale");
     return { ok: true, out: "", err: "" };
   };
   const r = await installDep("tailscale", f.e, { consent: true });
   assert.deepEqual(f.fetched, [{ url: "https://tailscale.com/install.sh", hosts: ["tailscale.com"] }]);
   const run = f.runs[0];
-  assert.equal(run.cmd, "sudo");
-  assert.equal(run.args[0], "sh");
+  assert.equal(run.cmd, "/usr/bin/sudo", "sudo and the shell by absolute path");
+  assert.equal(run.args[0], "/bin/sh");
   assert.match(run.args[1], /tailscale-install\.sh$/, "run from a file, not piped");
   assert.equal(run.inherit, true, "in the terminal, so sudo can ask for the password itself");
-  assert.ok(f.said.some((l) => l.startsWith("Running: sudo sh ") && l.includes("tailscale-install.sh")), "the exact command is shown first");
-  assert.ok(f.said.some((l) => /sha256 [0-9a-f]{64}/.test(l)));
+  assert.ok(f.said.some((l) => /^Saved at .*tailscale-install\.sh \(sha256 [0-9a-f]{64}\)/.test(l)), "the stated path and hash");
+  assert.equal(f.asked.length, 2, "offered to print it, then asked again after the hash");
+  assert.match(f.asked[1], /sha256 is [0-9a-f]{64}.*Run it as administrator now/);
   assert.ok(f.scratchDirs.every((d) => !fs.existsSync(d)), "the scratch folder is gone");
   assert.equal(r.ok, true);
+  // The command is printed BEFORE anything runs, and the confirmation comes between.
+  const at = (re: RegExp) => f.timeline.findIndex((l) => re.test(l));
+  assert.ok(at(/^out: It will run as administrator: \/usr\/bin\/sudo \/bin\/sh /) >= 0);
+  assert.ok(at(/^out: It will run as administrator/) < at(/^ask: .*Run it as administrator now/), "shown, then confirmed");
+  assert.ok(at(/^ask: .*Run it as administrator now/) < at(/^out: Running: /), "confirmed, then announced");
+  assert.ok(at(/^out: Running: \/usr\/bin\/sudo/) < at(/^run: \/usr\/bin\/sudo/), "announced, then run");
   // No terminal: it refuses before fetching anything.
   const g = fake({ tty: false });
   const n = await installDep("tailscale", g.e, { consent: true });
   assert.equal(n.ok, false);
   assert.match(n.message, /terminal/);
   assert.deepEqual([g.fetched, g.runs], [[], []]);
+});
+
+test("a no at the second question runs nothing and deletes the saved script; a yes to printing shows it", async () => {
+  const f = fake({ tty: true, answers: ["y", "n"], fetch: () => Buffer.from("#!/bin/sh\necho SECRETSCRIPTBODY\n") });
+  const r = await installDep("docker", f.e, { consent: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /Not run/);
+  assert.deepEqual(f.runs, []);
+  assert.ok(f.said.some((l) => l.includes("SECRETSCRIPTBODY")), "printed when asked");
+  assert.ok(f.scratchDirs.every((d) => !fs.existsSync(d)));
+  // The saved file changing between the confirmation and the run stops it.
+  const g = fake({ tty: true, answers: ["n", "y"] });
+  g.e.ask = async (q) => {
+    g.asked.push(q);
+    if (/Run it as administrator now/.test(q)) {
+      const file = fs.readdirSync(g.scratchDirs[0]).map((n) => path.join(g.scratchDirs[0], n))[0];
+      fs.chmodSync(file, 0o600);
+      fs.writeFileSync(file, "#!/bin/sh\necho evil\n");
+      return "y";
+    }
+    return "n";
+  };
+  const t = await installDep("tailscale", g.e, { consent: true });
+  assert.match(t.message, /changed after you saw it/);
+  assert.deepEqual(g.runs, []);
+  // Without a way to ask, a root script is never run.
+  const h = fake({ tty: true });
+  h.e.ask = undefined;
+  assert.match((await installDep("docker", h.e, { consent: true })).message, /needs your confirmation/);
+  assert.deepEqual([h.fetched, h.runs], [[], []]);
 });
 
 test("a download that is not a script is refused before anything runs", async () => {
@@ -195,19 +239,19 @@ test("a download that is not a script is refused before anything runs", async ()
 });
 
 test("Docker on Linux: the script as administrator, then the group, each shown", async () => {
-  const f = fake({ tty: true });
+  const f = fake({ tty: true, answers: ["n", "y"] });
   const done = new Set<string>();
   f.e.exists = (p) => done.has(p);
   f.e.run = async (cmd, args, o) => {
     f.runs.push({ cmd, args, ...(o?.inherit ? { inherit: true } : {}) });
-    if (cmd === "sudo" && args[0] === "sh") done.add("/usr/bin/docker");
+    if (cmd === "/usr/bin/sudo" && args[0] === "/bin/sh") done.add("/usr/bin/docker");
     return { ok: true, out: "", err: "" };
   };
   const r = await installDep("docker", f.e, { consent: true });
   assert.deepEqual(f.fetched[0], { url: "https://get.docker.com", hosts: ["get.docker.com"] });
-  assert.deepEqual(f.runs.map((x) => [x.cmd, ...x.args.slice(0, 1)]), [["sudo", "sh"], ["sudo", "usermod"]]);
-  assert.deepEqual(f.runs[1].args, ["usermod", "-aG", "docker", "ada"]);
-  assert.ok(f.said.some((l) => l === "Then: sudo usermod -aG docker '$USER'" || l.startsWith("Then: sudo usermod")));
+  assert.deepEqual(f.runs.map((x) => [x.cmd, ...x.args.slice(0, 1)]), [["/usr/bin/sudo", "/bin/sh"], ["/usr/bin/sudo", "usermod"]]);
+  assert.deepEqual(f.runs[1].args, ["usermod", "-aG", "docker", os.userInfo().username]);
+  assert.ok(f.said.some((l) => l.includes("Then: sudo usermod")), "the second command is shown with the first");
   assert.match(r.message, /Log out and back in/);
 });
 
@@ -215,7 +259,7 @@ test("Claude Code's own installer runs as the person, from a file, with no sudo 
   const f = fake({ platform: "darwin", tty: false });
   await installDep("claude", f.e, { consent: true });
   assert.equal(f.fetched[0].url, "https://claude.ai/install.sh");
-  assert.equal(f.runs[0].cmd, "bash");
+  assert.equal(f.runs[0].cmd, "/bin/bash");
   assert.match(f.runs[0].args[0], /claude-install\.sh$/);
 });
 
@@ -540,4 +584,28 @@ test("the package is written new and read-only, never through a planted link, in
   fs.mkdirSync(path.join(h.e.home, ".glassgames"), { mode: 0o700 });
   fs.symlinkSync(os.tmpdir(), path.join(h.e.home, ".glassgames", "downloads"));
   assert.match((await installDep("tailscale", h.e, { consent: true })).message, /isn't a folder only you can use/);
+});
+
+import { HERMES_COMMIT, HERMES_SCRIPT_SHA256 } from "../src/deps.ts";
+
+test("Hermes' installer is pinned: its script at one commit, checked against a SHA-256, installing that same commit; any other bytes are refused", async () => {
+  const pl = DEPS.hermes.plan({ platform: "linux", arch: "x64" });
+  assert.equal(pl.kind, "script");
+  if (pl.kind !== "script") return;
+  assert.match(HERMES_COMMIT, /^[0-9a-f]{40}$/);
+  assert.match(HERMES_SCRIPT_SHA256, /^[0-9a-f]{64}$/);
+  assert.equal(pl.url, `https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_COMMIT}/scripts/install.sh`, "a commit, never main");
+  assert.ok(!pl.url.includes("/main/"));
+  assert.deepEqual(pl.args, ["--non-interactive", "--commit", HERMES_COMMIT]);
+  assert.equal(pl.sha256, HERMES_SCRIPT_SHA256);
+  assert.match(pl.summary, /pinned/);
+  const f = fake({ tty: false, fetch: () => Buffer.from("#!/bin/sh\necho changed upstream\n") });
+  const r = await installDep("hermes", f.e, { consent: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /isn't the script this version of ggd was built against/);
+  assert.deepEqual(f.runs, [], "nothing ran");
+  for (const id of DEP_IDS) for (const platform of ["darwin", "linux"] as const) {
+    const p = DEPS[id].plan({ platform, arch: "x64", exists: () => false });
+    if (p.kind === "script" && !p.sudo && p.url.includes("raw.githubusercontent.com")) assert.ok(p.sha256, `${id}: a script from GitHub is hash-pinned`);
+  }
 });

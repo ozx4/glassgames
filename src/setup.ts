@@ -469,7 +469,7 @@ const sshNoise = (err: string): string => err.split(/\r?\n/).filter((l) => !/^Wa
 // ---------- what this computer lacks that GlassGames can put in place ----------
 
 /** `ggd deps` for this run: the real downloads and installers, with this run's programs, output and environment. */
-const depsEnv = (c: Ctx): DepsEnv => ({ ...realDepsEnv(c.say), platform: c.d.platform, home: c.d.home, env: c.d.env, run: c.d.run, tty: c.d.tty, ...c.d.deps });
+const depsEnv = (c: Ctx): DepsEnv => ({ ...realDepsEnv(c.say), platform: c.d.platform, home: c.d.home, env: c.d.env, run: c.d.run, tty: c.d.tty, ...(c.d.tty ? { ask: c.d.ask } : {}), ...c.d.deps });
 
 /** gh is only wanted for a game on GitHub: one to bring, one to make, or a repo to clone. */
 const needsGh = (c: Ctx): boolean => !!c.a.github || !!c.o.newGithub || (!!c.a.cloneRepo && !c.a.cloneRepo.startsWith("studio:"));

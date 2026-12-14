@@ -30,6 +30,9 @@ export type DepId = (typeof DEP_IDS)[number];
 
 /** Pinned: Gemini CLI as published on npm; the Node that runs it is a pinned tool (src/tools.ts). */
 export const GEMINI_VERSION = "0.73.0";
+/** Hermes: its installer script and the code it installs, both at this commit of its repository; the script's own SHA-256 is checked before it runs. */
+export const HERMES_COMMIT = "0753ee435397a8420c23d17d1c3a572d4e2b3e66";
+export const HERMES_SCRIPT_SHA256 = "834210f073bf44b46d7831cb909287a5582de9dcad322c76e8fd7a70339faa39";
 
 /** What it takes to install one thing here: shown to the person before anything runs. */
 export type Plan =
@@ -37,7 +40,7 @@ export type Plan =
   | { kind: "os"; command: string[]; summary: string }
   | { kind: "pkg"; url: string; hosts: string[]; signer: string; teamId: string; summary: string }
   | { kind: "msi"; tool: string; summary: string }
-  | { kind: "script"; url: string; hosts: string[]; interpreter: "sh" | "bash"; args: string[]; sudo: boolean; after?: string[]; summary: string }
+  | { kind: "script"; url: string; hosts: string[]; interpreter: "sh" | "bash"; args: string[]; sudo: boolean; after?: string[]; sha256?: string; summary: string }
   | { kind: "sudo"; command: string[]; summary: string }
   | { kind: "npm"; pkg: string; version: string; summary: string }
   | { kind: "manual"; url: string; summary: string }
@@ -114,7 +117,7 @@ export const DEPS: Record<DepId, Dep> = {
   },
   hermes: {
     id: "hermes", name: "Hermes", does: "Nous Research's agent", bin: "hermes",
-    plan: (t) => (t.platform === "win32" ? { kind: "manual", url: "https://github.com/NousResearch/hermes-agent", summary: "install Hermes from its page" } : { kind: "script", ...VENDOR("https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh"), interpreter: "bash", args: ["--non-interactive"], sudo: false, summary: "run Hermes' own install script from its GitHub repository (it fetches its own Python)" }),
+    plan: (t) => (t.platform === "win32" ? { kind: "manual", url: "https://github.com/NousResearch/hermes-agent", summary: "install Hermes from its page" } : { kind: "script", ...VENDOR(`https://raw.githubusercontent.com/NousResearch/hermes-agent/${HERMES_COMMIT}/scripts/install.sh`), interpreter: "bash", args: ["--non-interactive", "--commit", HERMES_COMMIT], sudo: false, sha256: HERMES_SCRIPT_SHA256, summary: `run Hermes' own install script (pinned: its repository at commit ${HERMES_COMMIT.slice(0, 12)}, the script checked against a SHA-256, installing that same commit; it fetches its own Python)` }),
   },
   antigravity: {
     id: "antigravity", name: "Antigravity", does: "Google's agent-first editor", bin: "agy",
@@ -134,6 +137,8 @@ export interface DepsEnv {
   fetchVendor: (url: string, hosts: string[]) => Promise<Buffer>;
   ensure: (name: string, o?: EnsureOptions) => Promise<InstalledTool>;
   exists: (f: string) => boolean;
+  /** One answer from the person at their terminal (for the confirmations before a script runs as administrator); absent when there is no terminal. */
+  ask?: (question: string) => Promise<string>;
   /** Run a verified MSI as administrator (tests replace it). */
   elevate?: typeof runElevatedMsi;
   /** A private scratch folder (mode 700). */
@@ -165,6 +170,14 @@ export async function fetchVendor(url: string, hosts: string[], f: typeof fetch 
 export const realDepsEnv = (out: (l: string) => void = console.log): DepsEnv => ({
   platform: process.platform, arch: process.arch, home: os.homedir(), env: process.env, run: realSetupRun, out,
   tty: process.stdin.isTTY === true && process.stdout.isTTY === true,
+  ask: async (q) => {
+    const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      return await rl.question(q);
+    } finally {
+      rl.close();
+    }
+  },
   fetchVendor: (u, h) => fetchVendor(u, h), ensure: ensureTool, exists: fs.existsSync,
   scratch: () => fs.mkdtempSync(path.join(os.tmpdir(), "ggd-vendor-")),
 });
@@ -369,21 +382,33 @@ async function installScript(dep: Dep, plan: Extract<Plan, { kind: "script" }>, 
   if (plan.sudo && !e.tty) {
     return { id: dep.id, ok: false, message: `${dep.name} needs administrator rights, so it can only be installed from a terminal where sudo can ask for your password: run ggd deps install ${dep.id} there.` };
   }
+  if (plan.sudo && !e.ask) return { id: dep.id, ok: false, message: `${dep.name} runs a script as administrator, which needs your confirmation after you see its hash: run ggd deps install ${dep.id} in a terminal.` };
   const bytes = await e.fetchVendor(plan.url, plan.hosts);
   if (bytes.length === 0 || bytes.length > (2 << 20) || !bytes.subarray(0, 2).equals(Buffer.from("#!"))) throw new Error(`${plan.url} isn't a script (or isn't the size of one)`);
+  // A script the vendor pinned (Hermes, by commit): the bytes must be exactly those, or nothing runs.
+  if (plan.sha256 && sha(bytes) !== plan.sha256) throw new Error(`${plan.url} isn't the script this version of ggd was built against (sha256 ${sha(bytes)}, expected ${plan.sha256}): refused`);
   const dir = e.scratch();
   try {
     const file = path.join(dir, `${dep.id}-install.sh`);
-    fs.writeFileSync(file, bytes, { mode: 0o600 });
-    const cmd = [...(plan.sudo ? ["sudo"] : []), plan.interpreter, file, ...plan.args];
-    e.out(`Fetched ${plan.url} (${bytes.length} bytes, sha256 ${sha(bytes)}); it was not run while downloading.`);
+    fs.writeFileSync(file, bytes, { mode: 0o400 });
+    const cmd = [...(plan.sudo ? ["/usr/bin/sudo"] : []), plan.interpreter === "sh" ? "/bin/sh" : "/bin/bash", file, ...plan.args];
+    e.out(`Fetched ${plan.url} (${bytes.length} bytes). It was not run while downloading.`);
+    e.out(`Saved at ${file} (sha256 ${sha(bytes)}).`);
+    if (plan.sudo) {
+      // A script that will run as root: it stays at that path until the person has seen what they want of it and confirmed, twice.
+      const yes = (a: string): boolean => /^y(es)?$/i.test(a.trim());
+      if (yes(await e.ask!("Print the script first, to read it? [y/N] "))) e.out(bytes.toString("utf8"));
+      e.out(`It will run as administrator: ${show(cmd)}${plan.after ? `\nThen: ${show(plan.after)}` : ""}`);
+      if (!yes(await e.ask!(`Its sha256 is ${sha(bytes)}. Run it as administrator now? [y/N] `))) return { id: dep.id, ok: false, message: `Not run: ${dep.name} wasn't installed (the script is deleted).` };
+      // Still the file that was shown, read-only in a folder of this user's.
+      if (sha(fs.readFileSync(file)) !== sha(bytes)) return { id: dep.id, ok: false, message: `The saved script changed after you saw it: not run.` };
+    } else if (plan.after) e.out(`Then: ${show(plan.after)}`);
     e.out(`Running: ${show(cmd)}`);
-    if (plan.after) e.out(`Then: ${show(plan.after)}`);
     const r = await e.run(cmd[0], cmd.slice(1), { inherit: true, timeoutMs: 30 * 60_000 });
     if (!r.ok) return { id: dep.id, ok: false, message: `${dep.name}'s installer didn't finish (${r.err || "failed"})` };
     if (plan.after) {
-      const user = e.env.USER ?? e.env.LOGNAME ?? os.userInfo().username;
-      const after = plan.after.map((a) => (a === "$USER" ? user : a));
+      const user = os.userInfo().username;
+      const after = plan.after.map((a) => (a === "$USER" ? user : a)).map((a, i) => (i === 0 && a === "sudo" ? "/usr/bin/sudo" : a));
       const g = await e.run(after[0], after.slice(1), { inherit: true, timeoutMs: 60_000 });
       if (!g.ok) return { id: dep.id, ok: false, message: `${dep.name} is installed, but ${show(after)} failed` };
     }

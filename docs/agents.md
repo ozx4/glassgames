@@ -110,6 +110,7 @@ ggd games [list] [--refresh] [--json]   # id, name, repo, github, local, lastAct
 ggd games add --folder PATH | --github OWNER/NAME | --new-github OWNER/NAME [--public] [--description TEXT] | --new [--name NAME] [--asset-command CMD]
 ggd games remove GAME | ggd games rename GAME NEW NAME   # a game's folder and the person's settings stay
 ggd games open GAME [--terminal rex|cmux|tmux]           # the workspace on that game, with its settings
+ggd games default GAME [--json]                          # the game the studio opens on without being told
 ggd games settings GAME [set KEY VALUE | unset KEY]      # layout, window, tab, theme, agent, bypass, default, hero, ownWindows
 ggd games hero GAME ASSET|none      # the asset or scene (trooper/run, scene/intro) the thumbnail shows
 ggd games thumb [GAME] [--refresh]  # draw the thumbnail again: it follows the art's commit and the hero
@@ -174,7 +175,7 @@ ggd host invite [viewer|dev]     # or the make_invite tool: a code for one perso
 ggd host requests                # or join_requests: who is waiting, with each check value
 ggd host approve ID              # or approve_join: only when the person you work for says so
 ggd host deny ID                 # or deny_join
-ggd manage                       # the host's management screen (--popout in Rex)
+ggd manage                       # the Studio Manager screen: games, engine, invites, requests, people, studio, settings (--popout in Rex)
 ```
 
 Hosting itself is in [hosting.md](hosting.md), joining in [joining.md](joining.md).

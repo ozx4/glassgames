@@ -100,6 +100,8 @@ public static class StoreLink
         if (SameOrigin(u.Scheme, u.Host, u.IsDefaultPort ? 0 : u.Port, site)) return true;
         if (scheme != "https") return false;
         if (!mainFrame) return true;
+        // Stripe's pages are on the default port: another one is somebody else's.
+        if (!u.IsDefaultPort) return false;
         var h = u.Host.ToLowerInvariant();
         return new[] { "stripe.com", "stripe.network" }.Any(d => h == d || h.EndsWith("." + d, StringComparison.Ordinal));
     }

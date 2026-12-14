@@ -27,4 +27,14 @@
     <AssemblyMetadata Include="GGSiteUrl" Value="$(GGSiteUrl)" />
     <InternalsVisibleTo Include="GlassGames.Core.Tests" />
   </ItemGroup>
+  <!-- A release never builds with a missing or malformed key or address: -p:GGUnbaked=true says on purpose that nothing is baked
+       (a development build). The address rules are EngineLicense.Valid's: https, or http on 127.0.0.1 or localhost; an origin only. -->
+  <Target Name="GgCheckBaked" BeforeTargets="CoreCompile" Condition="'$(Configuration)' == 'Release' And '$(GGUnbaked)' != 'true'">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(GGLicenseKey)', '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'))"
+           Text="A release needs the store's public key: -p:GGLicenseKey=&lt;base64url of the 32-byte key, 43 characters&gt; (or -p:GGUnbaked=true for a development build)." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(GGStoreUrl)', '^(https://[A-Za-z0-9.-]+|http://(127\.0\.0\.1|localhost))(:[0-9]+)?/?$'))"
+           Text="GGStoreUrl '$(GGStoreUrl)' is not an origin: https://host, or http://127.0.0.1 or http://localhost, with no path, query or userinfo." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(GGSiteUrl)', '^(https://[A-Za-z0-9.-]+|http://(127\.0\.0\.1|localhost))(:[0-9]+)?/?$'))"
+           Text="GGSiteUrl '$(GGSiteUrl)' is not an origin: https://host, or http://127.0.0.1 or http://localhost, with no path, query or userinfo." />
+  </Target>
 </Project>

@@ -19,7 +19,11 @@ public sealed class StoreException(string text, int status = 0) : Exception(text
 public static class StoreClient
 {
     /// <summary>Tests and the app replace it (the handler, the timeout).</summary>
-    public static HttpClient Http { get; set; } = new() { Timeout = TimeSpan.FromSeconds(20) };
+    public static HttpClient Http { get; set; } = CreateDefault();
+
+    /// <summary>No redirects (the store answers where it is asked), and no answer larger than 64 KB.</summary>
+    public static HttpClient CreateDefault() =>
+        new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 64 * 1024 };
 
     /// <summary>Waits between asks; tests make it instant.</summary>
     public static Func<TimeSpan, Task> Delay { get; set; } = t => Task.Delay(t);

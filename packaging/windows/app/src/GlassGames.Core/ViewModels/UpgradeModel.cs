@@ -392,23 +392,30 @@ public sealed class UpgradeModel
         _syncing = true;
         try
         {
-            Reload();
-            await RefreshMembershipAsync();
-            await RetryPendingAsync();
+            // One step failing never stops the next, and never the hourly loop: only the kind of error is noted.
+            await Guarded(() => { Reload(); return Task.CompletedTask; });
+            await Guarded(RefreshMembershipAsync);
+            await Guarded(RetryPendingAsync);
             Notify();
         }
         finally { _syncing = false; }
+    }
+
+    private static async Task Guarded(Func<Task> step)
+    {
+        try { await step(); }
+        catch (Exception e) when (e is not OutOfMemoryException) { Console.Error.WriteLine($"sync: {e.GetType().Name}"); }
     }
 
     /// <summary>And once an hour while the app is open.</summary>
     public async Task MaintainAsync(CancellationToken ct)
     {
         if (Mode.Fake) return;
-        await SyncAsync();
+        await Guarded(SyncAsync);
         while (!ct.IsCancellationRequested)
         {
             try { await Task.Delay(TimeSpan.FromHours(1), ct); } catch (OperationCanceledException) { return; }
-            await SyncAsync();
+            await Guarded(SyncAsync);
         }
     }
 
@@ -434,11 +441,20 @@ public sealed class UpgradeModel
         switch (answer)
         {
             case { Status: 200, License: { } l } when EngineLicense.Key() is { } key && Membership.Verify(l, key, now) is { } fresh && fresh.Member == p.Member:
-                EngineLicense.Save(l, Membership.File);
-                Member = fresh;
-                Ended = null;
-                Stopping = false;
-                RenewalNote = null;
+                try
+                {
+                    EngineLicense.Save(l, Membership.File);
+                    Member = fresh;
+                    Ended = null;
+                    Stopping = false;
+                    RenewalNote = null;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // The new license couldn't be written: the old one stays, and it's tried again tomorrow.
+                    Console.Error.WriteLine($"renew: {e.GetType().Name}");
+                    RenewalNote = soon ? RenewLater : RenewalNote;
+                }
                 break;
             case { Status: 409, PastDue: true }:
                 Stopping = false;

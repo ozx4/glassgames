@@ -133,14 +133,14 @@ public sealed class ManageModel
             Fresh = new Invite($"N{Invites.Count}WXYZ", "R8TW-4NHC-2KPD-7VQE", "ggd join R8TW-4NHC-2KPD-7VQE",
                 "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code R8TW-4NHC-2KPD-7VQE", InviteRole, now, now + 86_400, false);
         }
-        else Fresh = ManageJson.DecodeInvite(await Ggd.CallAsync("host", "invite", InviteRole));
+        else Fresh = ManageJson.DecodeInvite(await Ggd.CallAsync("host", "invite", "--", InviteRole));
         if (Fresh is { } f) { Invites.RemoveAll(i => i.Id == f.Id); Invites.Insert(0, f); }
         if (!Fake) await RefreshAsync(Section.Invites);
     });
 
     public Task RevokeAsync(Invite i) => Act(Section.Invites, "revoke the invite", $"revoke-{i.Id}", async () =>
     {
-        if (!Fake) await Ggd.CallAsync("host", "invite", "revoke", i.Id);
+        if (!Fake) await Ggd.CallAsync("host", "invite", "revoke", "--", i.Id);
         Invites.RemoveAll(x => x.Id == i.Id);
         if (Fresh?.Id == i.Id) Fresh = null;
     });
@@ -150,7 +150,7 @@ public sealed class ManageModel
         var role = RequestRoles.GetValueOrDefault(r.Id, "dev");
         return Act(Section.Requests, "approve", $"request-{r.Id}", async () =>
         {
-            if (!Fake) await Ggd.CallAsync("host", "approve", r.Id, "--role", role);
+            if (!Fake) await Ggd.CallAsync("host", "approve", "--role", role, "--", r.Id);
             Requests.RemoveAll(x => x.Id == r.Id);
             if (Fake && !r.IsMachine && People is { } p)
                 People = new People(new Dictionary<string, string>(p.Map) { [r.Who] = role }, p.Devices);
@@ -159,7 +159,7 @@ public sealed class ManageModel
 
     public Task DenyAsync(JoinRequest r) => Act(Section.Requests, "deny", $"request-{r.Id}", async () =>
     {
-        if (!Fake) await Ggd.CallAsync("host", "deny", r.Id);
+        if (!Fake) await Ggd.CallAsync("host", "deny", "--", r.Id);
         Requests.RemoveAll(x => x.Id == r.Id);
     });
 
@@ -168,7 +168,7 @@ public sealed class ManageModel
         await Act(Section.People, "change the role", $"person-{login}", async () =>
         {
             if (Fake) { People = new People(new Dictionary<string, string>(People?.Map ?? People.Empty.Map) { [login] = role }, People?.Devices ?? new Dictionary<string, string>()); return; }
-            People = ManageJson.DecodePeople(await Ggd.CallAsync("host", "people", "add", login, role));
+            People = ManageJson.DecodePeople(await Ggd.CallAsync("host", "people", "add", "--", login, role));
         });
         if (Errors.ContainsKey(Section.People)) await RefreshAsync(Section.People);
     }
@@ -182,7 +182,7 @@ public sealed class ManageModel
             People = new People(m, (People?.Devices ?? new Dictionary<string, string>()).Where(d => d.Value != login).ToDictionary(d => d.Key, d => d.Value));
             return;
         }
-        People = ManageJson.DecodePeople(await Ggd.CallAsync("host", "people", "remove", login));
+        People = ManageJson.DecodePeople(await Ggd.CallAsync("host", "people", "remove", "--", login));
     });
 
     public async Task SetAsync(string key, string value)
@@ -203,7 +203,7 @@ public sealed class ManageModel
                 };
                 return;
             }
-            Settings = ManageJson.DecodeSettings(await Ggd.CallAsync("settings", "set", key, value));
+            Settings = ManageJson.DecodeSettings(await Ggd.CallAsync("settings", "set", "--", key, value));
         });
         if (Errors.ContainsKey(Section.Settings)) await RefreshAsync(Section.Settings);
     }

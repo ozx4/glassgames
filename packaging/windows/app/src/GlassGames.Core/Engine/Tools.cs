@@ -14,10 +14,12 @@ public static class Tools
     public static string? Which(string name, string pathText, IEnumerable<string>? also = null, Func<string, bool>? exists = null)
     {
         exists ??= File.Exists;
-        foreach (var d in pathText.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        // Only drive-rooted entries: a relative one would find a program in whatever folder the app happens to be in.
+        foreach (var d in pathText.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim().Trim('"'))
+        .Where(x => x.Length > 2 && char.IsAsciiLetter(x[0]) && x[1] == ':' && x[2] == '\\'))
             foreach (var ext in new[] { ".exe", ".cmd", ".bat" })
             {
-                var p = Path.Combine(d.Trim().Trim('"'), name + ext);
+                var p = Path.Combine(d, name + ext);
                 if (exists(p)) return p;
             }
         return also?.FirstOrDefault(exists);

@@ -87,7 +87,7 @@ internal static class Licenses
 
         // Which key and which store: the baked ones win; the environment only fills in when nothing is baked.
         T.Check(EngineLicense.KeyText("BAKED") == "BAKED", "with a baked key, the environment's is ignored (even if set)");
-        var env = new Dictionary<string, string> { ["GG_LICENSE_PUBKEY"] = "FROMENV", ["GG_STORE_URL"] = "http://evil.example:9" };
+        var env = new Dictionary<string, string> { ["GG_LICENSE_PUBKEY"] = "FROMENV", ["GG_STORE_URL"] = "https://evil.example:9" };
         var old = GgEnv.Get;
         GgEnv.Get = n => env.GetValueOrDefault(n);
         T.Check(EngineLicense.KeyText("BAKED") == "BAKED" && EngineLicense.KeyText("") == "FROMENV", "with no baked key, GG_LICENSE_PUBKEY stands in");
@@ -103,7 +103,7 @@ internal static class Licenses
         T.Check(Link($"glassgames://engine/unlock?license={Vectors.Engine}") == Vectors.Engine, "the engine unlock link gives its license");
         T.Check(Link($"glassgames://membership/unlock?license={Vectors.Member}") == Vectors.Member, "the membership unlock link gives its license");
         T.Check(Link($"glassgames://engine/unlock?license={Vectors.Member}") == Vectors.Member && Link($"glassgames://membership/unlock?license={Vectors.Engine}") == Vectors.Engine, "either license kind is carried under either host (the signature decides)");
-        T.Check(Link("glassgames://engine/unlock?license=gge1.a%2Bb") == "gge1.a+b", "the license is read url-decoded");
+        T.Check(Link("glassgames://engine/unlock?license=gge1.a%2Bb") is null, "a percent-encoded license is refused (a license has no such characters)");
         foreach (var badLink in new[]
         {
             "http://engine/unlock?license=x", "glassgames2://engine/unlock?license=x", "glassgames://store/unlock?license=x", "glassgames://engine/unlock/x?license=x",

@@ -231,34 +231,50 @@ public sealed class SetupModel
 
     // MARK: The answers, as ggd setup's flags
 
-    public IReadOnlyList<string> AnswerFlags
+    /// <summary>
+    /// The answers as setup's flags. A value that starts with a dash would be read by ggd as an option, so a set of answers
+    /// with one is refused outright (no flags at all), and so is a clone folder that isn't a drive path.
+    /// </summary>
+    public IReadOnlyList<string> AnswerFlags => Guard(BuildFlags());
+
+    private static readonly string[] ValueOptions = ["--name", "--github", "--join", "--repo", "--dir", "--invite", "--only"];
+
+    public static IReadOnlyList<string> Guard(IReadOnlyList<string> f)
     {
-        get
+        for (var i = 0; i + 1 < f.Count; i++)
+            if (ValueOptions.Contains(f[i]) && (f[i + 1].Length == 0 || f[i + 1].StartsWith('-'))) return [];
+        return f;
+    }
+
+    private IReadOnlyList<string> BuildFlags()
+    {
+        switch (A.Side)
         {
-            switch (A.Side)
+            case Side.Host:
             {
-                case Side.Host:
-                {
-                    // Only the game, and whether the agent is added: the rest of setup has its defaults.
-                    var f = new List<string> { "--host", "--no-open" };
-                    if (A.GameKind == "local") f.AddRange(["--new-workspace", "--name", LocalFolder]);
-                    else if (A.GameKind == "github") f.AddRange(["--github", A.Github.Trim()]);
-                    var claude = Engine.Tools.ClaudeInstalled || (Fake && Tools.Any(t => t.Id == "claude" && t.Found));
-                    f.Add(claude ? "--add-claude-mcp" : "--no-agent");
-                    return f;
-                }
-                case Side.Join:
-                {
-                    if (Join is not { } j) return [];
-                    var f = new List<string> { "--join", j.Host };
-                    if (j.NewWorkspace) f.Add("--new-workspace");
-                    else if (j.FromStudio is not null) f.AddRange(["--repo", j.Repo]);
-                    else f.AddRange(["--repo", j.Repo, "--dir", Path.Combine(A.CloneDir, j.Repo.Split('/').Last())]);
-                    if (j.Invite.Length > 0) f.AddRange(["--invite", j.Invite]);
-                    return f;
-                }
-                default: return [];
+                // Only the game, and whether the agent is added: the rest of setup has its defaults.
+                var f = new List<string> { "--host", "--no-open" };
+                if (A.GameKind == "local") f.AddRange(["--new-workspace", "--name", LocalFolder]);
+                else if (A.GameKind == "github") f.AddRange(["--github", A.Github.Trim()]);
+                var claude = Engine.Tools.ClaudeInstalled || (Fake && Tools.Any(t => t.Id == "claude" && t.Found));
+                f.Add(claude ? "--add-claude-mcp" : "--no-agent");
+                return f;
             }
+            case Side.Join:
+            {
+                if (Join is not { } j || !j.InviteOK) return [];
+                var f = new List<string> { "--join", j.Host };
+                if (j.NewWorkspace) f.Add("--new-workspace");
+                else if (j.FromStudio is not null) f.AddRange(["--repo", j.Repo]);
+                else
+                {
+                    if (!(A.CloneDir.Length > 2 && char.IsAsciiLetter(A.CloneDir[0]) && A.CloneDir[1] == ':' && A.CloneDir[2] is '\\' or '/')) return [];
+                    f.AddRange(["--repo", j.Repo, "--dir", Path.Combine(A.CloneDir, j.Repo.Split('/').Last())]);
+                }
+                if (j.Invite.Length > 0) f.AddRange(["--invite", j.Invite]);
+                return f;
+            }
+            default: return [];
         }
     }
 

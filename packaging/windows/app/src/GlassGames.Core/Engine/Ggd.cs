@@ -13,18 +13,18 @@ public static class Ggd
     public static string Exe => Installer.Installed;
 
     public static async Task<string?> VersionAsync() =>
-        File.Exists(Exe) ? Installer.Named(await Runner.RunAsync(Exe, ["--version"])) : null;
+        File.Exists(Exe) ? Installer.Named(await Runner.RunAsync(Exe, ["--version"], timeout: TimeSpan.FromSeconds(15))) : null;
 
     /// <summary><c>ggd setup status --json</c> for these answers (status never saves them, and runs nothing).</summary>
     public static async Task<SetupReport> StatusAsync(IEnumerable<string> answers) =>
-        Decode(await Runner.RunAsync(Exe, ["setup", "status", "--json", .. answers]));
+        Decode(await Runner.RunAsync(Exe, ["setup", "status", "--json", .. answers], timeout: TimeSpan.FromMinutes(2)));
 
     /// <summary>
     /// <c>ggd setup --yes --json</c> with these answers and flags: it runs every step that is needed and that it may, and
     /// says the rest. Each line setup prints on stderr goes to <paramref name="line"/>.
     /// </summary>
     public static async Task<SetupReport> RunAsync(IEnumerable<string> args, Action<string> line) =>
-        Decode(await Runner.RunAsync(Exe, ["setup", "--yes", "--json", .. args], line: line));
+        Decode(await Runner.RunAsync(Exe, ["setup", "--yes", "--json", .. args], line: line, timeout: TimeSpan.FromMinutes(30)));
 
     public static SetupReport Decode(RunResult r)
     {
@@ -34,10 +34,22 @@ public static class Ggd
         throw new GgdException(why.Replace("error: ", ""));
     }
 
-    /// <summary>Runs <c>ggd ARGS --json</c> and returns its object, or throws the command's own message.</summary>
+    /// <summary>
+    /// Runs <c>ggd ARGS --json</c> and returns its object, or throws the command's own message (60 seconds at most). A "--" in
+    /// <paramref name="args"/> ends the options: ggd's parser (src/cli.ts, parseArgs) reads every word after it as plain text,
+    /// so a login or an id that starts with a dash is never taken for an option. --json goes before it.
+    /// </summary>
+    public static List<string> CallArgs(IEnumerable<string> args)
+    {
+        var list = args.ToList();
+        var at = list.IndexOf("--");
+        list.Insert(at < 0 ? list.Count : at, "--json");
+        return list;
+    }
+
     public static async Task<JsonElement> CallAsync(params string[] args)
     {
-        var r = await Runner.RunAsync(Exe, [.. args, "--json"]);
+        var r = await Runner.RunAsync(Exe, CallArgs(args), timeout: TimeSpan.FromSeconds(60));
         return ManageJson.Object(r.Code, r.Out, r.Err);
     }
 }

@@ -17,6 +17,12 @@ public static class B64Url
         }
         var t = s.Replace('-', '+').Replace('_', '/');
         t += new string('=', (4 - t.Length % 4) % 4);
-        try { return Convert.FromBase64String(t); } catch (FormatException) { return null; }
+        try
+        {
+            var bytes = Convert.FromBase64String(t);
+            // Canonical only: the unused trailing bits must be zero, so one signature has one text.
+            return Encode(bytes) == s ? bytes : null;
+        }
+        catch (FormatException) { return null; }
     }
 }

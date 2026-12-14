@@ -30,7 +30,7 @@ public sealed record JoinLine(string Host = "", string Repo = "", string Invite 
         }
         if (j.Host.Length == 0 && words.Length == 1 && Regex.IsMatch(words[0], "^[a-z0-9][a-z0-9-]{0,62}$")) j = j with { Host = words[0] };
         if (j.Repo.Length == 0) j = j with { NewWorkspace = true };
-        return j.Host.Length == 0 ? null : j;
+        return j.Host.Length == 0 || !Regex.IsMatch(j.Host, "^[a-z0-9][a-z0-9.-]{0,62}$") ? null : j;
     }
 
     /// <summary>The game is shared through the studio (a host without GitHub): <c>--repo studio:NAME</c>, cloned into ~/GlassGames/NAME.</summary>
@@ -45,7 +45,7 @@ public sealed record JoinLine(string Host = "", string Repo = "", string Invite 
     }
 
     public bool InviteOK => Invite.Length == 0 || Invite.StartsWith(InvitePrefix, StringComparison.Ordinal);
-    public bool RepoOK => Regex.IsMatch(Repo, "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");
+    public bool RepoOK => GameName.IsRepo(Repo);
 }
 
 /// <summary>A game's folder name from what a person typed (src/setup.ts, gameFolderName): letters, digits, dots, dashes and underscores; "" when nothing is left.</summary>
@@ -58,7 +58,9 @@ public static class GameName
         return t.Length > 60 ? t[..60] : t;
     }
 
-    public static bool IsRepo(string s) => Regex.IsMatch(s, "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");
+    /// <summary>owner/name, each part of letters, digits, dots, dashes and underscores, never "." or "..", never starting with a dash (it would be an option).</summary>
+    public static bool IsRepo(string s) =>
+        Regex.IsMatch(s, "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") && s.Split('/').All(p => p is not ("." or "..") && !p.StartsWith('-'));
 }
 
 /// <summary>What setup prints on stderr that the window acts on.</summary>

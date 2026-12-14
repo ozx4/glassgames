@@ -54,12 +54,26 @@ public static class EngineLicense
     /// <summary>The site origin, picked the same way (GG_SITE_URL, else the development site). The checkout page's messages are accepted only from it.</summary>
     public static Uri SiteUrl => Pick(Baked("GGSiteUrl"), "GG_SITE_URL", DevSite);
 
-    /// <summary>A baked address wins and the environment is ignored; with none baked, the environment, then the development address.</summary>
+    /// <summary>
+    /// A baked address is the only one used: when it is no good (a build error says so first) the development address stands
+    /// in, never the environment's. With none baked, the environment's, then the development address.
+    /// </summary>
     public static Uri Pick(string baked, string envName, string dev) =>
-        Valid(baked) ?? Valid(GgEnv.NonEmpty(envName)) ?? new Uri(dev);
+        baked.Length > 0 ? Valid(baked) ?? new Uri(dev) : Valid(GgEnv.NonEmpty(envName)) ?? new Uri(dev);
 
-    private static Uri? Valid(string? s) =>
-        !string.IsNullOrEmpty(s) && Uri.TryCreate(s, UriKind.Absolute, out var u) && !string.IsNullOrEmpty(u.Host) && u.Scheme is "http" or "https" && u.UserInfo.Length == 0 ? u : null;
+    /// <summary>
+    /// An origin and nothing more: https, or http only on 127.0.0.1 or localhost; no userinfo, path, query or fragment
+    /// (the Mac's origin() rules).
+    /// </summary>
+    public static Uri? Valid(string? s)
+    {
+        if (string.IsNullOrEmpty(s) || s.Any(c => c is '?' or '#' or '@' or '\\' or ' ' || c < 33) || !Uri.TryCreate(s, UriKind.Absolute, out var u)) return null;
+        if (u.UserInfo.Length > 0 || u.AbsolutePath != "/" || u.Query.Length > 0 || u.Fragment.Length > 0 || string.IsNullOrEmpty(u.Host)) return null;
+        var rest = s[(s.IndexOf("://", StringComparison.Ordinal) + 3)..].TrimEnd('/');
+        if (rest.Contains('/')) return null;
+        var local = u.Host is "127.0.0.1" or "localhost";
+        return u.Scheme == "https" || (u.Scheme == "http" && local) ? u : null;
+    }
 
     /// <summary>
     /// The key text in use. A build with the store's real key trusts only that key: the environment can stand in for it
@@ -112,34 +126,35 @@ public static class EngineLicense
     // MARK: The unlock link
 
     /// <summary>
-    /// The license in <c>glassgames://engine/unlock?license=…</c> or <c>glassgames://membership/unlock?license=…</c>, and
-    /// nothing else: any other scheme, host, path, user, port or key is refused. The scheme is compared case-sensitively,
-    /// as the Mac does.
+    /// The license in <c>glassgames://engine/unlock?license=…</c> or <c>glassgames://membership/unlock?license=…</c>, and nothing
+    /// else, read from the link's own text: the scheme in lower case, the host exactly <c>engine</c> or <c>membership</c>, the
+    /// path exactly <c>/unlock</c> (no dot segments, no percent-encoding), no userinfo, port or fragment, and a license made only of
+    /// the characters a license has (letters, digits, <c>.</c>, <c>-</c>, <c>_</c>) and under 4096 of them. The signature decides the rest.
     /// </summary>
     public static string? LicenseFromUnlock(string link)
     {
-        if (!Uri.TryCreate(link, UriKind.Absolute, out var url)) return null;
-        // Uri lower-cases the scheme: the original text must have it exactly.
-        if (!link.StartsWith(Scheme + "://", StringComparison.Ordinal)) return null;
-        if (url.Scheme != Scheme || url.Host is not (Host or "membership") || url.AbsolutePath != Path) return null;
-        if (url.UserInfo.Length > 0 || !url.IsDefaultPort || link.Contains('#')) return null;
-        // The authority is exactly the host (Uri drops an empty or default port): refuse a port written out.
-        var rest = link[(Scheme.Length + 3)..];
-        var authority = rest.Split('/', '?')[0];
-        if (authority != url.Host) return null;
-        var q = url.Query;
-        if (q.Length < 2) return null;
+        const string head = Scheme + "://";
+        if (!link.StartsWith(head, StringComparison.Ordinal)) return null;
+        var rest = link[head.Length..];
+        var q = rest.IndexOf('?');
+        if (q < 0 || rest[..q] is not ("engine/unlock" or "membership/unlock")) return null;
         string? value = null;
-        foreach (var pair in q[1..].Split('&'))
+        foreach (var pair in rest[(q + 1)..].Split('&'))
         {
-            var eq = pair.IndexOf('=');
-            if (eq < 0) continue;
-            if (Uri.UnescapeDataString(pair[..eq].Replace('+', ' ')) != "license") continue;
-            value = Uri.UnescapeDataString(pair[(eq + 1)..].Replace("+", "%2B"));
-            break;
+            if (!pair.StartsWith("license=", StringComparison.Ordinal)) continue;
+            if (value is not null) return null;
+            value = pair["license=".Length..];
         }
-        return string.IsNullOrEmpty(value) || value.Length >= 4096 ? null : value;
+        if (string.IsNullOrEmpty(value) || value.Length >= 4096 || !value.All(c => c is (>= '0' and <= '9') or (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '.' or '-' or '_')) return null;
+        return value;
     }
+
+    /// <summary>
+    /// What the second launch may hand the first (through the pipe): "activate", or a glassgames:// link whose license part
+    /// passes <see cref="LicenseFromUnlock"/>. Anything else is dropped before it reaches anything.
+    /// </summary>
+    public static string? Handoff(string line) =>
+        line == "activate" ? line : line.StartsWith("glassgames://", StringComparison.Ordinal) && LicenseFromUnlock(line) is not null ? line : null;
 
     // MARK: Storage
 
@@ -152,8 +167,16 @@ public static class EngineLicense
         var dir = System.IO.Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(dir);
         var tmp = System.IO.Path.Combine(dir, ".engine-license." + Guid.NewGuid().ToString("N"));
-        System.IO.File.WriteAllText(tmp, license.Trim(), new UTF8Encoding(false));
-        System.IO.File.Move(tmp, path, overwrite: true);
+        try
+        {
+            System.IO.File.WriteAllText(tmp, license.Trim(), new UTF8Encoding(false));
+            System.IO.File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            try { System.IO.File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     public static string? Stored(string? path = null)

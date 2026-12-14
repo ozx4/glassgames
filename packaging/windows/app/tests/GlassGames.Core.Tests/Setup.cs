@@ -42,7 +42,7 @@ internal static class Setup
 
         // PATH edits.
         T.Check(PathEdit.With(@"C:\a;C:\b", @"C:\ggd") == @"C:\a;C:\b;C:\ggd" && PathEdit.With(@"C:\a;C:\GGD\", @"C:\ggd") is null && PathEdit.With("", @"C:\ggd") == @"C:\ggd" && PathEdit.With(@"C:\a;", @"C:\ggd") == @"C:\a;C:\ggd", "ggd's folder is added to the PATH once");
-        T.Check(PathEdit.ForChild(@"C:\a;C:\ggd", @"C:\ggd").StartsWith(@"C:\ggd;"), "a child's PATH starts with ggd's folder");
+        T.Check(PathEdit.ForChild(@"C:\a;C:\ggd;C:\b", @"C:\ggd") == @"C:\a;C:\b;C:\ggd;" + Path.Combine(@"C:\ggd", "git", "cmd"), "a child's PATH keeps the person's own first and ggd's folder and its git at the end");
 
         // The pending purchases.
         var tp = DateTimeOffset.FromUnixTimeSeconds(1_790_000_000);

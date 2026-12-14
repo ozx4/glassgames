@@ -32,9 +32,17 @@ public static class Installer
         var src = Bundled ?? throw new GgdException("This copy of GlassGames carries no ggd to install.");
         if (SamePath(src, Installed)) return;
         Directory.CreateDirectory(BinDir);
-        var tmp = Path.Combine(BinDir, ".ggd.installing.exe");
-        File.Copy(src, tmp, overwrite: true);
-        File.Move(tmp, Installed, overwrite: true);
+        var tmp = Path.Combine(BinDir, $".ggd.{Guid.NewGuid():N}.installing.exe");
+        try
+        {
+            File.Copy(src, tmp, overwrite: false);
+            File.Move(tmp, Installed, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     public static bool OnPath => PathEdit.Has(WinPath.Current(), BinDir);

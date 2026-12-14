@@ -87,6 +87,15 @@ internal static class Store
         T.Check(EngineInstall.Percent("Downloading 40%") == 40 && EngineInstall.Percent("Download verified") is null, "ggd's progress line is read");
         T.Check(EngineStatus.Parse("""{"installed":true,"version":"0.1.0","latest":"0.2.0","updateAvailable":true,"mcp":false}""") == new EngineStatus(true, "0.1.0", "0.2.0", true, false), "ggd engine status --json is read");
         T.Check(EngineInstall.Result("""{"ok":true,"action":"installed"}""", "") is null && EngineInstall.Result("""{"ok":false,"message":"REFUSED: x"}""", "") == "REFUSED: x", "ggd engine install's result is read");
+        // ggd's answers nest objects: the answer is the last stdout line that begins with "{", whole (found live: "ggd didn't answer.").
+        const string Real = """{"ok":true,"action":"installed","version":"0.1.0","path":"/x/ggengine","mcp":"registered","mcpConfig":{"mcpServers":{"ggengine":{"command":"/x/bin/ggengine","args":["mcp"]}}},"message":"Registered the ggengine MCP server with Claude Code."}""";
+        var real = EngineInstall.Parse(Real + "\n", "Downloading 40%\n");
+        T.Check(real is { Answered: true, Ok: true, Mcp: "registered" } && real.McpConfig!.Contains("\"ggengine\"") && EngineInstall.Result(Real, "") is null && real.Failure is null, "ggd's real install answer, with the nested mcpConfig, is read whole");
+        var noAgent = EngineInstall.Parse("""{"ok":false,"action":"declined","mcp":"no-agent","mcpConfig":{"mcpServers":{"ggengine":{"command":"C:\\x\\ggengine.exe","args":["mcp"]}}},"message":"Claude Code wasn't found; add this server to your agent's MCP settings:"}""", "");
+        T.Check(noAgent is { Ok: false, Mcp: "no-agent", Failure: null } && noAgent.McpConfig!.Contains("mcpServers"), "no Claude Code: the MCP server to add by hand is kept, and it is not an install failure");
+        T.Check(EngineInstall.Parse("progress\n" + Real + "\n", "").Mcp == "registered" && EngineInstall.Parse("""{"ok":false,"message":"REFUSED: x"}""", "").Failure == "REFUSED: x", "the last line that begins with { is the answer; an install that failed says why");
+        T.Check(EngineInstall.Result("not json", "oops\n")!.StartsWith("ggd didn't answer") && !EngineInstall.Parse("", "").Answered, "no answer at all is said plainly");
+        T.Check(EngineStatus.Parse("""{"installed":true,"version":"0.1.0","mcp":true,"mcpConfig":{"a":{"b":1}}}""") is { Installed: true, Mcp: true }, "a status with a nested object is read");
 
         // A late completion from an earlier purchase (an older token) is ignored.
         var calls = new FakeStore(_ => Task.FromResult(FakeStore.Json(200, $$"""{"license":"{{Vectors.Engine}}"}""")));

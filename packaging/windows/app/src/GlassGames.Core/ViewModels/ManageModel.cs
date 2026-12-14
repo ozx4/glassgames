@@ -4,21 +4,30 @@ using GlassGames.Manage;
 
 namespace GlassGames.ViewModels;
 
-public enum Section { Invites, Requests, People, Studio, Settings }
+public enum Section { Games, Engine, Invites, Requests, People, Studio, Settings }
 
 public static class Sections
 {
+    // The tabs, in order (docs/studio-manager.md; test/studio_manager_parity.test.ts reads these two lines and the titles below).
+    public static readonly Section[] Host = [Section.Games, Section.Engine, Section.Invites, Section.Requests, Section.People, Section.Studio, Section.Settings];
+    public static readonly Section[] Joined = [Section.Engine, Section.Studio, Section.Settings];
+
     public static string Title(this Section s) => s switch
     {
+        Section.Games => "Games",
+        Section.Engine => "Engine",
         Section.Invites => "Invites",
         Section.Requests => "Join requests",
         Section.People => "People",
         Section.Studio => "Studio",
-        _ => "Settings",
+        Section.Settings => "Settings",
+        _ => "",
     };
 
     public static Section? Parse(string? s) => s?.ToLowerInvariant() switch
     {
+        "games" => Section.Games,
+        "engine" => Section.Engine,
         "invites" => Section.Invites,
         "requests" => Section.Requests,
         "people" => Section.People,
@@ -32,12 +41,12 @@ public static class Sections
 /// The "Manage studio" window's model: a thin screen over <c>ggd host invite|requests|approve|deny|people|status</c> and
 /// <c>ggd settings</c>, each run with --json. With no program run (a snapshot or demo) the sample data below stands in and actions change it.
 /// </summary>
-public sealed class ManageModel
+public sealed partial class ManageModel
 {
     public event Action? Changed;
 
     public bool Fake { get; } = Mode.Fake;
-    public Section Section { get; set; } = Section.Studio;
+    public Section Section { get; set; } = Section.Games;
     /// <summary>One plain line per section, shown under it: "Couldn't approve: …".</summary>
     public Dictionary<Section, string> Errors { get; } = [];
     public HashSet<string> Working { get; } = [];
@@ -56,6 +65,7 @@ public sealed class ManageModel
     {
         if (!Fake) return;
         Seed();
+        SeedGames();
         if (GgEnv.Get("GG_MANAGE_FRESH") == "1")
         {
             var now = Mode.Now().ToUnixTimeSeconds();
@@ -92,6 +102,11 @@ public sealed class ManageModel
                     StatusOK = o.TryGetProperty("ok", out var ok) && ok.ValueKind is JsonValueKind.True or JsonValueKind.False ? ok.GetBoolean() : null;
                     Status = ManageJson.Lines(o);
                     break;
+                case Section.Games:
+                    await RefreshGamesAsync();
+                    return;
+                case Section.Engine:
+                    return; // the Engine tab reads the engine's state itself (UpgradeModel)
                 default:
                     Settings = ManageJson.DecodeSettings(await Ggd.CallAsync("settings"));
                     break;

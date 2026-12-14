@@ -16,6 +16,9 @@ namespace GlassGames.App;
 /// </summary>
 internal sealed class EngineFoot(UpgradeModel um)
 {
+    /// <summary>Pressing the badge opens the Engine tab (docs/studio-manager.md, "The sidebar's foot").</summary>
+    public Action? OpenEngine { get; set; }
+
     private DispatcherTimer? _timer;
 
     /// <summary>A snapshot can't draw a flyout, so the pitch and the badge's status are drawn here, over the whole window.</summary>
@@ -170,67 +173,12 @@ internal sealed class EngineFoot(UpgradeModel um)
         };
         FrameworkElement view = ended ? face : G.Glow(face, G.C(0xf0c15c), 13, 6, 0.14);
         view.Height = 36;
-        var btn = G.Bare(view, () => { um.BadgePopover = !um.BadgePopover; um.Notify(); }, 13);
+        var btn = G.Bare(view, () => OpenEngine?.Invoke(), 13);
         btn.HorizontalAlignment = HorizontalAlignment.Stretch;
         var host = new Grid();
         host.Children.Add(btn);
         if (um.Unlocking is not null && !ended) host.Children.Add(UnlockRing());
-        if (um.BadgePopover)
-        {
-            var card = BadgeStatus();
-            if (Mode.Snapshot)
-            {
-                card.VerticalAlignment = VerticalAlignment.Bottom;
-                card.HorizontalAlignment = HorizontalAlignment.Left;
-                card.Margin = new Thickness(12, 0, 0, 60);
-                Overlay?.Children.Add(card);
-            }
-            else
-            {
-                var fly = new Flyout { Content = card, Placement = FlyoutPlacementMode.Top, FlyoutPresenterStyle = PresenterStyle() };
-                fly.Closed += (_, _) => { if (um.BadgePopover) { um.BadgePopover = false; um.Notify(); } };
-                face.Loaded += (_, _) => fly.ShowAt(face);
-            }
-        }
         return host;
-    }
-
-    private FrameworkElement BadgeStatus()
-    {
-        var s = new StackPanel { Spacing = 12, Padding = new Thickness(16), Width = 310 };
-        FrameworkElement R(string label, string value, bool mono = false)
-        {
-            var l = G.Text(label, 12, G.Ink3);
-            l.Width = 62;
-            var v = G.Text(value, mono ? 12 : 12.5, mono ? G.Sage : G.Ink, mono: mono);
-            return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { l, v } };
-        }
-        if (um.Member is { } m)
-        {
-            s.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
-            s.Children.Add(Parts.VStack(7, R("Plan", m.Plan == "annual" ? "Annual" : "Monthly"), R(um.Stopping ? "Ends" : "Renews", Words.Date(m.Ends))));
-            if (um.RenewalNote is { } n) s.Children.Add(G.Text(n, 12, G.Amber, wrap: true));
-            DeliveryRows.Engine(um, s);
-            DeliveryRows.Billing(um, s);
-            s.Children.Add(G.Key("Remove membership", () => { um.BadgePopover = false; um.RemoveMembership(); }, G.KeyKind.Quiet));
-        }
-        else if (um.Engine is { } e)
-        {
-            s.Children.Add(G.TwoTone("GlassGames ", "Engine", 14));
-            s.Children.Add(Parts.VStack(7, R("Purchase", e.Purchase, true), R("Date", Words.Date(e.Date))));
-            DeliveryRows.Engine(um, s);
-            DeliveryRows.Billing(um, s);
-            s.Children.Add(G.Key("Become a member", () => { um.BadgePopover = false; um.Open(Plan.Annual); }, G.KeyKind.Graphite));
-            s.Children.Add(G.Key("Remove license", () => { um.BadgePopover = false; um.Remove(); }, G.KeyKind.Quiet));
-        }
-        else if (um.Ended is { } ended)
-        {
-            s.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
-            s.Children.Add(G.Text($"Your membership ended on {Words.Date(ended.Ends)}.", 12, G.Ink2, wrap: true));
-            s.Children.Add(G.Key("Renew membership", () => { um.BadgePopover = false; um.Open(Plan.Annual); }, G.KeyKind.Silver));
-            s.Children.Add(G.Key("Remove membership", () => { um.BadgePopover = false; um.RemoveMembership(); }, G.KeyKind.Quiet));
-        }
-        return new Border { Child = s, Background = G.Br(0x1b1b20), CornerRadius = new CornerRadius(12), BorderBrush = G.Br(0xffffff, 0.1), BorderThickness = new Thickness(1) };
     }
 
     // MARK: The badge's own animation

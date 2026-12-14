@@ -47,7 +47,6 @@ public sealed class UpgradeModel
     public bool PitchOpen { get; set; }
     /// <summary>Demo only: the pill shows whatever the saved choice says.</summary>
     public bool ForcePill { get; private set; }
-    public bool BadgePopover { get; set; }
     public string? Error { get; private set; }
     public string Paste { get; set; } = "";
     public bool ShowPaste { get; set; }
@@ -68,6 +67,16 @@ public sealed class UpgradeModel
     public string InstallLine { get; private set; } = "";
     public int? InstallPercent { get; private set; }
     public string? InstallError { get; private set; }
+    /// <summary>What the last install or register answered about the link to Claude Code, and the server to add by hand when it isn't on this PC.</summary>
+    private string? _mcp, _mcpConfig, _mcpNote;
+    /// <summary>The Engine tab's Coding agent row.</summary>
+    public AgentRow Agent => EngineTab.Agent(EngineState, _mcp, _mcpConfig, _mcpNote);
+    /// <summary>Counts up each time a license is newly saved here (a purchase finishing, a late answer, the unlock link, a pasted key): the window opens the Engine tab.</summary>
+    public int Saved { get; private set; }
+    /// <summary>The engine's state, read once more for the buy-installs-it step; tests replace it.</summary>
+    public Func<Task<EngineStatus?>> ReadStatus { get; set; } = EngineInstall.StatusAsync;
+    /// <summary>What buying does after the decision; tests replace it.</summary>
+    public Func<AutoStep, Task>? OnAuto { get; set; }
 
     /// <summary>Each time a payment page is started, a new token: a late message from an earlier page is ignored.</summary>
     public int Token { get; private set; }
@@ -82,6 +91,11 @@ public sealed class UpgradeModel
     private static readonly EngineLicense.Payload SampleEngine = new(1, "glassgames-engine", "engine", "9f3a1c7e52b04d68", 1_796_900_000);
 
     private static Membership.Payload SampleMember(string plan, long exp) => new(1, "glassgames-membership", plan, "4be07a19c3d85f26", exp - 365 * 86_400, exp);
+
+    /// <summary>Where Windows ggd puts the engine (<c>ggd engine status --json</c> "path").</summary>
+    private const string SampleExe = "C:\\Users\\you\\.glassgames\\engine\\versions\\0.1.0\\ggengine.exe";
+
+    private static EngineStatus Sample(bool update, bool mcp) => new(true, "0.1.0", update ? "0.2.0" : "0.1.0", update, mcp, SampleExe);
 
     private void Seed(string state)
     {
@@ -108,10 +122,24 @@ public sealed class UpgradeModel
                 break;
             case "unlocking": Engine = SampleEngine; Unlocking = Plan.Engine; UnlockFrozen = 0.7; break;
             case "unlocked": Engine = SampleEngine; break;
-            case "member": Member = SampleMember("annual", 1_828_436_000); break;
+            // The Engine tab (GG_MANAGE=engine): the Mac's names.
+            case "notbought": ForcePill = true; break;
+            case "justbought":
+                Engine = SampleEngine;
+                Note = new LicenseNote(Plan.Engine, SampleKey);
+                Installing = true; InstallPercent = 40; InstallLine = "Downloading 40%";
+                break;
+            case "installed": Engine = SampleEngine; EngineState = Sample(false, true); break;
+            case "update": Engine = SampleEngine; EngineState = Sample(true, true); break;
+            case "noagent":
+                Engine = SampleEngine; EngineState = Sample(false, false);
+                _mcp = "no-agent";
+                _mcpConfig = "{\n  \"mcpServers\": {\n    \"ggengine\": {\n      \"command\": \"" + SampleExe.Replace("\\", "\\\\") + "\",\n      \"args\": [\n        \"mcp\"\n      ]\n    }\n  }\n}";
+                break;
+            case "failed": Engine = SampleEngine; InstallError = "The engine's download didn't match its signature, so it wasn't installed."; break;
+            case "member": Member = SampleMember("annual", 1_828_436_000); EngineState = GgEnv.Get("GG_INSTALLED") == "0" ? null : Sample(false, true); break;
             case "ended": Ended = SampleMember("monthly", 1_796_000_000); break;
         }
-        BadgePopover = GgEnv.Get("GG_POPOVER") == "1";
         if (GgEnv.Get("GG_PASTE") == "1")
         {
             PanelOpen = true;
@@ -222,7 +250,6 @@ public sealed class UpgradeModel
         try
         {
             Portal = await BillingLink.PortalUrlAsync(l);
-            BadgePopover = false;
             Error = null;
             Stage = Stage.Billing;
             PanelOpen = true;
@@ -239,28 +266,68 @@ public sealed class UpgradeModel
         if (st != EngineState) { EngineState = st; Notify(); }
     }
 
-    /// <summary>"Install the engine" (or "Update"): one press is the yes; ggd does the verified download.</summary>
-    public async Task InstallEngineAsync(bool update)
+    /// <summary>"Install the engine" (or "Update"): one press is the yes; ggd does the verified download. The press is also the yes to connecting it to Claude Code (<paramref name="mcp"/>).</summary>
+    public async Task InstallEngineAsync(bool update, bool mcp = true)
     {
-        if (Installing) return;
+        if (Installing || Connecting) return;
         Installing = true;
         InstallError = null;
         InstallPercent = null;
         InstallLine = update ? "Updating…" : "Starting…";
         Notify();
-        var failure = await EngineInstall.RunAsync(update ? "update" : "install", line =>
+        var a = await EngineInstall.RunAsync(update ? "update" : "install", line =>
         {
             if (EngineInstall.Percent(line) is { } p) { InstallPercent = p; InstallLine = $"Downloading {p}%"; Notify(); }
-        });
-        InstallError = failure;
+        }, mcp);
+        TakeAgent(a);
+        InstallError = a.Failure;
         Installing = false;
         await RefreshEngineAsync();
     }
 
+    /// <summary>A register is running: the Connect key is off, and no second run starts (nor over an install).</summary>
+    public bool Connecting { get; private set; }
+
     public async Task ConnectAgentAsync()
     {
-        InstallError = await EngineInstall.RegisterAsync();
+        if (Connecting || Installing) return;
+        Connecting = true;
+        Notify();
+        try
+        {
+            var a = await EngineInstall.RegisterAsync();
+            TakeAgent(a);
+            InstallError = a.Failure ?? (a.Answered ? null : a.Message);
+        }
+        finally { Connecting = false; }
         await RefreshEngineAsync();
+    }
+
+    private void TakeAgent(EngineAnswer a)
+    {
+        if (a.Mcp is null) return;
+        _mcp = a.Mcp;
+        _mcpConfig = a.McpConfig;
+        _mcpNote = a.Mcp == "failed" ? a.Message : null;
+    }
+
+    /// <summary>
+    /// A license was newly saved: the Engine tab opens (the window watches <see cref="Saved"/>) and, without another press, the engine
+    /// is installed and connected to Claude Code as far as it isn't already (<see cref="EngineTab.Decide"/>). The purchase or the unlock
+    /// is the person's yes to both. Never at launch, on a reload or on a membership renewal: only <see cref="Celebrate"/> comes here.
+    /// </summary>
+    private async Task AutoEngineAsync(bool isNew)
+    {
+        try
+        {
+            var st = await ReadStatus();
+            if (st is not null) { EngineState = st; Notify(); }
+            var step = EngineTab.Decide(st, isNew);
+            if (OnAuto is { } hook) await hook(step);
+            else if (step == AutoStep.Install) await InstallEngineAsync(false, mcp: true);
+            else if (step == AutoStep.Register) await ConnectAgentAsync();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { InstallError = "Couldn't install the engine yet. Press Install the engine."; Notify(); }
     }
 
     /// <summary>"Continue to payment": the panel grows into the checkout page. A new token starts this page's purchase.</summary>
@@ -362,19 +429,21 @@ public sealed class UpgradeModel
                 }
                 // A different member's license never replaces the one saved (a stray link or a paste).
                 if (Member is { } have && have.Member != p.Member && Mode.Now().ToUnixTimeSeconds() < have.Exp) throw new EngineLicense.LicenseException(EngineLicense.Failure.Invalid);
+                var isNew = EngineTab.IsNew(Mode.Fake ? null : EngineLicense.Stored(Membership.File), t);
                 if (!Mode.Fake) EngineLicense.Save(t, Membership.File);
                 Member = p;
                 Ended = null;
                 Stopping = false;
                 RenewalNote = null;
-                Celebrate(new LicenseNote(Plans.Parse(p.Plan) ?? Plan.Annual, t, p.Plan == "annual" ? "Annual" : "Monthly", p.Ends));
+                Celebrate(new LicenseNote(Plans.Parse(p.Plan) ?? Plan.Annual, t, p.Plan == "annual" ? "Annual" : "Monthly", p.Ends), isNew);
             }
             else
             {
                 var p = EngineLicense.Verify(t);
+                var isNew = EngineTab.IsNew(Mode.Fake ? null : EngineLicense.Stored(), t);
                 if (!Mode.Fake) EngineLicense.Save(t);
                 Engine = p;
-                Celebrate(new LicenseNote(Plan.Engine, t));
+                Celebrate(new LicenseNote(Plan.Engine, t), isNew);
             }
             return true;
         }
@@ -386,7 +455,7 @@ public sealed class UpgradeModel
     }
 
     /// <summary>The panel closes (the badge plays its animation), then the key card opens at the top of the section.</summary>
-    private void Celebrate(LicenseNote n)
+    private void Celebrate(LicenseNote n, bool isNew)
     {
         Error = null;
         Paste = "";
@@ -395,7 +464,9 @@ public sealed class UpgradeModel
         Unlocking = n.Plan;
         PanelOpen = false;
         Token++;
+        Saved++;
         Notify();
+        if (!Mode.Fake) _ = AutoEngineAsync(isNew);
         _ = Task.Run(async () =>
         {
             await StoreClient.Delay(TimeSpan.FromSeconds(0.55));

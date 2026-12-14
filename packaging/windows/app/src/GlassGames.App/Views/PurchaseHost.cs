@@ -169,7 +169,7 @@ internal sealed class PurchaseHost
         foreach (var p in _um.EngineUnlocked ? new[] { Plan.Monthly, Plan.Annual } : [Plan.Engine, Plan.Monthly, Plan.Annual]) plans.Children.Add(PlanCard(p));
         s.Children.Add(plans);
         var points = new StackPanel { Spacing = 7, Margin = new Thickness(2, 0, 0, 0) };
-        foreach (var (glyph, text) in new[] { ("", "Deterministic, with replays"), ("", "A headless runner and an MCP server for your agent"), ("", "An isometric toolkit"), ("", "Memory for your agents, through GlassWitness") })
+        foreach (var (glyph, text) in new[] { ("", "Deterministic, with replays you can verify"), ("", "An MCP server your coding agent drives"), ("", "A headless runner, with screenshots"), ("", "Isometric math and a renderer, with scenes as data") })
         {
             var i = G.Icon(glyph, 12, G.Sage);
             i.HorizontalAlignment = HorizontalAlignment.Center;

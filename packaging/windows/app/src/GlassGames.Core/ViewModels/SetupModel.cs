@@ -710,6 +710,17 @@ public sealed class SetupModel
         });
     }
 
+    /// <summary>A game of a studio that holds several: its workspace, opened with your settings for it (<c>ggd games open</c>).</summary>
+    public void OpenGame(string id)
+    {
+        if (Fake) return;
+        _ = Task.Run(async () =>
+        {
+            if ((await Runner.RunAsync(Installer.Installed, ["games", "open", id, "--json"], timeout: TimeSpan.FromSeconds(60))).Code == 0) return;
+            Opener.Terminal([Installer.Installed, "studio", "--game", id], "GlassGames studio");
+        });
+    }
+
     public void OpenAgent()
     {
         if (!Fake) Opener.Terminal([Installer.Installed, "workspace", "agent-pane"], "GlassGames agent");

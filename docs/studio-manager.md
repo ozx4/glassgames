@@ -32,7 +32,7 @@ Title "Engine"; the line under it: "A game engine your coding agent drives, star
   - "Deterministic, with replays you can verify"
   - "An MCP server your coding agent drives"
   - "A headless runner, with screenshots"
-  - "Isometric math and a renderer, with scenes as data"
+  - "2D, isometric, hex and 3D games, in any language"
 - "$5, once." and the actions "Buy GlassGames Engine" (the purchase panel on the engine plan), "Become a member" (the panel
   on the annual plan) and "I have a license" (paste a `gge1.…` or `ggm1.…` key, then Unlock).
 - The terminal has no checkout: `b` opens `{site}/engine/` in the browser and prints the address, and `p` asks for a pasted

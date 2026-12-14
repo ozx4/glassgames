@@ -488,7 +488,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     {
         var s = new StackPanel { Spacing = 10 };
         var points = new StackPanel { Spacing = 8 };
-        foreach (var text in new[] { "Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "Isometric math and a renderer, with scenes as data" })
+        foreach (var text in new[] { "Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "2D, isometric, hex and 3D games, in any language" })
         {
             var i = G.Icon("\uE73E", 12, G.Sage);
             i.HorizontalAlignment = HorizontalAlignment.Center;

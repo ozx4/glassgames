@@ -28,7 +28,7 @@ private struct NotBought: View {
         ("equal.circle", "Deterministic, with replays you can verify"),
         ("terminal", "An MCP server your coding agent drives"),
         ("camera", "A headless runner, with screenshots"),
-        ("cube", "Isometric math and a renderer, with scenes as data"),
+        ("cube", "2D, isometric, hex and 3D games, in any language"),
     ]
 
     var body: some View {

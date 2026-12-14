@@ -188,7 +188,7 @@ test("games tab: per-game settings cycle with Enter through ggd's own options, t
 test("engine tab: not bought shows the pitch, the price and the two keys", () => {
   const text = screen(on("engine"), data({ engine: eng({ message: "No GlassGames license found. Buy it." }) }));
   assert.match(text, /A game engine your coding agent drives, start to finish\./);
-  for (const l of ["Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "Isometric math and a renderer, with scenes as data"]) assert.ok(text.includes(`  ${l}`), l);
+  for (const l of ["Deterministic, with replays you can verify", "An MCP server your coding agent drives", "A headless runner, with screenshots", "2D, isometric, hex and 3D games, in any language"]) assert.ok(text.includes(`  ${l}`), l);
   assert.match(text, /\$5, once\./);
   assert.match(text, /b Buy GlassGames Engine \(opens https:\/\/glassgames\.dev\/engine\/\) · p I have a license/);
   assert.ok(!text.includes("No GlassGames license found"), "no license is not an error to shout about");

@@ -112,7 +112,9 @@ private func tilde(_ path: String) -> String {
 // MARK: - Welcome
 
 private struct WelcomeStep: View {
-    @State private var shown = false
+    /// Under the startup animation the tile is simply there: the animation's circle reveals it and its particle settles
+    /// onto the tile's hat, so the tile has no entrance of its own to compete with.
+    @State private var shown = IntroPlayer.shared.playing
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -121,6 +123,10 @@ private struct WelcomeStep: View {
             MarkTile(size: 112)
                 .scaleEffect(shown || reduceMotion ? 1 : 0.92)
                 .opacity(shown || reduceMotion ? 1 : 0)
+                .onGeometryChange(for: CGPoint.self) { proxy in
+                    let r = proxy.frame(in: .named(IntroPlayer.space))
+                    return CGPoint(x: r.midX, y: r.midY)
+                } action: { IntroPlayer.shared.tileCenter = $0 }
             Wordmark(size: 46).padding(.top, 34)
             Text("Build. Model. Play.")
                 .font(.system(size: 16, weight: .medium))

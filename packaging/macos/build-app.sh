@@ -71,7 +71,7 @@ sed -i '' "s|static let bakedStore = \"\"|static let bakedStore = \"$store\"|; s
 echo "== store baked in: $store"
 echo "== site baked in:  $site"
 src="$work/src"
-swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit -framework WebKit \
+swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit -framework WebKit -framework SceneKit -framework Metal -framework QuartzCore \
   "$src"/*.swift -o "$app/Contents/MacOS/GlassGames"
 
 echo "== ggd ($ggd)"

@@ -582,3 +582,27 @@ test("limactl without the virtualization entitlement is signed ad hoc with it; o
   assert.deepEqual(signed[0].slice(0, 4), ["--force", "--sign", "-", "--entitlements"]);
   assert.ok(!fs.existsSync(`${limactl}.entitlements`), "the plist is removed");
 });
+
+test("host remove --purge on a Podman engine: an engine that can't start, or a machine that isn't there, never stops the removal; the machine is deleted and the host state cleared", async () => {
+  for (const present of [true, false]) {
+    const t = hostSetup("win32");
+    writeState(t.dir, { enabled: true, people: {}, engine: { kind: "podman", machine: "glassgames" }, run: { ...SETTINGS, platform: "win32", hubJson: path.join(t.dir, "hub.json"), tokenFile: path.join(t.home, "data", "bridge.token"), mirrorRoot: t.deps.mirrorRoot } });
+    const log: string[] = [];
+    const engine = {
+      engine: () => ({ kind: "podman", managed: true, label: "Podman", cli: "podman", env: {} }),
+      present: async () => present,
+      start: async () => { log.push("start"); throw new Error("the Podman machine glassgames was made without user-mode networking"); },
+      destroy: async () => void log.push("destroy"),
+      record: () => ({ kind: "podman" }),
+    } as unknown as EngineManager;
+    const deps: HostDeps = { ...t.deps, engine, run: async () => bad("Cannot connect") };
+    assert.equal(await hostCommand(["remove"], { config: t.configFile, purge: true }, deps), 0, t.out.join("\n"));
+    assert.deepEqual(log, present ? ["start", "destroy"] : ["destroy"], present ? "tried to start, then destroyed anyway" : "no machine: nothing to start");
+    assert.ok(!fs.existsSync(path.join(t.dir, "state.json")) && !fs.existsSync(t.dir), "the host state is gone");
+    if (present) assert.match(t.out.join("\n"), /engine didn't start .*user-mode networking.*removing what can be removed/);
+  }
+  // A Docker engine that isn't reachable still stops the removal, as before.
+  const d = hostSetup("win32");
+  const docker = { engine: () => ({ kind: "docker", managed: false }), destroy: async () => undefined } as unknown as EngineManager;
+  assert.equal(await hostCommand(["remove"], { config: d.configFile }, { ...d.deps, engine: docker, run: async () => bad("Cannot connect") }), 1);
+});

@@ -22,6 +22,8 @@ export interface RunResult {
   missing?: boolean;
   /** Its exit code, when it ran to an exit. */
   code?: number;
+  /** It was ended because it ran past its timeout. */
+  timedOut?: boolean;
 }
 
 export interface RunOptions {
@@ -119,12 +121,15 @@ export function makeRun(engineOf: () => Engine | undefined): Run {
       }
       if (o.inherit) {
         const c = spawn(cmd, args, { stdio: "inherit", env, windowsHide: true });
-        c.on("error", (e) => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" }));
-        c.on("exit", (code) => resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}`, ...(code !== null ? { code } : {}) }));
+        // A timeout asked for (a machine init) ends the program when it passes; a build, which asks for none, runs as long as it takes.
+        let late = false;
+        const timer = o.timeoutMs ? setTimeout(() => ((late = true), c.kill()), o.timeoutMs) : undefined;
+        c.on("error", (e) => (clearTimeout(timer), resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" })));
+        c.on("exit", (code) => (clearTimeout(timer), resolve({ ok: code === 0 && !late, out: "", err: late ? "timed out" : code === 0 ? "" : `exit ${code}`, ...(code !== null ? { code } : {}), ...(late ? { timedOut: true } : {}) })));
         return;
       }
       execFile(cmd, args, { env, windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
-        resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && typeof (err as { code?: unknown }).code === "number" ? { code: (err as { code: number }).code } : {}), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}) }),
+        resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && typeof (err as { code?: unknown }).code === "number" ? { code: (err as { code: number }).code } : {}), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}), ...(err && (err as { killed?: boolean }).killed ? { timedOut: true } : {}) }),
       );
     });
 }

@@ -19,6 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readAsset } from "./self.ts";
+import { winTool } from "./winsys.ts";
 
 export type OsName = "darwin" | "win32" | "linux";
 export type ArchName = "arm64" | "x64";
@@ -106,6 +107,9 @@ export const archOf = (a: string): ArchName | undefined => (a === "arm64" ? "arm
 /** GlassGames' own tools folder. `GLASSGAMES_TOOLS_HOME` moves it (an absolute folder: tests, side-by-side runs). */
 export function toolsRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   const v = env.GLASSGAMES_TOOLS_HOME;
+  // The four typographic single quotes (and ') are PowerShell's own quote marks: a tools folder that holds one would be the
+  // folder an elevated script is given, so it is not accepted from the environment.
+  if (v && /['\u2018\u2019\u201A\u201B]/.test(v)) throw new Error("GLASSGAMES_TOOLS_HOME can't hold a single quote or apostrophe (' ‘ ’ ‚ ‛): choose a plainer folder");
   return v && path.isAbsolute(v) && !/[\r\n\0]/.test(v) ? v : path.join(home, ".glassgames", "tools");
 }
 
@@ -209,6 +213,10 @@ export const realDownloadFile: FetchDeps["downloadFile"] = async (url, dest, onP
   const hash = crypto.createHash("sha256");
   const out = fs.createWriteStream(dest, { mode: 0o600 });
   let done = 0;
+  // The file is closed (the 'close' event, not just destroy()) before this returns or throws: ensureTool deletes the
+  // staging folder next, and on Windows a file still open would fail that with EBUSY and hide the real error.
+  const closed = new Promise<void>((res) => out.once("close", () => res()));
+  out.on("error", () => undefined);
   try {
     for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
       hash.update(chunk);
@@ -217,17 +225,22 @@ export const realDownloadFile: FetchDeps["downloadFile"] = async (url, dest, onP
       onProgress(done, total);
     }
     await new Promise<void>((res, rej) => out.end((e?: Error | null) => (e ? rej(e) : res())));
+    await closed;
   } catch (e) {
     out.destroy();
+    await closed;
     throw e;
   }
   return hash.digest("hex");
 };
 
+/** The system's tar by absolute path: System32\tar.exe on Windows (from the checked Windows folder), /usr/bin/tar elsewhere. */
+export const tarProgram = (platform: NodeJS.Platform, env: NodeJS.ProcessEnv = process.env): string => (platform === "win32" ? winTool("tar.exe", env) : "/usr/bin/tar");
+
 /** The system's own bsdtar (macOS, and Windows 10+ as System32\tar.exe) reads both formats; the archive's hash was checked first, and bsdtar refuses `..` and absolute names. */
 export const realUnpack: FetchDeps["unpack"] = (file, format, into) =>
   new Promise((resolve, reject) => {
-    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar";
+    const tar = tarProgram(process.platform);
     execFile(tar, [format === "zip" ? "-xf" : "-xzf", file, "-C", into], { timeout: 5 * 60_000, windowsHide: true }, (e, _o, err) => (e ? reject(new Error(`unpacking ${path.basename(file)}: ${String(err).trim().split("\n")[0] || e.message}`)) : resolve()));
   });
 

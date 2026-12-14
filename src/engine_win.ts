@@ -74,47 +74,93 @@ export const CANCELLED = 1223;
 /** The script's own code for "the file isn't the one that was checked". */
 export const TAMPERED = 90;
 
-export const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+/** PowerShell reads all of these as a single quote: ' and the typographic ‘ ’ ‚ ‛ (a profile like O’Brien has one). */
+const PS_SINGLE_QUOTES = /['\u2018\u2019\u201A\u201B]/g;
+/** Inside a '...' string a doubled quote of any of those kinds is that one character, so each is doubled. */
+export const psQuote = (s: string): string => `'${s.replace(PS_SINGLE_QUOTES, (q) => q + q)}'`;
+/** The four typographic quotes, plus the plain one: none may be in a folder GLASSGAMES_TOOLS_HOME names. */
+export const HAS_PS_QUOTE = /['\u2018\u2019\u201A\u201B]/;
 
 /**
- * What the elevated PowerShell runs, as one fixed script (it goes in `-EncodedCommand`, so there is no script file for
- * anything else to swap before it runs as admin):
- *   - open the installer for reading with writing and deleting refused to everyone else, and hash it: the file checked
- *     is the file installed, because it stays held open while msiexec reads it;
- *   - `msiexec /i wsl.msi /qn /norestart`;
- *   - when the Virtual Machine Platform is off, `dism /online /enable-feature /featurename:VirtualMachinePlatform /all
- *     /norestart` (WSL 2 needs it, and a PC without it needs a restart afterwards);
- *   - exit 0 (done), 3010 (done, restart Windows), or the first failing code.
+ * Where the installer may be. Strict on purpose, though the path reaches the elevated script only as data: a drive
+ * path, folder names of letters, digits, spaces and . _ - ( ) + , & @ # ~ = !, and a typographic apostrophe is fine (a
+ * profile like O’Brien), but never a double quote, `$`, backtick, `;`, `%`, `:` after the drive, wildcards or control characters.
  */
-export function elevatedScript(msi: string, sha256: string, enableVmp: boolean): string {
+export const MSI_PATH = /^[A-Za-z]:\\(?:[\p{L}\p{N}\p{M} _.()+,&@#~=!\u2018\u2019\u201A\u201B-]+\\)*[\p{L}\p{N}\p{M}_.()+,&@#~=!-]+\.msi$/u;
+
+export function checkMsiPath(msi: string): string {
+  if (!MSI_PATH.test(msi) || msi.split("\\").some((p) => p === ".." || p === ".")) {
+    throw new Error(`the WSL installer's folder isn't one GlassGames will run as administrator (${msi.slice(0, 120)}): its path may hold letters, digits, spaces and . _ - ( ) + , & @ # ~ = ! only; set GLASSGAMES_TOOLS_HOME to a plain folder, or ggd host up from an account whose folder name is`);
+  }
+  return msi;
+}
+
+/** Windows' exit codes for "done, restart Windows". */
+export const TIMED_OUT = 1460;
+/** The script's own code for a path with a double quote in it (the installer's command line couldn't be built). */
+export const BAD_PATH = 91;
+
+export interface ElevatedJob {
+  /** The installer; absent when only the Virtual Machine Platform is to be turned on. */
+  msi?: string;
+  sha256?: string;
+  enableVmp: boolean;
+  /** Absolute programs, from winTool (the Windows folder was checked): never found by name or through the environment. */
+  msiexec: string;
+  dism: string;
+}
+
+/**
+ * What the elevated PowerShell runs: ONE FIXED script (it goes in `-EncodedCommand`, so there is no script file for
+ * anything else to swap before it runs as admin), whose only variable part is a base64 string it decodes into data.
+ * A path, a hash or a program name is never part of the script's text, so no character in a folder name can end a
+ * string or start a command. The script:
+ *   - opens the installer for reading with writing and deleting refused to everyone else, and hashes it: the file checked
+ *     is the file installed, because it stays held open while msiexec reads it;
+ *   - makes a log file beside it with CreateNew (it must not exist, so nothing planted there is written through) and keeps
+ *     it open sharing read and write, so msiexec's `/l*v` writes into that very file;
+ *   - runs `msiexec /i "wsl.msi" /qn /norestart` with the path inside quotes in one argument string, so a folder with a space
+ *     (C:\Users\Jane Doe) reaches msiexec whole;
+ *   - turns on the Virtual Machine Platform with dism when it is off (WSL 2 needs it; a PC without it needs a restart);
+ *   - exits 0 (done), 3010 (done, restart Windows), or the first failing code.
+ */
+export function elevatedScript(job: ElevatedJob): string {
+  const data = Buffer.from(JSON.stringify({ msi: job.msi ?? "", sha: (job.sha256 ?? "").toLowerCase(), msiexec: job.msiexec, dism: job.dism, vmp: job.enableVmp }), "utf8").toString("base64");
   return [
     "$ErrorActionPreference = 'Stop'",
-    `$f = [System.IO.File]::Open(${psQuote(msi)}, 'Open', 'Read', 'Read')`,
+    `$a = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${data}')) | ConvertFrom-Json`,
+    "$code = 0; $reboot = $false",
+    "$f = $null; $l = $null",
     "try {",
-    "  $h = (Get-FileHash -InputStream $f -Algorithm SHA256).Hash.ToLowerInvariant()",
-    `  if ($h -ne ${psQuote(sha256.toLowerCase())}) { exit ${TAMPERED} }`,
-    "  $code = 0; $reboot = $false",
-    `  $p = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\msiexec.exe') -ArgumentList @('/i', ${psQuote(msi)}, '/qn', '/norestart') -Wait -PassThru`,
-    `  if (@(3010, 1641) -contains $p.ExitCode) { $reboot = $true } elseif ($p.ExitCode -ne 0) { $code = $p.ExitCode }`,
-    ...(enableVmp
-      ? [
-          "  if ($code -eq 0) {",
-          "    $d = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\dism.exe') -ArgumentList @('/online', '/enable-feature', '/featurename:VirtualMachinePlatform', '/all', '/norestart') -Wait -PassThru",
-          "    if (@(3010, 1641) -contains $d.ExitCode) { $reboot = $true } elseif ($d.ExitCode -ne 0) { $code = $d.ExitCode }",
-          "  }",
-        ]
-      : []),
+    "  if ($a.msi) {",
+    `    if ($a.msi.Contains('"')) { exit ${BAD_PATH} }`,
+    "    $f = [System.IO.File]::Open($a.msi, 'Open', 'Read', 'Read')",
+    "    $h = (Get-FileHash -InputStream $f -Algorithm SHA256).Hash.ToLowerInvariant()",
+    `    if ($h -ne $a.sha) { exit ${TAMPERED} }`,
+    "    $log = Join-Path (Split-Path -Parent $a.msi) ('wsl-install-' + [System.Guid]::NewGuid().ToString('N') + '.log')",
+    "    $l = [System.IO.File]::Open($log, 'CreateNew', 'Write', 'ReadWrite')",
+    "    $p = Start-Process -FilePath $a.msiexec -ArgumentList ('/i \"' + $a.msi + '\" /qn /norestart /l*v \"' + $log + '\"') -Wait -PassThru",
+    "    if (@(3010, 1641) -contains $p.ExitCode) { $reboot = $true } elseif ($p.ExitCode -ne 0) { $code = $p.ExitCode }",
+    "  }",
+    "  if ($code -eq 0 -and $a.vmp) {",
+    "    $d = Start-Process -FilePath $a.dism -ArgumentList '/online /enable-feature /featurename:VirtualMachinePlatform /all /norestart' -Wait -PassThru",
+    "    if (@(3010, 1641) -contains $d.ExitCode) { $reboot = $true } elseif ($d.ExitCode -ne 0) { $code = $d.ExitCode }",
+    "  }",
     "  if ($code -eq 0 -and $reboot) { $code = 3010 }",
     "  exit $code",
-    "} finally { $f.Dispose() }",
+    "} finally { if ($l) { $l.Dispose() }; if ($f) { $f.Dispose() } }",
   ].join("\n");
 }
 
 const encode = (script: string): string => Buffer.from(script, "utf16le").toString("base64");
 
+/** How long the person has to answer the prompt and the installer has to finish before ggd gives up (the elevated process is ended too, when Windows lets it). */
+const ELEVATED_WAIT_MS = 25 * 60_000;
+
 /**
  * The command that shows the one UAC prompt: a non-elevated PowerShell starts an elevated one (`-Verb RunAs`, which is
- * ShellExecute's "runas") on the fixed script and passes its exit code back. A "no" at the prompt comes back as 1223.
+ * ShellExecute's "runas") on the fixed script and passes its exit code back. A "no" at the prompt comes back as 1223, read
+ * from the exception's Win32 error code (walking its inner exceptions), never from its words, which are in the person's language.
  */
 export function elevateCommand(env: NodeJS.ProcessEnv, script: string): { cmd: string; args: string[] } {
   const ps = powershellExe(env);
@@ -122,9 +168,14 @@ export function elevateCommand(env: NodeJS.ProcessEnv, script: string): { cmd: s
   const outer = [
     "$ErrorActionPreference = 'Stop'",
     "try {",
-    `  $p = Start-Process -FilePath ${psQuote(ps)} -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @(${inner.map(psQuote).join(", ")})`,
+    `  $p = Start-Process -FilePath ${psQuote(ps)} -Verb RunAs -PassThru -WindowStyle Hidden -ArgumentList @(${inner.map(psQuote).join(", ")})`,
+    `  if (-not $p.WaitForExit(${ELEVATED_WAIT_MS})) { try { $p.Kill() } catch { }; exit ${TIMED_OUT} }`,
     "  exit $p.ExitCode",
-    "} catch { if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.Message -match 'canceled|cancelled') { exit 1223 } else { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }",
+    "} catch {",
+    "  $e = $_.Exception",
+    `  while ($e) { if ($e -is [System.ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq ${CANCELLED}) { exit ${CANCELLED} }; $e = $e.InnerException }`,
+    "  [Console]::Error.WriteLine($_.Exception.Message); exit 1",
+    "}",
   ].join("\n");
   return { cmd: ps, args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encode(outer)] };
 }
@@ -149,6 +200,10 @@ export interface WslDeps {
   out: (line: string) => void;
   /** The verified installer: downloaded and its SHA-256 checked before this is called (src/tools.ts, `wsl`). */
   installer: () => Promise<{ path: string; sha256: string }>;
+  /** Delete the downloaded installer (it failed or was changed: the next try fetches and checks a fresh one). */
+  forget: () => void;
+  /** The installer's log, last lines (tests give their own). */
+  readLog?: (msi: string) => string;
   /** The person's consent to the prompt: `--allow-wsl`, or a yes at the terminal. */
   consent: () => Promise<boolean>;
   /** Where the "restart pending" note lives, with the clock and the uptime, so a restart is noticed. */
@@ -190,30 +245,52 @@ export const RESTART_MESSAGE = "Windows has to restart to finish turning on WSL 
  */
 export async function ensureWsl(d: WslDeps): Promise<WslInstallResult> {
   if (restartPending(d.restartNote)) throw new Error(RESTART_MESSAGE);
-  if (wslInstalled(await probeWsl(d.run, d.env, d.exists))) return { restart: false };
+  const installed = wslInstalled(await probeWsl(d.run, d.env, d.exists));
+  // WSL 2 runs on the Virtual Machine Platform, so it is looked at whether or not WSL itself is there: a PC with WSL
+  // but the platform off (a feature turned off since) stops here with what to do, not later with a Podman error.
+  const vmp = await vmpEnabled(d.run, d.env);
+  if (installed && vmp !== false) return { restart: false };
 
-  d.out("WSL isn't installed on this PC: a studio host needs it (once; it is Microsoft's own, free, and nothing else here needs admin rights).");
+  d.out(installed
+    ? "WSL is installed but the Windows Virtual Machine Platform it needs is off: a studio host needs it on (once; it is a Windows feature, and nothing else here needs admin rights)."
+    : "WSL isn't installed on this PC: a studio host needs it (once; it is Microsoft's own, free, and nothing else here needs admin rights).");
   // Consent first (a flag, a yes at the terminal, or the app's Allow button): an unattended run never downloads 350 MB for a prompt nobody agreed to.
   if (!(await d.consent())) {
-    throw new Error("hosting needs WSL, and installing it needs your permission (one Windows prompt): run ggd host up --allow-wsl, or choose Allow in the GlassGames window. Joining a studio needs none of this.");
+    throw new Error(`hosting needs ${installed ? "the Virtual Machine Platform turned on" : "WSL"}, and that needs your permission (one Windows prompt): run ggd host up --allow-wsl, or choose Allow in the GlassGames window. Joining a studio needs none of this.`);
   }
-  const msi = await d.installer(); // downloaded and hash-checked before the prompt is shown
-  const vmp = await vmpEnabled(d.run, d.env);
-  d.out("Allow GlassGames to install WSL: Windows will ask once for permission; choose Yes.");
-  const { cmd, args } = elevateCommand(d.env, elevatedScript(msi.path, msi.sha256, vmp !== true));
-  const r = await d.run(cmd, args, { timeoutMs: 30 * 60_000 });
-  const code = r.ok ? 0 : (r.code ?? 1);
-  if (code === 0 || code === 3010 || REBOOT_CODES.includes(code)) {
-    const restart = code !== 0;
-    if (restart) {
-      noteRestart(d.restartNote);
-      throw new Error(RESTART_MESSAGE);
-    }
-    return { restart: false };
+  const msi = installed ? undefined : await d.installer(); // downloaded and hash-checked before the prompt is shown
+  if (msi) checkMsiPath(msi.path);
+  d.out(installed ? "Allow GlassGames to turn on the Virtual Machine Platform: Windows will ask once for permission; choose Yes." : "Allow GlassGames to install WSL: Windows will ask once for permission; choose Yes.");
+  const { cmd, args } = elevateCommand(d.env, elevatedScript({
+    ...(msi ? { msi: msi.path, sha256: msi.sha256 } : {}), enableVmp: vmp !== true,
+    msiexec: winTool("msiexec.exe", d.env), dism: winTool("dism.exe", d.env),
+  }));
+  const r = await d.run(cmd, args, { timeoutMs: ELEVATED_WAIT_MS + 5 * 60_000 });
+  const code = r.ok ? 0 : r.timedOut ? TIMED_OUT : (r.code ?? 1);
+  if (code === 0) return { restart: false };
+  if (REBOOT_CODES.includes(code)) {
+    noteRestart(d.restartNote);
+    throw new Error(RESTART_MESSAGE);
   }
+  // Only a "no" at the prompt and a restart leave the download as it was: any other failure drops it, so the next try fetches and checks a fresh one.
   if (code === CANCELLED) throw new Error("WSL wasn't installed: the Windows prompt was declined. Hosting needs it: run ggd host up again and choose Yes (people joining a studio never need it).");
-  if (code === TAMPERED) throw new Error("the WSL installer on disk isn't the file that was checked, so nothing was installed: run ggd host up again to fetch it fresh");
-  throw new Error(`installing WSL failed (code ${code}${firstLine(r.err) ? `: ${firstLine(r.err)}` : ""}): ${msi.path} is Microsoft's installer; msiexec /i on it as administrator shows the details`);
+  const tail = msi ? (d.readLog ?? readInstallLog)(msi.path) : "";
+  d.forget();
+  if (code === TAMPERED) throw new Error("the WSL installer on disk isn't the file that was checked, so nothing was installed and the file was deleted: run ggd host up again to fetch it fresh");
+  if (code === TIMED_OUT) throw new Error("installing WSL timed out (no answer to the Windows prompt, or the installer didn't finish): run ggd host up again");
+  throw new Error(`installing WSL failed (code ${code}${firstLine(r.err) ? `: ${firstLine(r.err)}` : ""}).${tail ? ` The installer's log ends:\n${tail}` : ""}`);
+}
+
+/** The last lines of the newest installer log beside the installer (msiexec /l*v wrote it, in UTF-16 or ANSI). */
+export function readInstallLog(msi: string): string {
+  try {
+    const dir = path.win32.dirname(msi);
+    const logs = fs.readdirSync(dir).filter((f) => /^wsl-install-[0-9a-f]{32}\.log$/.test(f)).map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((x, y) => y.t - x.t);
+    if (!logs[0]) return "";
+    return plain(fs.readFileSync(path.join(dir, logs[0].f)).toString("latin1")).split("\n").map((l) => l.trim()).filter(Boolean).slice(-8).join("\n");
+  } catch {
+    return "";
+  }
 }
 
 // ---------- the Podman machine ----------
@@ -267,28 +344,38 @@ export async function startMachine(d: MachineDeps): Promise<void> {
   if (!alreadyRunning(r)) throw new Error(`the studio's engine didn't start (podman machine start: ${firstLine(r.err) || "failed"}): another Podman machine running at the same time can be the cause, since WSL runs one at a time (podman machine stop it)`);
 }
 
+const OWNED_PATH = "~/.config/containers/glassgames-owned";
+const APPLIED_PATH = "~/.config/containers/glassgames-conf-applied";
+/** What the "applied" marker holds: the config it was applied for, so a changed config is applied again. */
+export const APPLIED_MARK = `${CONTAINERS_CONF.length}:${HOST_GATEWAY_IP}\n`;
+
+const ssh = (d: MachineDeps, cmd: string, timeoutMs = 120_000) => podman(d, ["machine", "ssh", d.engine.podman!.machine, cmd], { timeoutMs });
+const same = (a: string, b: string): boolean => a.replace(/\r/g, "") === b;
+
 /**
  * The user-level containers.conf inside the machine, written by base64 over `podman machine ssh`, then checked:
  * it is read back byte for byte, and podman inside the machine is asked to load it (a malformed file makes that fail,
  * where it would otherwise stop the API socket until the machine restarts). A file that doesn't check out is removed.
+ * The "applied" marker is removed first and set only by `ensureMachine` once the restart that applies the file has worked.
  */
 export async function writeMachineConfig(d: MachineDeps): Promise<void> {
-  const name = d.engine.podman!.machine;
-  const ssh = (cmd: string) => podman(d, ["machine", "ssh", name, cmd], { timeoutMs: 120_000 });
-  const w = await ssh(writeFileCommand(CONF_PATH, CONTAINERS_CONF));
+  const w = await ssh(d, `rm -f ${APPLIED_PATH} && ${writeFileCommand(CONF_PATH, CONTAINERS_CONF)}`);
   if (!w.ok) throw new Error(`couldn't write the engine's network setting: ${firstLine(w.err)}`);
-  const back = await ssh(`cat ${CONF_PATH}`);
-  const loads = back.ok && back.out.replace(/\r/g, "") === CONTAINERS_CONF ? await ssh("podman info --format '{{.Host.Arch}}'") : back;
-  if (!loads.ok || back.out.replace(/\r/g, "") !== CONTAINERS_CONF) {
-    await ssh(`rm -f ${CONF_PATH}`);
+  const back = await ssh(d, `cat ${CONF_PATH}`);
+  const readBack = back.ok && same(back.out, CONTAINERS_CONF);
+  const loads = readBack ? await ssh(d, "podman info --format '{{.Host.Arch}}'") : back;
+  if (!loads.ok || !readBack) {
+    await ssh(d, `rm -f ${CONF_PATH}`);
     throw new Error(`the engine's network setting didn't check out (${firstLine(loads.err) || "the file read back differently"}): it was removed, so the engine still works but the studio can't reach the bridge yet`);
   }
 }
 
-/** Whether the machine's containers.conf is the one we need (read from inside it). */
+/** Whether the machine has our containers.conf AND a restart has applied it (the marker is set only after one worked). */
 export async function machineConfigOk(d: MachineDeps): Promise<boolean> {
-  const r = await podman(d, ["machine", "ssh", d.engine.podman!.machine, `cat ${CONF_PATH}`], { timeoutMs: 60_000 });
-  return r.ok && r.out.replace(/\r/g, "") === CONTAINERS_CONF;
+  const r = await ssh(d, `cat ${CONF_PATH} && echo --- && cat ${APPLIED_PATH}`, 60_000);
+  if (!r.ok) return false;
+  const [conf, mark] = r.out.replace(/\r/g, "").split("---\n");
+  return conf === CONTAINERS_CONF && mark === APPLIED_MARK;
 }
 
 export async function stopMachine(d: MachineDeps): Promise<void> {
@@ -296,29 +383,69 @@ export async function stopMachine(d: MachineDeps): Promise<void> {
   if (!r.ok && !/not running|already stopped/i.test(r.err)) throw new Error(`couldn't stop the engine to apply its network setting: ${firstLine(r.err)}`);
 }
 
+/** Podman's default connection's name, or undefined (none, or it couldn't be read). */
+export async function defaultConnection(d: MachineDeps): Promise<string | undefined> {
+  const r = await podman(d, ["system", "connection", "list", "--format", "json"], { timeoutMs: 60_000 });
+  if (!r.ok) return undefined;
+  try {
+    const list = JSON.parse(r.out) as { Name?: string; Default?: boolean }[];
+    return Array.isArray(list) ? list.find((c) => c.Default)?.Name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `machine init` can't be left to hang a setup: the image is a few hundred MB, so this is generous. */
+const INIT_TIMEOUT_MS = 30 * 60_000;
+
+export interface EnsureOptions {
+  /** Only `ggd host up` makes the machine; the supervisor and everything unattended report a missing one instead. */
+  create: boolean;
+}
+
 /**
  * Create the machine when it doesn't exist (first use: this fetches Fedora's machine image, a few minutes), start it,
- * make sure its containers.conf is the one we need (restarting once to apply it), and wait until docker-style calls answer.
+ * make sure its containers.conf is the one we need and has been applied by a restart that worked, and wait until
+ * docker-style calls answer. A machine that exists but wasn't made by GlassGames (no ownership marker inside) is
+ * never adopted: a name the person's own machine has is theirs.
  */
-export async function ensureMachine(d: MachineDeps, answers: () => Promise<boolean>): Promise<void> {
+export async function ensureMachine(d: MachineDeps, answers: () => Promise<boolean>, o: EnsureOptions = { create: false }): Promise<void> {
   const name = d.engine.podman!.machine;
   let info = await machineInfo(d);
   if (info.exists && info.userModeNetworking === false) {
-    throw new Error(`the Podman machine ${name} was made without user-mode networking, so the studio couldn't reach the bridge from it: ggd host remove --purge, then ggd host up again`);
+    throw new Error(`the Podman machine ${name} was made without user-mode networking, so the studio couldn't reach the bridge from it: ggd host remove --purge deletes it, then ggd host up makes it again`);
   }
+  let made = false;
   if (!info.exists) {
+    if (!o.create) throw new Error(`the studio's engine machine (${name}) isn't there: run ggd host up to make it`);
     d.out("Starting the studio's engine for the first time (this fetches a Linux image and takes a few minutes)...");
-    const r = await podman(d, machineInitArgs(name), { inherit: true });
-    if (!r.ok) throw new Error(`couldn't create the studio's engine (podman machine init ${firstLine(r.err) || "failed"}); ggd host up tries again`);
+    // Podman may make a new machine the default connection. If the person had another default, it is put back.
+    const before = await defaultConnection(d);
+    const r = await podman(d, machineInitArgs(name), { inherit: true, timeoutMs: INIT_TIMEOUT_MS });
+    if (!r.ok) throw new Error(`couldn't create the studio's engine (podman machine init ${r.timedOut ? "timed out" : firstLine(r.err) || "failed"}); ggd host up tries again`);
+    const after = await defaultConnection(d);
+    if (before && after !== before) await podman(d, ["system", "connection", "default", before], { timeoutMs: 60_000 });
     info = { exists: true, running: false };
+    made = true;
   } else d.out("Starting the studio's engine...");
   await startMachine(d);
+  if (made) {
+    const o1 = await ssh(d, writeFileCommand(OWNED_PATH, "glassgames\n"));
+    if (!o1.ok) throw new Error(`couldn't mark the engine as GlassGames' own: ${firstLine(o1.err)}`);
+  } else {
+    const owned = await ssh(d, `cat ${OWNED_PATH}`, 60_000);
+    if (!owned.ok) throw new Error(`a Podman machine named ${name} already exists and GlassGames didn't make it, so it isn't used: set GLASSGAMES_PODMAN_MACHINE to another name, or podman machine rm ${name} if it is a leftover`);
+  }
   if (!(await machineConfigOk(d))) {
     d.out("Setting up the engine's network (once)...");
     await writeMachineConfig(d);
     // The API service reads containers.conf when it starts: restart the machine so it (and every container) uses it.
     await stopMachine(d);
     await startMachine(d);
+    const loads = await ssh(d, "podman info --format '{{.Host.Arch}}'", 60_000);
+    if (!loads.ok) throw new Error(`the engine didn't come back after its network setting was applied (${firstLine(loads.err)}): ggd host up tries again`);
+    const m = await ssh(d, `echo ${Buffer.from(APPLIED_MARK, "utf8").toString("base64")} | base64 -d > ${APPLIED_PATH}`);
+    if (!m.ok) throw new Error(`couldn't record the network setting as applied: ${firstLine(m.err)}`);
   }
   const until = d.now() + d.waitMs;
   while (!(await answers())) {

@@ -7,7 +7,7 @@ import path from "node:path";
 import { toolsRoot } from "./tools.ts";
 import { chooseEngine, colimaStartArgs, engineHome, planMounts, resolveEngine, resourcesFor, socketPathProblem, type ChoiceInput, type Engine, type EngineKind, type EngineRecord, type Resources } from "./engine.ts";
 import { assetFor, ensureTool, forgetTool, installed, TOOLS, type EnsureOptions } from "./tools.ts";
-import { ensureMachine, ensureWsl, type MachineDeps, type RestartNote } from "./engine_win.ts";
+import { ensureMachine, ensureWsl, machineInfo, type MachineDeps, type RestartNote } from "./engine_win.ts";
 import { firstLine, type Run } from "./host_run.ts";
 
 /** The pinned programs (src/tools.ts) the managed engine runs on. */
@@ -77,6 +77,8 @@ export interface StartOptions {
    * installer has been downloaded and checked. Absent: never (the supervisor, `ggd host remove`, anything unattended).
    */
   allowWsl?: () => Promise<boolean>;
+  /** Windows: make the machine if it isn't there. Only `ggd host up` says so; the supervisor reports a missing machine instead. */
+  create?: boolean;
 }
 
 export interface BindSource {
@@ -102,6 +104,8 @@ export interface EngineManager {
   missingInside(paths: string[]): Promise<string[]>;
   /** Delete the managed engine's VM and its disk (`ggd host remove --purge`): the studio's volumes go with it. Nothing for an engine the person runs. */
   destroy(out: (line: string) => void): Promise<void>;
+  /** Whether there is an engine to start (Podman: its program and its machine; any other managed one: yes). */
+  present(): Promise<boolean>;
   /** The folders outside the home folder the VM has to share for these sources. */
   mountsFor(sources: BindSource[]): string[];
 }
@@ -158,6 +162,7 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
         const t = await ensure("wsl", { root, target, out });
         return { path: t.path, sha256: wslHash(target) };
       },
+      forget: () => forgetTool("wsl", { root }),
       consent: o.allowWsl ?? (async () => false),
     });
     // The installer is large and has done its job.
@@ -171,7 +176,7 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
     }
     fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     const md: MachineDeps = { run: d.run, engine: e, out, now, sleep, waitMs: d.waitMs ?? 180_000, pollMs: d.pollMs ?? 2_000 };
-    await ensureMachine(md, answers);
+    await ensureMachine(md, answers, { create: o.create === true });
   }
 
   return {
@@ -191,6 +196,12 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
       return p.mounts;
     },
     missingInside,
+    async present() {
+      const e = engine();
+      if (e.kind !== "podman") return true;
+      if (!exists(e.cli)) return false;
+      return (await machineInfo({ run: d.run, engine: e, out: () => undefined, now, sleep, waitMs: 0, pollMs: 0 })).exists;
+    },
     async destroy(out) {
       const e = engine();
       if (e.kind === "podman") {

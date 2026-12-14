@@ -177,7 +177,7 @@ async function ensureDocker(d: HostDeps, sources: { path: string; dir?: boolean 
   if (d.engine?.engine().managed) {
     // Windows: WSL missing needs one admin prompt, only with the person's say-so: the flag, or a yes at the terminal.
     const allowWsl = o.allowWsl ? async () => true : d.tty ? async () => /^y/i.test((await d.ask("This PC has no WSL, which a studio host needs. Install it now? Windows will ask once for permission. [y/N] ")).trim()) : undefined;
-    return d.engine.start(sources, d.out, allowWsl ? { allowWsl } : {});
+    return d.engine.start(sources, d.out, { create: true, ...(allowWsl ? { allowWsl } : {}) });
   }
   const first = await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 });
   if (first.ok) return;
@@ -483,29 +483,42 @@ export async function logs(o: HostOptions, d: HostDeps): Promise<number> {
 
 export async function remove(o: HostOptions, d: HostDeps): Promise<number> {
   const dir = hostDir(d.env, d.home);
-  // GlassGames' own engine is started to remove what is in it; the person's own Docker is theirs to start.
-  if (d.engine?.engine().managed && !(await dockerUp(d))) {
+  const managed = d.engine?.engine().managed === true;
+  // GlassGames' own engine is started to remove what is in it, if there is one to start (Podman: its program and its
+  // machine exist). Whatever goes wrong starting it must not stop the removal: a machine that can't start is exactly
+  // the one `--purge` has to be able to delete. The person's own Docker is theirs to start.
+  let engineNote = "";
+  if (managed && !(await dockerUp(d)) && (await d.engine!.present())) {
     const run = readState(dir).run;
-    await d.engine.start(run ? bindSources(run) : [], d.out);
+    try {
+      await d.engine!.start(run ? bindSources(run) : [], d.out);
+    } catch (e) {
+      engineNote = firstLine((e as Error).message);
+      d.out(`The studio's engine didn't start (${engineNote}): removing what can be removed without it.`);
+    }
   }
-  if (!(await dockerUp(d))) {
+  const up = await dockerUp(d);
+  if (!up && !managed) {
     d.out("Docker isn't reachable, so the container can't be removed: start Docker and run this again.");
     return 1;
   }
   const s = readState(dir);
   if (s.enabled) withStateLock(dir, () => writeState(dir, { ...readState(dir), enabled: false }));
-  if ((await inspect(d)).state !== "missing") {
-    await d.run("docker", ["stop", CONTAINER], { timeoutMs: 60_000 });
-    must(await d.run("docker", ["rm", CONTAINER]), "docker rm");
-    d.out(`Removed ${CONTAINER}.`);
-  }
-  if (o.purge) {
-    for (const v of [DATA_VOLUME, TAILSCALE_VOLUME]) {
-      const r = await d.run("docker", ["volume", "rm", v]);
-      if (r.ok) d.out(`Removed the volume ${v}.`);
+  if (up) {
+    if ((await inspect(d)).state !== "missing") {
+      await d.run("docker", ["stop", CONTAINER], { timeoutMs: 60_000 });
+      must(await d.run("docker", ["rm", CONTAINER]), "docker rm");
+      d.out(`Removed ${CONTAINER}.`);
     }
-    await d.engine?.destroy(d.out);
-  } else d.out(`The volumes ${DATA_VOLUME} and ${TAILSCALE_VOLUME} stay (the studio's data and its Tailscale sign-in): --purge removes them too.`);
+    if (o.purge) {
+      for (const v of [DATA_VOLUME, TAILSCALE_VOLUME]) {
+        const r = await d.run("docker", ["volume", "rm", v]);
+        if (r.ok) d.out(`Removed the volume ${v}.`);
+      }
+    }
+  } else d.out(`The studio's engine isn't running, so ${CONTAINER} wasn't touched${o.purge ? " (the engine and its data are deleted below)" : ""}.`);
+  if (o.purge) await d.engine?.destroy(d.out);
+  else d.out(`The volumes ${DATA_VOLUME} and ${TAILSCALE_VOLUME} stay (the studio's data and its Tailscale sign-in): --purge removes them too.`);
   // Only a folder that is a host state: its state file is there.
   if (path.basename(dir) === "host" && fs.existsSync(files(dir).state)) {
     fs.rmSync(dir, { recursive: true, force: true });

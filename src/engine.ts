@@ -72,6 +72,9 @@ export function defaultKind(platform: NodeJS.Platform): EngineKind {
 
 /** The Podman machine GlassGames owns. `GLASSGAMES_PODMAN_MACHINE` names another (tests and side-by-side proofs). */
 export const PODMAN_MACHINE = "glassgames";
+/** The name Podman gives the machine a person makes with a plain `podman machine init`: never ggd's. */
+export const RESERVED_MACHINES: readonly string[] = ["podman-machine-default"];
+const machineName = (m: string): boolean => PROFILE_NAME.test(m) && !RESERVED_MACHINES.includes(m);
 
 export function parseKind(v: string | undefined): EngineKind | undefined {
   if (v === undefined) return undefined;
@@ -93,7 +96,7 @@ export function cleanEngine(raw: unknown): EngineRecord | undefined {
     ...(r.kind === "colima" && typeof r.profile === "string" && PROFILE_NAME.test(r.profile) ? { profile: r.profile } : {}),
     ...(r.kind === "docker" && typeof r.context === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(r.context) ? { context: r.context } : {}),
     ...(r.kind === "colima" && mounts.length ? { mounts } : {}),
-    ...(r.kind === "podman" && typeof r.machine === "string" && PROFILE_NAME.test(r.machine) ? { machine: r.machine } : {}),
+    ...(r.kind === "podman" && typeof r.machine === "string" && machineName(r.machine) ? { machine: r.machine } : {}),
   };
 }
 
@@ -118,7 +121,7 @@ export function chooseEngine(i: ChoiceInput): { record: EngineRecord; why: "reco
   const profile = i.env?.GLASSGAMES_COLIMA_PROFILE;
   if (profile !== undefined && !PROFILE_NAME.test(profile)) throw new Error(`GLASSGAMES_COLIMA_PROFILE=${profile}: a profile name is lowercase letters, digits and dashes`);
   const machine = i.env?.GLASSGAMES_PODMAN_MACHINE;
-  if (machine !== undefined && !PROFILE_NAME.test(machine)) throw new Error(`GLASSGAMES_PODMAN_MACHINE=${machine}: a machine name is lowercase letters, digits and dashes`);
+  if (machine !== undefined && !machineName(machine)) throw new Error(`GLASSGAMES_PODMAN_MACHINE=${machine}: a machine name is lowercase letters, digits and dashes, and not podman-machine-default (the machine a plain \`podman machine init\` makes is the person's own)`);
   const current: EngineRecord | undefined = i.recorded ?? (i.hasHost ? { kind: "docker" } : undefined);
   if (current) {
     if (i.flag && i.flag !== current.kind) {
@@ -201,7 +204,7 @@ export function podmanPaths(dir: string, machine: string, tools: { root?: string
 /** Variables that could point the docker CLI somewhere other than the engine ggd chose. */
 const DOCKER_STEERING = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG", "DOCKER_API_VERSION", "DOCKER_DEFAULT_PLATFORM", "BUILDX_BUILDER", "DOCKER_BUILDKIT", "COMPOSE_FILE", "COLIMA_HOME", "LIMA_HOME", "COLIMA_PROFILE"] as const;
 /** Variables that could point podman at another machine, another configuration or another machine provider (Hyper-V needs admin). */
-const PODMAN_STEERING = ["CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE", "CONTAINERS_REGISTRIES_CONF", "CONTAINERS_STORAGE_CONF", "XDG_CONFIG_HOME"] as const;
+const PODMAN_STEERING = ["CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE", "CONTAINERS_REGISTRIES_CONF", "CONTAINERS_STORAGE_CONF", "PODMAN_CONNECTIONS_CONF", "XDG_CONFIG_HOME"] as const;
 
 export interface ResolveInput {
   platform: NodeJS.Platform;

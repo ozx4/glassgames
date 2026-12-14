@@ -53,7 +53,7 @@ It builds `ggd.exe`, then on the Windows host publishes this app (`dotnet publis
 builds `dist/ggd-win-x64.msi` and `dist/ggd-win-x64-setup.exe` (the version is `package.json`'s). It stops at once without
 `GG_LICENSE_KEY`; `--unbaked` is the development build. Nothing is signed (`../../sign-windows.sh` does that, after the owner's go-ahead).
 
-- **Where.** The app is in `%LOCALAPPDATA%\Programs\GlassGames` (its own folder, so removing it is one folder). `ggd.exe` and MinGit
+- **Where.** The app is in `%LOCALAPPDATA%\Programs\GlassGames` (its own folder, so removing it is one folder). `ggd.exe`, MinGit (`git\`) and the GitHub CLI (`gh\bin\gh.exe`, MIT, pinned in `build-msi.sh` and checked against GitHub's checksum) 
   stay in `%LOCALAPPDATA%\Programs\ggd`, where `install.ps1` and this app look for them.
 - **Start menu and Finish.** "GlassGames" in the Start menu and the last page's "Open when installed" start `GlassGames.exe`.
 - **Icon.** `GlassGames.ico` (16, 20, 24, 32, 40, 48, 64, 128, 256 px; the 256 is a PNG) is rendered by `../render-art.swift` from the mark.

@@ -469,7 +469,7 @@ async function tailscale(c: Ctx, args: string[], timeoutMs = 15_000): Promise<{ 
 
 async function observe(c: Ctx): Promise<Facts> {
   const { d, a, mode } = c;
-  const f: Facts = { mode, answers: a, marks: c.st.marks };
+  const f: Facts = { mode, answers: a, marks: c.st.marks, platform: d.platform };
   const claude = await d.run("claude", ["--version"], { timeoutMs: 10_000 });
   f.claude = claude.ok;
   f.mcpAdded = claude.ok && (await d.run("claude", ["mcp", "get", "glassgames"], { timeoutMs: 15_000 })).ok;

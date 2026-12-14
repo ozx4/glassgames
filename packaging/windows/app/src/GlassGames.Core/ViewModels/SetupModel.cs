@@ -561,8 +561,9 @@ public sealed class SetupModel
         r.Steps.Any(s => (s.Id is "host-up" or "finish") && s.Status is not ("done" or "skipped"));
 
     /// <summary>A line setup printed on stderr: the studio's sign-in link (opened once each), and the line for co-devs.</summary>
-    private void Watch(string line)
+    public void Watch(string line)
     {
+        if (SetupLines.ReachedElevation(line)) _elevated = true;
         if (SetupLines.EnginePhase(line) is { } phase) EnginePhase = phase;
         if (SetupLines.NeedsWslConsent(line)) NeedsWsl = true;
         if (SetupLines.NeedsRestart(line)) RestartNeeded = true;
@@ -580,6 +581,18 @@ public sealed class SetupModel
     }
 
     /// <summary>The person pressed "Allow GlassGames to install WSL": setup runs again with --allow-wsl (Windows asks once, then it carries on).</summary>
+    private bool _elevated;
+
+    /// <summary>
+    /// A run ended. The Allow answer was for one run's one prompt: when that run reached the prompt (and whichever way it
+    /// went, a Yes, a No or a failure), the next run asks again rather than carrying the permission along.
+    /// </summary>
+    public void RunEnded()
+    {
+        if (_elevated) AllowWsl = false;
+        _elevated = false;
+    }
+
     public async Task AllowWslAsync()
     {
         AllowWsl = true;
@@ -620,6 +633,7 @@ public sealed class SetupModel
         }
         Running = null;
         Current = null;
+        RunEnded();
         // This run finished setup: on to the end, and with "Open when installed" the workspace opens.
         if (!wasComplete && Report?.Complete == true) Finished();
         Notify();

@@ -48,6 +48,12 @@ internal static class Setup
         T.Check(!model.AnswerFlags.Contains("--allow-wsl"), "a host does not allow WSL before it is asked");
         model.AllowWsl = true;
         T.Check(model.AnswerFlags.Contains("--allow-wsl"), "after Allow, setup runs with --allow-wsl");
+        model.Watch("Wrote hub.json");
+        model.RunEnded();
+        T.Check(model.AllowWsl, "a run that never reached the prompt keeps the Allow answer for the retry it was given for");
+        model.Watch("Allow GlassGames to install WSL: Windows will ask once for permission; choose Yes.");
+        model.RunEnded();
+        T.Check(!model.AllowWsl && !model.AnswerFlags.Contains("--allow-wsl"), "a run that reached the prompt (Yes or No) uses the Allow answer up: the next run asks again");
         T.Check(!Tools.Look(Side.Host, "", _ => false).Any(t => t.Id == "docker"), "a host is not asked to install Docker: its engine is automatic");
 
         // Programs, found the way a terminal would find them.

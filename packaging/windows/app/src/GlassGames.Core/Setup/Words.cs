@@ -91,12 +91,16 @@ public static class SetupLines
         var pct = Regex.Match(t, "^([a-z]+): ([0-9]+%)$");
         if (pct.Success) return $"Downloading {pct.Groups[1].Value} for the studio's engine ({pct.Groups[2].Value})";
         if (t.StartsWith("Allow GlassGames to install WSL", StringComparison.Ordinal)) return "Allow GlassGames to install WSL: Windows asks once";
+        if (t.StartsWith("Allow GlassGames to turn on the Virtual Machine Platform", StringComparison.Ordinal)) return "Allow GlassGames to turn on a Windows feature WSL needs: Windows asks once";
         if (t.StartsWith("Setting up the engine's network", StringComparison.Ordinal)) return "Setting up the studio's engine (once)";
         if (t.StartsWith("Starting the studio's engine for the first time", StringComparison.Ordinal)) return "Starting the studio's engine for the first time (a few minutes)";
         if (t.StartsWith("Starting the studio's engine", StringComparison.Ordinal)) return "Starting the studio's engine";
         if (t.StartsWith("Building the studio's image", StringComparison.Ordinal)) return "Building the studio's image (the first time takes a few minutes)";
         return null;
     }
+
+    /// <summary>The line ggd prints just before it shows Windows' one prompt: the run reached the elevation step.</summary>
+    public static bool ReachedElevation(string line) => line.TrimStart().StartsWith("Allow GlassGames to ", StringComparison.Ordinal);
 
     /// <summary>A host's PC has no WSL and setup stopped to ask: the window shows "Allow GlassGames to install WSL" (src/engine_win.ts).</summary>
     public static bool NeedsWslConsent(string line) => line.Contains("run ggd host up --allow-wsl", StringComparison.Ordinal);

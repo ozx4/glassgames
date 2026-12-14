@@ -140,7 +140,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     private static string Glyph(Section s) => s switch
     {
         Section.Games => "\uE7FC",
-        Section.Engine => "\uE945",
+        Section.Engine => "\uE7B8",
         Section.Invites => "\uE715",
         Section.Requests => "\uE8FA",
         Section.People => "\uE716",
@@ -522,39 +522,50 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         return G.Raised(s, 14, pad: new Thickness(18));
     }
 
-    private FrameworkElement Section_(string title, UIElement body)
+    /// <summary>One row of the grouped card: its label in a left column, its content to the right.</summary>
+    private static FrameworkElement Row(string label, UIElement body)
     {
-        var s = new StackPanel { Spacing = 8 };
-        s.Children.Add(DeliveryRows.Head(title.ToUpperInvariant()));
-        s.Children.Add(body);
-        return s;
+        var l = G.Text(label, 12.5, G.Ink3, semibold: true);
+        l.VerticalAlignment = VerticalAlignment.Top;
+        l.Margin = new Thickness(0, 2, 0, 0);
+        ((FrameworkElement)body).VerticalAlignment = VerticalAlignment.Center;
+        var g = Parts.Cols("150 *", l, body);
+        g.Margin = new Thickness(16, 11, 16, 11);
+        return g;
+    }
+
+    private static FrameworkElement Grouped(params FrameworkElement[] rows)
+    {
+        var s = new StackPanel();
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (i > 0) s.Children.Add(G.Divider());
+            s.Children.Add(rows[i]);
+        }
+        return G.Raised(s, 14);
     }
 
     private FrameworkElement Bought()
     {
         var col = new StackPanel { Spacing = 14 };
 
-        var license = new StackPanel { Spacing = 8 };
+        var license = new StackPanel { Spacing = 3 };
         if (um.Member is { } m)
         {
-            license.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
+            license.Children.Add(G.TwoTone("GlassGames ", "Member", 13.5));
             license.Children.Add(G.Text($"{(m.Plan == "annual" ? "Annual" : "Monthly")} plan. {(um.Stopping ? "Ends" : "Renews")} {Words.Date(m.Ends)}", 12.5, G.Ink2));
             if (um.RenewalNote is { } rn) license.Children.Add(G.Text(rn, 12, G.Amber, wrap: true));
         }
         else if (um.Engine is { } e)
         {
-            license.Children.Add(G.TwoTone("GlassGames ", "Engine", 14));
+            license.Children.Add(G.TwoTone("GlassGames ", "Engine", 13.5));
             license.Children.Add(G.Text($"Purchase {e.Purchase}, {Words.Date(e.Date)}", 12.5, G.Ink2));
         }
-        col.Children.Add(G.Raised(Section_("License", license), 14, pad: new Thickness(16)));
-
         var engine = new StackPanel { Spacing = 8 };
         DeliveryRows.Engine(um, engine);
-        col.Children.Add(G.Raised(Section_("Engine", engine), 14, pad: new Thickness(16)));
-
         var agent = new StackPanel { Spacing = 8 };
         DeliveryRows.Agent(um, agent);
-        col.Children.Add(G.Raised(Section_("Coding agent", agent), 14, pad: new Thickness(16)));
+        col.Children.Add(Grouped(Row("License", license), Row("Engine", engine), Row("Coding agent", agent)));
 
         var keys = new StackPanel { Spacing = 8 };
         DeliveryRows.Billing(um, keys);
@@ -570,13 +581,13 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     private FrameworkElement EndedCard(Membership.Payload ended)
     {
         var s = new StackPanel { Spacing = 10 };
-        s.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
+        s.Children.Add(G.TwoTone("GlassGames ", "Member", 13.5));
         s.Children.Add(G.Text($"Your membership ended on {Words.Date(ended.Ends)}.", 12.5, G.Ink2, wrap: true));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         row.Children.Add(G.Key("Renew membership", () => um.Open(Plan.Annual), G.KeyKind.Silver));
         row.Children.Add(G.Key("Remove membership", um.RemoveMembership, G.KeyKind.Quiet));
         s.Children.Add(row);
-        return G.Raised(Section_("License", s), 14, pad: new Thickness(16));
+        return Grouped(Row("License", s));
     }
 
     // MARK: The key, in the window

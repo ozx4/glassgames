@@ -692,18 +692,25 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
  * GLASSGAMES_ENGINE_HOME. Its answer is one JSON line; a failure is a warning in the result, never a failed install.
  */
 export async function dotnetSetup(e: EngineEnv, l: Layout, exe: string, remove: boolean): Promise<DotnetSetup> {
-  const r = await e.run(exe, ["setup", ...(remove ? ["--remove"] : []), "--json"], { timeoutMs: 60_000, env: { GLASSGAMES_ENGINE_HOME: l.root } });
+  // Never fails the install: even a runner that throws becomes a warning.
+  let r: Awaited<ReturnType<SetupRun>>;
+  try {
+    r = await e.run(exe, ["setup", ...(remove ? ["--remove"] : []), "--json"], { timeoutMs: 60_000, env: { GLASSGAMES_ENGINE_HOME: l.root } });
+  } catch (err) {
+    r = { ok: false, out: "", err: (err as Error).message };
+  }
   const line = r.out.split(/\r?\n/).reverse().find((x) => x.trim().startsWith("{"));
-  let a: { ok?: unknown; feed?: unknown; changed?: unknown; message?: unknown } | undefined;
+  let a: { ok?: unknown; feed?: unknown; changed?: unknown; message?: unknown; code?: unknown } | undefined;
   try {
     a = line ? JSON.parse(line) : undefined;
   } catch {}
-  const short = (t: string) => t.trim().split("\n")[0]?.slice(0, 200) ?? "";
-  if (a && a.ok === true) {
-    const feed = typeof a.feed === "string" ? a.feed : undefined;
+  // What the engine printed reaches a terminal and the apps: one line, no control characters, capped.
+  const short = (t: string) => (t.trim().split("\n")[0] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 200);
+  if (a && a.ok === true && r.ok) {
+    const feed = typeof a.feed === "string" && a.feed.length <= 1024 ? short(a.feed) : undefined;
     return { ok: true, ...(feed ? { feed } : {}), changed: a.changed === true, message: remove ? "Removed the engine's NuGet source (glassgames-engine)." : `C# games can reference the GlassGames.Engine package${feed ? `: it is in ${feed}` : ""}.` };
   }
-  const why = a && typeof a.message === "string" ? short(a.message) : r.timedOut ? "it timed out" : short(r.err) || "no answer";
+  const why = a?.code === "unknown_command" ? "this engine version has no setup command" : a && typeof a.message === "string" ? short(a.message) : r.timedOut ? "it timed out" : short(r.err) || "no answer";
   return { ok: false, message: remove ? `The engine's NuGet source wasn't removed (${why}). Remove it with: dotnet nuget remove source glassgames-engine` : `C# games can't restore the engine's package yet (${why}). Run: ggengine setup` };
 }
 
@@ -904,7 +911,9 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
     // Only the game engine's own entries. The folder is shared with the studio's container runtime (vm/, docker-config/), which
     // must survive. The lock is held by this run and goes when it ends.
     for (const d of fs.readdirSync(l.root)) if (d === "versions" || d === "bin" || d === "current.json" || d.startsWith("current.json.") || d.startsWith(".stage-")) fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
-    return { ok: true, action: "installed", message: "The engine was removed.", ...(dotnet ? { dotnet } : {}) } satisfies Result;
+    // The apps show only the message: a source left behind must be said there, or nobody sees how to remove it.
+    const message = dotnet && !dotnet.ok ? `The engine was removed. ${dotnet.message}` : "The engine was removed.";
+    return { ok: true, action: "installed", message, ...(dotnet ? { dotnet } : {}) } satisfies Result;
   }, { waitMs: 120_000 }).finally(() => {
     // The folder goes only if nothing else lives in it.
     try {

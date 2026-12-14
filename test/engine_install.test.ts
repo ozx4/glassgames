@@ -7,7 +7,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { realSetupRun, type SetupRun } from "../src/setup_run.ts";
 import {
-  PRODUCTION, PRODUCTION_STORE, RELEASE_KEY_PEM, checkFresh, checkListing, compareVersions, downloadBundle, editPathValue, engineStatus, installEngine, layout, platformId, readCurrent, readSeen,
+  PRODUCTION, PRODUCTION_STORE, RELEASE_KEY_PEM, checkFresh, checkListing, compareVersions, dotnetSetup, downloadBundle, editPathValue, engineStatus, installEngine, layout, platformId, readCurrent, readSeen,
   registerCommand, removeEngine, forgetLicense, signerMatches, storeConfig, unlockLicense, verifyManifest, type EngineEnv, type StoreCfg, type Trust,
 } from "../src/engine_install.ts";
 
@@ -821,7 +821,46 @@ test("remove with the engine binary gone keeps the feed (restores keep working) 
   assert.equal(r.ok, true);
   assert.equal(r.dotnet?.ok, false);
   assert.match(r.dotnet!.message, /dotnet nuget remove source glassgames-engine/);
+  assert.match(r.message, /dotnet nuget remove source glassgames-engine/, "the apps show only the message");
   assert.ok(fs.existsSync(path.join(l.root, "nuget")));
   // no setup ran without the binary
   assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, 1);
+});
+
+test("a failing setup --remove keeps the feed, and the message the apps show says how to remove the source", async () => {
+  const log = path.join(tmp("gglog-"), "setup.log");
+  const fx = fixture({ bytes: setupBundle(log) });
+  saveLicense(fx);
+  await installEngine(fx.e, opts());
+  const l = layout(fx.e.env, fx.home);
+  // the engine now refuses the removal (e.g. a NuGet.Config it can't parse)
+  const exe = readCurrent(l)!.exe;
+  fs.writeFileSync(exe, `#!/bin/sh\nif [ "$1" = setup ]; then echo '{"type":"error","code":"bad_nuget_config","message":"NuGet.Config is not valid XML","fix":"repair it"}'; exit 2; fi\n`, { mode: 0o755 });
+  const r = await removeEngine(fx.e, true);
+  assert.equal(r.ok, true);
+  assert.equal(r.dotnet?.ok, false);
+  assert.match(r.message, /NuGet\.Config is not valid XML/);
+  assert.match(r.message, /dotnet nuget remove source glassgames-engine/);
+  assert.ok(fs.existsSync(path.join(l.root, "nuget")), "the feed stays while the source may still point at it");
+});
+
+test("setup's answer reaches the message as one clean line: no control characters, capped; a timeout, garbage or a throwing runner is a warning", async () => {
+  const l = layout({ HOME: "/h" }, "/h");
+  const base = { platform: "linux" as NodeJS.Platform, arch: "x64", home: "/h", env: {}, fetch: (async () => new Response()) as never, out: () => {}, tty: false, now: () => 0, exists: () => true };
+  const answer = (out: string, more: object = {}) => dotnetSetup({ ...base, run: async () => ({ ok: true, out, err: "", ...more }) }, l, "/x/ggengine", false);
+  const hostile = await answer(`{"type":"error","code":"x","message":"\\u001b[31mred\\r\\u0007${"y".repeat(500)}"}`);
+  assert.equal(hostile.ok, false);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(hostile.message), JSON.stringify(hostile.message));
+  assert.ok(hostile.message.length < 400);
+  const feedEsc = await answer(`{"type":"setup","ok":true,"feed":"/f\\u001b]0;pwned\\u0007","changed":true}`);
+  assert.equal(feedEsc.ok, true);
+  assert.ok(!/[\x00-\x1f\x7f]/.test(feedEsc.message + (feedEsc.feed ?? "")));
+  assert.equal((await answer("not json\nat all")).ok, false);
+  assert.equal((await answer("", { ok: false, timedOut: true })).message.includes("timed out"), true);
+  assert.equal((await answer(`{"type":"error","code":"unknown_command","message":"unknown command 'setup'"}`)).message.includes("no setup command"), true);
+  // a valid answer from a program that exited non-zero is not a success
+  assert.equal((await answer(`{"type":"setup","ok":true,"feed":"/f"}`, { ok: false, code: 1 })).ok, false);
+  const thrown = await dotnetSetup({ ...base, run: async () => { throw new Error("spawn EINVAL"); } }, l, "/x/ggengine", false);
+  assert.equal(thrown.ok, false);
+  assert.match(thrown.message, /EINVAL/);
 });

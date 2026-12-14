@@ -278,6 +278,7 @@ struct ManageView: View {
 
 private struct Sidebar: View {
     @Environment(ManageModel.self) private var mm
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -309,6 +310,18 @@ private struct Sidebar: View {
                 .buttonStyle(.plain)
             }
             Spacer()
+            Button { openWindow(id: "upgrade"); NSApp.activate(ignoringOtherApps: true) } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "gamecontroller").font(.system(size: 13, weight: .medium)).frame(width: 18).foregroundStyle(GG.ink3)
+                    Text("Game Engine…").font(.system(size: 13)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(GG.ink2)
+                .padding(.horizontal, 12).frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 14)
         }
         .padding(.horizontal, 12).padding(.top, 28)
         .frame(maxHeight: .infinity, alignment: .top)

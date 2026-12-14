@@ -9,6 +9,8 @@ struct GlassGamesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = SetupModel()
     @State private var manage = ManageModel()
+    @State private var upgrade = UpgradeModel.shared
+    @Environment(\.openWindow) private var openWindow
 
     init() { GG.registerFonts() }
 
@@ -16,10 +18,15 @@ struct GlassGamesApp: App {
         Window("GlassGames", id: "setup") {
             Group {
                 // GG_STEP=manage: the picture of the Manage window, drawn in place of the setup window.
-                if Snapshot.manage { ManageView() } else { SetupView() }
+                if Snapshot.manage { ManageView() } else if Snapshot.engine { UpgradeView() } else { SetupView() }
             }
                 .environment(model)
                 .environment(manage)
+                .environment(upgrade)
+                // The unlock link (glassgames://engine/unlock?...) brings the Upgrade window forward.
+                .onChange(of: upgrade.surface, initial: true) { _, n in
+                    if n > 0 { openWindow(id: "upgrade"); NSApp.activate(ignoringOtherApps: true) }
+                }
                 .task {
                     if Snapshot.active { Snapshot.seed(model) } else { await model.launch() }
                     await model.arrive()
@@ -30,12 +37,20 @@ struct GlassGamesApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             ManageCommands()
+            UpgradeCommands()
         }
 
         Window("Manage studio", id: "manage") {
             ManageView()
                 .environment(model)
                 .environment(manage)
+                .environment(upgrade)
+        }
+        .windowResizability(.contentSize)
+
+        Window("GlassGames Game Engine", id: "upgrade") {
+            UpgradeView()
+                .environment(upgrade)
         }
         .windowResizability(.contentSize)
     }
@@ -55,6 +70,16 @@ private struct ManageCommands: Commands {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// `glassgames://` links arrive as an Apple event. Only the unlock link does anything (UpgradeModel.handle).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(getURL(_:withReply:)), forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
+    @objc func getURL(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
+        guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: s) else { return }
+        Task { @MainActor in UpgradeModel.shared.handle(url) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Snapshot.active {
             NSApp.setActivationPolicy(.accessory)
@@ -72,12 +97,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// repo), gh-new-taken, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local game; GG_STANDUP=1
 /// (done) a new game the agent stands up; GG_DELAY the seconds to wait before the picture (1.2).
 ///
+/// The Game Engine window, with no store and no license file: GG_STEP=engine GG_ENGINE=buy|waiting|unlocked|error.
+///
 /// The Manage window, with sample data (GG_FAKE=1 runs no program):
 ///
 ///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
     static var manage: Bool { active && Env.process["GG_STEP"] == "manage" }
+    static var engine: Bool { active && Env.process["GG_STEP"] == "engine" }
 
     @MainActor static func seed(_ m: SetupModel) {
         let side = Side(rawValue: Env.process["GG_SIDE"] ?? "host") ?? .host

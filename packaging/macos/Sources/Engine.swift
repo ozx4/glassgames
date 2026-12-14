@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 // What the app does on the computer. Setup itself is `ggd setup`, the same engine the install script ends in and the
@@ -641,4 +642,133 @@ enum Manage {
         if n < 45 { return secs >= 0 ? "in a moment" : "just now" }
         return secs >= 0 ? "in \(span)" : "\(span) ago"
     }
+}
+
+// MARK: - The Game Engine license
+
+/// The Game Engine upgrade's license: `gge1.` + base64url(JSON payload) + `.` + base64url(Ed25519 signature over the
+/// ASCII text `gge1.` + base64url(payload)). The store signs it; this app only checks it, with a public key it carries.
+/// Nothing the store says at run time decides whether a license is good.
+enum EngineLicense {
+    /// The production store, and the public key (base64url of the raw 32 bytes) its licenses are signed against.
+    /// The key is empty until the store's signing key exists; GG_LICENSE_PUBKEY stands in for it in development.
+    static let productionStore = "https://glassgames.dev"
+    static let productionKey = ""
+    static let devStore = "http://127.0.0.1:8795"
+    static let prefix = "gge1."
+    static let scheme = "glassgames", host = "engine", path = "/unlock"
+
+    struct Payload: Codable, Equatable {
+        var v: Int
+        var product: String
+        var sku: String
+        var purchase: String
+        var iat: Int
+        var date: Date { Date(timeIntervalSince1970: TimeInterval(iat)) }
+    }
+
+    enum Failure: Error, Equatable {
+        /// This build carries no public key, so no license can be checked.
+        case noKey
+        case invalid
+        var message: String {
+            switch self {
+            case .noKey: "This app isn't set up to check licenses yet."
+            case .invalid: "That license doesn't check out."
+            }
+        }
+    }
+
+    // MARK: base64url without padding
+
+    static func b64url(_ d: Data) -> String {
+        d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    }
+
+    /// Strict: only the base64url alphabet, no padding.
+    static func unb64url(_ s: String) -> Data? {
+        guard !s.isEmpty, s.utf8.allSatisfy({ ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x61 && $0 <= 0x7a) || $0 == 0x2d || $0 == 0x5f }) else { return nil }
+        var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        t += String(repeating: "=", count: (4 - t.count % 4) % 4)
+        return Data(base64Encoded: t)
+    }
+
+    // MARK: Keys and the store
+
+    static var storeURL: URL {
+        if let s = Env.process["GG_STORE_URL"], !s.isEmpty, let u = URL(string: s), u.scheme != nil, u.host != nil { return u }
+        return URL(string: devStore)!
+    }
+
+    /// The key text in use: the development override, else the one built in.
+    static var keyText: String {
+        if let k = Env.process["GG_LICENSE_PUBKEY"], !k.isEmpty { return k }
+        return productionKey
+    }
+
+    static func publicKey(_ text: String = keyText) -> Curve25519.Signing.PublicKey? {
+        guard let raw = unb64url(text), raw.count == 32 else { return nil }
+        return try? Curve25519.Signing.PublicKey(rawRepresentation: raw)
+    }
+
+    // MARK: Checking
+
+    /// The payload, when the license is well formed, signed by `key`, and for this product. Otherwise nil.
+    static func verify(_ license: String, key: Curve25519.Signing.PublicKey) -> Payload? {
+        let text = license.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix(prefix) else { return nil }
+        let parts = text.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, let body = unb64url(parts[0]), let sig = unb64url(parts[1]), sig.count == 64 else { return nil }
+        let signed = Data((prefix + parts[0]).utf8)
+        guard key.isValidSignature(sig, for: signed) else { return nil }
+        guard let p = try? JSONDecoder().decode(Payload.self, from: body),
+              p.v == 1, p.product == "glassgames-engine", p.sku == "engine", isPurchaseID(p.purchase), p.iat > 0 else { return nil }
+        return p
+    }
+
+    /// Checks against the configured key; throws `.noKey` when there is none and `.invalid` when it doesn't check out.
+    static func verify(_ license: String) throws -> Payload {
+        guard let key = publicKey() else { throw Failure.noKey }
+        guard let p = verify(license, key: key) else { throw Failure.invalid }
+        return p
+    }
+
+    static func isPurchaseID(_ s: String) -> Bool {
+        s.utf8.count == 16 && s.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    // MARK: The unlock link
+
+    /// The license in `glassgames://engine/unlock?license=...`, and nothing else: any other scheme, host or path is refused.
+    static func license(fromUnlock url: URL) -> String? {
+        guard url.scheme == scheme, url.host == host, url.path == path,
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.user == nil, c.password == nil, c.port == nil,
+              let v = c.queryItems?.first(where: { $0.name == "license" })?.value, !v.isEmpty, v.count < 4096 else { return nil }
+        return v
+    }
+
+    // MARK: Storage
+
+    static var file: URL {
+        if let f = Env.process["GG_LICENSE_FILE"], !f.isEmpty { return URL(fileURLWithPath: f) }
+        return Env.home.appendingPathComponent("Library/Application Support/GlassGames/engine-license")
+    }
+
+    /// Writes the license, readable by this person only.
+    static func save(_ license: String, to url: URL = file) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let tmp = url.deletingLastPathComponent().appendingPathComponent(".engine-license.\(UUID().uuidString)")
+        guard fm.createFile(atPath: tmp.path, contents: Data(license.trimmingCharacters(in: .whitespacesAndNewlines).utf8), attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if fm.fileExists(atPath: url.path) { _ = try fm.replaceItemAt(url, withItemAt: tmp) } else { try fm.moveItem(at: tmp, to: url) }
+    }
+
+    static func stored(at url: URL = file) -> String? {
+        guard let t = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
+
+    static func remove(at url: URL = file) { try? FileManager.default.removeItem(at: url) }
 }

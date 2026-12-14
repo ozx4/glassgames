@@ -32,7 +32,7 @@ export const LIMITS = {
   /** Assets per kind. */
   perKind: { image: 700, font: 120, audio: 300, model: 200, other: 0 } as Record<string, number>,
   /** The longest side of a picture in the manifest: bigger ones are scaled down to this. */
-  side: 192,
+  side: 64,
   /** Frames in one animation. */
   frames: 96,
   /** The pixels of every frame together (the spec allows 64 MiB). */
@@ -248,8 +248,8 @@ const SAMPLE_2 = "ABCDEFGHIJKLM 0123456789 !?&";
 
 function fontSample(f: Font | undefined, label: string, size: number): Img {
   if (f) {
-    const a = drawLine(f, SAMPLE_1, Math.min(34, Math.max(18, size + 4)), INK, 760);
-    const b = drawLine(f, SAMPLE_2, Math.min(30, Math.max(16, size)), SAGE, 760);
+    const a = drawLine(f, SAMPLE_1, Math.min(26, Math.max(16, size)), INK, 440);
+    const b = drawLine(f, SAMPLE_2, Math.min(22, Math.max(14, size - 4)), SAGE, 440);
     const img = blank(Math.max(a.w, b.w), a.h + b.h);
     for (const [src, y] of [[a, 0], [b, a.h]] as const) for (let yy = 0; yy < src.h; yy++) img.rgba.set(src.rgba.subarray(yy * src.w * 4, (yy + 1) * src.w * 4), ((y + yy) * img.w) * 4);
     return img;
@@ -644,7 +644,7 @@ export function scanRepo(root: string, opts: ScanOptions = {}): ScanResult {
 
   if (opts.shot) {
     try {
-      const img = fit(decodePng(fs.readFileSync(opts.shot)), 480);
+      const img = fit(decodePng(fs.readFileSync(opts.shot)), 160);
       entries.unshift({ kind: "image", rel: "screenshot.png", name: clean(`screenshot.png · ${img.w}x${img.h}`), frames: [img], secs: 0.1, loop: true });
     } catch {
       // not a readable picture: left out

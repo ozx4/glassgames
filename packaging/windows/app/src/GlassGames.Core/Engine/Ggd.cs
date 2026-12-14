@@ -1,0 +1,43 @@
+using System.Text.Json;
+using GlassGames.Manage;
+
+namespace GlassGames.Engine;
+
+/// <summary>
+/// What the app does with ggd. Setup itself is <c>ggd setup</c>, the same engine the install script ends in and the agent
+/// command drives (src/setup.ts): this app is its third front door. It runs it with --yes --json, so the engine asks
+/// nothing, and every step that reaches outside this PC runs only when a key here gives it its own flag.
+/// </summary>
+public static class Ggd
+{
+    public static string Exe => Installer.Installed;
+
+    public static async Task<string?> VersionAsync() =>
+        File.Exists(Exe) ? Installer.Named(await Runner.RunAsync(Exe, ["--version"])) : null;
+
+    /// <summary><c>ggd setup status --json</c> for these answers (status never saves them, and runs nothing).</summary>
+    public static async Task<SetupReport> StatusAsync(IEnumerable<string> answers) =>
+        Decode(await Runner.RunAsync(Exe, ["setup", "status", "--json", .. answers]));
+
+    /// <summary>
+    /// <c>ggd setup --yes --json</c> with these answers and flags: it runs every step that is needed and that it may, and
+    /// says the rest. Each line setup prints on stderr goes to <paramref name="line"/>.
+    /// </summary>
+    public static async Task<SetupReport> RunAsync(IEnumerable<string> args, Action<string> line) =>
+        Decode(await Runner.RunAsync(Exe, ["setup", "--yes", "--json", .. args], line: line));
+
+    public static SetupReport Decode(RunResult r)
+    {
+        // The report is the JSON on stdout; a failure before it says why on stderr.
+        if (SetupReport.Parse(r.Out) is { } rep) return rep;
+        var why = r.Err.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? $"ggd setup ended with code {r.Code}";
+        throw new GgdException(why.Replace("error: ", ""));
+    }
+
+    /// <summary>Runs <c>ggd ARGS --json</c> and returns its object, or throws the command's own message.</summary>
+    public static async Task<JsonElement> CallAsync(params string[] args)
+    {
+        var r = await Runner.RunAsync(Exe, [.. args, "--json"]);
+        return ManageJson.Object(r.Code, r.Out, r.Err);
+    }
+}

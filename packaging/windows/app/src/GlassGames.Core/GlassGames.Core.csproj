@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- GlassGames Studio Manager for Windows: the data layer. No UI. Models, the ggd JSON client, the license check,
+       plain words and the view models, so it builds and tests on any machine with the .NET SDK (the Mac included).
+       Its one package is BouncyCastle (MIT), for Ed25519: .NET has none built in. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>GlassGames</RootNamespace>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The store's public key (base64url of the raw 32 bytes) licenses are checked against, baked in at build time:
+         dotnet build -p:GGLicenseKey=... (the Mac's GG_LICENSE_KEY). Empty in a development build, where
+         GG_LICENSE_PUBKEY may stand in for it. -->
+    <GGLicenseKey Condition="'$(GGLicenseKey)' == ''">$(GG_LICENSE_KEY)</GGLicenseKey>
+    <!-- The store and the site are baked in too (a security review of the Mac app: a runtime variable must not be able to
+         point a release at another store). They default to production. A test build names its own:
+         -p:GGStoreUrl=http://127.0.0.1:8795 -p:GGSiteUrl=http://127.0.0.1:4334, or -p:GGUnbaked=true bakes nothing, and
+         then GG_STORE_URL and GG_SITE_URL (and the development addresses) apply. -->
+    <GGStoreUrl Condition="'$(GGStoreUrl)' == '' and '$(GGUnbaked)' != 'true'">https://glassgames.dev</GGStoreUrl>
+    <GGSiteUrl Condition="'$(GGSiteUrl)' == '' and '$(GGUnbaked)' != 'true'">https://glassgames.dev</GGSiteUrl>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
+    <AssemblyMetadata Include="GGLicenseKey" Value="$(GGLicenseKey)" />
+    <AssemblyMetadata Include="GGStoreUrl" Value="$(GGStoreUrl)" />
+    <AssemblyMetadata Include="GGSiteUrl" Value="$(GGSiteUrl)" />
+    <InternalsVisibleTo Include="GlassGames.Core.Tests" />
+  </ItemGroup>
+</Project>

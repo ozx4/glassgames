@@ -431,6 +431,8 @@ struct GHRepo: Decodable, Identifiable, Equatable {
     let nameWithOwner: String
     let isPrivate: Bool
     let description: String?
+    /// ISO 8601: when it was last pushed to (gh's own order for "newest activity").
+    var pushedAt: String? = nil
     var id: String { nameWithOwner }
 }
 
@@ -473,11 +475,26 @@ enum GitHubCLI {
         return await Runner.run(g, ["auth", "status"]).code == 0
     }
 
-    static func repos() async -> [GHRepo] {
+    /// The person's repos, and each organization's they are in, newest activity first.
+    static func repos(orgs: [String] = []) async -> [GHRepo] {
         guard let g = path else { return [] }
-        let r = await Runner.run(g, ["repo", "list", "--limit", "200", "--json", "nameWithOwner,isPrivate,description"])
-        guard r.code == 0, let list = try? JSONDecoder().decode([GHRepo].self, from: Data(r.out.utf8)) else { return [] }
-        return list
+        let fields = "nameWithOwner,isPrivate,description,pushedAt"
+        var lists: [[GHRepo]] = []
+        for owner in [nil] + orgs.map({ Optional($0) }) {
+            let r = await Runner.run(g, ["repo", "list"] + (owner.map { [$0] } ?? []) + ["--limit", owner == nil ? "200" : "100", "--json", fields])
+            if r.code == 0, let list = try? JSONDecoder().decode([GHRepo].self, from: Data(r.out.utf8)) { lists.append(list) }
+        }
+        return merge(lists)
+    }
+
+    /// Several lists as one: none twice (by name, without case), the most recently pushed first, those never pushed last.
+    static func merge(_ lists: [[GHRepo]]) -> [GHRepo] {
+        var seen = Set<String>()
+        let all = lists.flatMap { $0 }.filter { seen.insert($0.nameWithOwner.lowercased()).inserted }
+        return all.enumerated().sorted { a, b in
+            let (x, y) = (a.element.pushedAt ?? "", b.element.pushedAt ?? "")
+            return x != y ? x > y : a.offset < b.offset
+        }.map(\.element)
     }
 
     /// Where a new repo can go: the person's own account first, then their organizations.
@@ -1235,6 +1252,80 @@ enum ManageLink: Equatable {
         switch parts {
         case [""], ["", ""], ["", "games"], ["", "games", ""]: return .home
         case let p where p.count == 3 && p[0] == "" && p[1] == "games" && validID(p[2]): return .game(p[2])
+        default: return nil
+        }
+    }
+}
+
+
+/// What can go wrong adding a game from GitHub, said plainly: gh's and git's own messages are for developers.
+enum GitHubError {
+    /// `repo` is OWNER/NAME when known. The person's own words for it: what happened and what they can do.
+    static func plain(_ message: String, repo: String? = nil) -> String {
+        let m = message.lowercased()
+        let name = repo ?? "that repo"
+        func has(_ words: String...) -> Bool { words.contains { m.contains($0) } }
+        if has("is already there", "destination path") {
+            return "There is already a different folder with that name in ~/GlassGames. Move it aside, or pick another name."
+        }
+        if has("already exists", "already on github", "name already exists", "name has already been taken") {
+            return "\(name) already exists on GitHub. Choose it from the list, or pick another name."
+        }
+        if has("not permitted to create", "not allowed to create", "forbids you", "cannot create repositor", "can't create repositor", "repository creation", "creation of repositories") {
+            return "That organization doesn't let you create repos. Ask one of its owners, or create it under your own account."
+        }
+        if has("could not resolve to a repository", "repository not found", "not found", "404", "permission denied", "403", "access denied", "write access", "must have admin rights", "remote: invalid username or password") {
+            return "You don't have access to \(name), or it doesn't exist. Check the name, or ask the owner to invite you."
+        }
+        if has("authentication", "gh auth login", "bad credentials", "401", "not logged in", "sign in") {
+            return "Your GitHub sign-in has ended. Sign in again and try again."
+        }
+        if has("could not resolve host", "network is unreachable", "timed out", "timeout", "connection refused", "connection reset", "dial tcp", "no route to host", "offline", "unable to access", "tls", "ssl") {
+            return "Couldn't reach GitHub. Check your internet connection and try again."
+        }
+        let first = message.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "something went wrong"
+        return "GitHub said: \(Manage.plain(first))"
+    }
+}
+
+/// Where a game being added comes from, and the `ggd games add` words for it.
+enum GameSource: Equatable {
+    case folder(String)
+    case newLocal
+    case github(String)
+    case newGitHub(repo: String, isPublic: Bool, description: String)
+
+    func args(name: String) -> [String] {
+        var a = ["games", "add"]
+        switch self {
+        case .folder(let p): a += ["--folder", p]
+        case .newLocal: a += ["--new"]
+        case .github(let r): a += ["--github", r]
+        case .newGitHub(let r, let pub, let d):
+            a += ["--new-github", r]
+            if pub { a += ["--public"] }
+            let desc = d.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !desc.isEmpty { a += ["--description", String(desc.prefix(350))] }
+        }
+        let n = name.trimmingCharacters(in: .whitespaces)
+        if !n.isEmpty { a += ["--name", n] }
+        return a
+    }
+
+    /// What the card says while ggd works: cloning, or making.
+    var working: String {
+        switch self {
+        case .folder: return "Adding the folder…"
+        case .newLocal: return "Starting a new workspace…"
+        case .github(let r): return "Cloning \(r) from GitHub…"
+        case .newGitHub(let r, _, _): return "Making \(r) on GitHub and starting the game…"
+        }
+    }
+
+    /// The repo this adds, for error messages.
+    var repo: String? {
+        switch self {
+        case .github(let r), .newGitHub(let r, _, _): return r
         default: return nil
         }
     }

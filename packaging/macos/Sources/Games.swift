@@ -31,9 +31,49 @@ extension ManageModel {
             editing = id
             if let a = sample("assets-\(id).json"), let list = try? Manage.decode([Manage.AssetThumb].self, a, key: "assets") { assets = list }
         }
-        if Env.process["GG_GAME_ADD"] == "1" { adding = true }
+        if let add = Env.process["GG_GAME_ADD"], !add.isEmpty { adding = true }
+        seedGitHub()
         // A snapshot of what a glassgames://manage link shows (GG_LINK=glassgames://manage/games/ID).
         if let u = Env.process["GG_LINK"].flatMap(URL.init(string:)), let l = ManageLink.parse(u) { show(l) }
+    }
+
+    /// Snapshots of the GitHub flow and the cards of games being added: GG_GH=fetching|missing|signedout|signingin|ready|create,
+    /// GG_GAME_ADD=github to open the panel on it, and GG_ADD=working|taken|access|network|org|auth for a card in progress or failed.
+    private func seedGitHub() {
+        let g = github
+        g.ghOwners = ["example", "example-studio"]
+        g.ghRepos = [
+            GHRepo(nameWithOwner: "example-studio/star-fall", isPrivate: true, description: "A small platformer about a falling star", pushedAt: "2026-12-14T09:00:00Z"),
+            GHRepo(nameWithOwner: "example/moon-harbor", isPrivate: false, description: "Co-op harbor builder", pushedAt: "2026-12-12T09:00:00Z"),
+            GHRepo(nameWithOwner: "example/sketches", isPrivate: false, description: nil, pushedAt: "2026-11-30T09:00:00Z"),
+            GHRepo(nameWithOwner: "example-studio/tiny-tactics", isPrivate: true, description: "Turn-based, 8 by 8", pushedAt: "2026-11-02T09:00:00Z"),
+        ]
+        switch Env.process["GG_GH"] ?? "ready" {
+        case "fetching": g.gh = .fetching
+        case "missing": g.gh = .missing; g.ghNote = "Couldn't download it: no network."
+        case "signedout": g.gh = .signedOut
+        case "signingin": g.gh = .signingIn; g.ghCode = "A1B2-C3D4"
+        case "create":
+            g.gh = .ready; g.creating = true; g.newRepoNameText = "ember-keep"; g.newRepoDescription = "A keep that burns"; g.newOwnerChoice = "example-studio"
+        default:
+            g.gh = .ready; g.pickedRepo = "example/moon-harbor"
+        }
+        let raw: [String: (GameSource, String)] = [
+            "taken": (.newGitHub(repo: "example/star-fall", isPublic: false, description: ""), "Couldn't make example/star-fall on GitHub: GraphQL: Name already exists on this account (createRepository)"),
+            "access": (.github("example-studio/hidden-game"), "Couldn't clone example-studio/hidden-game: remote: Repository not found."),
+            "network": (.github("example/moon-harbor"), "Couldn't clone example/moon-harbor: fatal: unable to access 'https://github.com/example/moon-harbor.git/': Could not resolve host: github.com"),
+            "org": (.newGitHub(repo: "example-studio/ember-keep", isPublic: false, description: ""), "Couldn't make example-studio/ember-keep on GitHub: GraphQL: example-studio forbids you from creating private repositories"),
+            "auth": (.github("example/moon-harbor"), "Couldn't clone example/moon-harbor: gh: To use GitHub CLI, run: gh auth login"),
+        ]
+        if let k = Env.process["GG_ADD"] {
+            if let (src, msg) = raw[k] {
+                var p = PendingGame(source: src, name: "")
+                p.failure = GitHubError.plain(msg, repo: src.repo)
+                pending = [p]
+            } else {
+                pending = [PendingGame(source: .github("example/moon-harbor"), name: "Moon Harbor")]
+            }
+        }
     }
 
     /// Reads the games; the pictures ggd hasn't drawn yet are drawn afterwards, and the cards change when they are.
@@ -105,21 +145,61 @@ extension ManageModel {
         }
     }
 
-    /// Adds a game: from a folder, as a new local workspace or from GitHub.
-    func addGame(kind: AddGameKind, value: String, name: String) async {
-        await act(.games, "add the game", key: "add-game") {
-            if fake { adding = false; return }
-            var args = ["games", "add"]
-            switch kind {
-            case .folder: args += ["--folder", value]
-            case .new: args += ["--new"]
-            case .github: args += ["--github", value]
-            }
-            let named = name.trimmingCharacters(in: .whitespaces)
-            if !named.isEmpty { args += ["--name", named] }
-            _ = try await Manage.call(args)
-            adding = false
+    /// Adds a game: from a folder, as a new local workspace or from GitHub (a repo that exists, or a new one). The panel closes
+    /// at once; a card shows ggd working (a clone can take a while) and, if it fails, why, in plain words.
+    func addGame(_ source: GameSource, name: String) async {
+        let p = PendingGame(source: source, name: name.trimmingCharacters(in: .whitespaces))
+        pending.append(p)
+        adding = false
+        github.pickedRepo = ""; github.newRepoNameText = ""; github.newRepoDescription = ""
+        errors[.games] = nil
+        await run(p)
+    }
+
+    func retry(_ p: PendingGame) async {
+        guard let i = pending.firstIndex(where: { $0.id == p.id }) else { return }
+        pending[i].failure = nil
+        await run(pending[i])
+    }
+
+    func dismiss(_ p: PendingGame) { pending.removeAll { $0.id == p.id } }
+
+    private func run(_ p: PendingGame) async {
+        if fake { return }
+        do {
+            let o = try await Manage.call(p.source.args(name: p.name))
+            pending.removeAll { $0.id == p.id }
             await refreshGames()
+            if let id = o["added"] as? String { await importGame(id) }
+        } catch {
+            if let i = pending.firstIndex(where: { $0.id == p.id }) {
+                let said = error.localizedDescription
+                pending[i].failure = p.source.repo != nil ? GitHubError.plain(said, repo: p.source.repo) : said
+            }
+        }
+    }
+
+    /// IMPORT HOOK: the game importer (`ggd games import ID --json`, branch game-import) reads a newly added game into the
+    /// studio. Until that command is merged ggd answers "Unknown: games import" and this does nothing; once it is, this is
+    /// the one place that calls it, after every successful add.
+    func importGame(_ id: String) async {
+        _ = try? await Manage.call(["games", "import", id])
+    }
+}
+
+/// A game being added: ggd is working on it, or it failed and says why.
+struct PendingGame: Identifiable, Equatable {
+    let id = UUID()
+    var source: GameSource
+    var name: String
+    var failure: String?
+
+    var title: String {
+        if !name.isEmpty { return name }
+        switch source {
+        case .github(let r), .newGitHub(let r, _, _): return String(r.split(separator: "/").last ?? "New game")
+        case .folder(let p): return (p as NSString).lastPathComponent
+        case .newLocal: return "New game"
         }
     }
 }
@@ -196,6 +276,7 @@ struct GamesSection: View {
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 16) {
                             ForEach(mm.games) { g in GameCard(game: g).id(g.id) }
+                            ForEach(mm.pending) { p in PendingCard(pending: p) }
                             AddGameCard().id("add")
                         }
                         .padding(.vertical, 6).padding(.horizontal, 10).padding(.bottom, 8)
@@ -253,6 +334,49 @@ private struct GameCard: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .raised(chosen: mm.selectedGame == game.id)
+    }
+}
+
+/// A game ggd is adding: working (cloning, making the repo), or why it didn't work, with a way to try again.
+private struct PendingCard: View {
+    @Environment(ManageModel.self) private var mm
+    var pending: PendingGame
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            GeometryReader { geo in
+                ZStack {
+                    Color(hex: 0x0d0f15)
+                    if pending.failure == nil { ProgressView().controlSize(.regular) }
+                    else { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 26)).foregroundStyle(GG.amber) }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .layoutPriority(1)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.5)).frame(height: 1) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(pending.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink).lineLimit(1)
+                if let why = pending.failure {
+                    Text(why).font(.system(size: 12)).foregroundStyle(GG.amber).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button("Try again") { Task { await mm.retry(pending) } }.buttonStyle(GraphiteKey(compact: true))
+                        Button("Dismiss") { mm.dismiss(pending) }.buttonStyle(QuietKey())
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, 6)
+                } else {
+                    Text(pending.source.working).font(.system(size: 12)).foregroundStyle(GG.ink2).lineLimit(2)
+                    Text("It shows here when it is ready.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 14)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .raised()
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -474,16 +598,15 @@ struct AddGamePanel: View {
     @Environment(ManageModel.self) private var mm
     @Environment(SetupModel.self) private var setup
     var size: CGSize
-    @State private var kind: AddGameKind = .folder
+    @State private var kind: AddGameKind = Env.process["GG_GAME_ADD"] == "github" ? .github : .folder
     @State private var folder = ""
-    @State private var github = ""
     @State private var name = ""
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let busy = mm.working.contains("add-game")
-        let ready = kind == .folder ? !folder.isEmpty : kind == .github ? github.range(of: #"^[\w.-]+/[\w.-]+$"#, options: .regularExpression) != nil : true
-        VStack(alignment: .leading, spacing: 16) {
+        let gh = mm.github
+        let ready = kind == .folder ? !folder.isEmpty : kind == .github ? gh.ready : true
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 0) { Text("Add a ").foregroundStyle(GG.ink); Text("game").foregroundStyle(GG.sage) }.font(.system(size: 22, weight: .semibold))
                 Text("The studio keeps each game's tasks, ideas, art and settings apart.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
@@ -491,38 +614,52 @@ struct AddGamePanel: View {
             Picker("From", selection: $kind) {
                 Text("A folder here").tag(AddGameKind.folder); Text("New local workspace").tag(AddGameKind.new); Text("From GitHub").tag(AddGameKind.github)
             }.pickerStyle(.segmented).labelsHidden()
-            VStack(alignment: .leading, spacing: 10) {
-                switch kind {
-                case .folder:
-                    HStack {
-                        Text(folder.isEmpty ? "No folder chosen" : folder).font(.system(size: 12.5)).foregroundStyle(folder.isEmpty ? GG.ink3 : GG.ink).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button("Choose…") { if let p = setup.chooseFolder("Choose the game's folder (a git checkout).", start: folder) { folder = p } }.buttonStyle(GraphiteKey(compact: true))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    switch kind {
+                    case .folder:
+                        HStack {
+                            Text(folder.isEmpty ? "No folder chosen" : folder).font(.system(size: 12.5)).foregroundStyle(folder.isEmpty ? GG.ink3 : GG.ink).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Choose…") { if let p = setup.chooseFolder("Choose the game's folder (a git checkout).", start: folder) { folder = p } }.buttonStyle(GraphiteKey(compact: true))
+                        }
+                        .padding(.horizontal, 12).frame(height: 40).well(radius: 9)
+                    case .new:
+                        Text("A new game folder with a first commit, in ~/GlassGames. Your agent stands it up with you.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+                    case .github:
+                        // The same GitHub flow as setup's: the tool fetched if missing, the sign-in code, then a repo to choose or make.
+                        GitHubConnectView(m: gh)
                     }
-                    .padding(.horizontal, 12).frame(height: 40).well(radius: 9)
-                case .new:
-                    Text("A new game folder with a first commit, in ~/GlassGames. Your agent stands it up with you.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
-                case .github:
-                    TextField("owner/name", text: $github).textFieldStyle(.plain).font(GG.mono).padding(.horizontal, 12).frame(height: 40).well(radius: 9)
+                    if kind != .github || gh.gh == .ready {
+                        TextField(kind == .new ? "Name (optional)" : "Name (optional: the folder's or repo's own)", text: $name).textFieldStyle(.plain).font(.system(size: 13)).padding(.horizontal, 12).frame(height: 40).well(radius: 9)
+                    }
                 }
-                TextField(kind == .new ? "Name (optional)" : "Name (optional: the folder's or repo's own)", text: $name).textFieldStyle(.plain).font(.system(size: 13)).padding(.horizontal, 12).frame(height: 40).well(radius: 9)
-            }
-            if let e = mm.errors[.games] {
-                Label(e, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12.5)).foregroundStyle(GG.amber).lineLimit(3)
+                .padding(.vertical, 2)
             }
             Spacer(minLength: 0)
             HStack(spacing: 10) {
-                Button(busy ? "Adding…" : "Add the game") { Task { await mm.addGame(kind: kind, value: kind == .folder ? folder : github, name: name) } }.buttonStyle(SilverKey()).disabled(!ready || busy)
-                Button("Cancel") { mm.adding = false }.buttonStyle(GraphiteKey())
+                Button(kind == .github && gh.creating ? "Create the repo and add the game" : "Add the game") { Task { await mm.addGame(source(), name: name) } }.buttonStyle(SilverKey()).disabled(!ready)
+                Button("Cancel") { gh.stop(); mm.adding = false }.buttonStyle(GraphiteKey())
                 Spacer()
             }
         }
         .padding(26)
-        .frame(width: min(560, size.width - 36), height: min(size.height - 36, 420), alignment: .top)
+        .frame(width: min(580, size.width - 36), height: min(size.height - 24, kind == .github ? 612 : 420), alignment: .top)
         .background { shape.fill(Color(hex: 0x17171a)) }
         .overlay { shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom)) }
         .clipShape(shape)
         .shadow(color: .black.opacity(0.55), radius: 26, y: 14)
         .frame(width: size.width, height: size.height)
+        // Choosing GitHub is the yes to fetching its tool: the check runs once the panel shows it.
+        .onDisappear { gh.stop() }
+        .task(id: kind) { if kind == .github, gh.gh == .unknown || gh.gh == .missing { await gh.checkGitHub() } }
+    }
+
+    private func source() -> GameSource {
+        switch kind {
+        case .folder: return .folder(folder)
+        case .new: return .newLocal
+        case .github: return mm.github.source
+        }
     }
 }

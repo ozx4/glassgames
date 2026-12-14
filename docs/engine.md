@@ -29,6 +29,7 @@ ggd engine register [--yes] [--json]     # register the engine's MCP server with
 - `status` says the installed version, whether the license is valid, expired or invalid (the store decides), and whether
   an update is available. `update` is the same verified path and never goes backward.
 
-Tests against a local store: `GGD_ENGINE_STORE=http://127.0.0.1:PORT` with `--test-pubkey FILE` (the PEM of the key that signed
-that store's manifest). Both are needed, the store must be a loopback address, and ggd says TEST MODE. A release install uses
-only its built-in store and key.
+A store on this computer: `GGD_ENGINE_STORE=http://127.0.0.1:PORT` (loopback http only) changes where ggd asks and nothing about what it
+trusts: the manifest must still be signed by the release key and a Mac or Windows build must still carry Drycraf's platform signature. The
+apps pass it when their own store is a local one. For tests against a manifest signed with another key, add `--test-pubkey FILE` (the PEM
+of that key): ggd says TEST MODE and doesn't require platform signatures. A release install uses only its built-in store and key.

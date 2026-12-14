@@ -48,7 +48,10 @@ export interface BundleEntry {
   file: string;
   size: number;
   sha256: string;
+  /** The executable, relative to the unpacked folder. On a Mac it is inside `app`. */
   exe: string;
+  /** macOS: the app bundle that holds the executable. A bare executable can't carry a notarization ticket; a bundle can be stapled, so it is checked offline. */
+  app?: string;
   platformSignature: "none" | "developer-id" | "authenticode";
 }
 export interface Manifest {
@@ -81,6 +84,9 @@ export function platformId(platform: NodeJS.Platform, arch: string): PlatformId 
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const APP = "ggengine.app";
+const APP_EXE = "ggengine.app/Contents/MacOS/ggengine";
+const EXES = ["ggengine", "ggengine.exe", APP_EXE];
 
 /** The signature must verify over the exact manifest text; only then is it parsed. Throws Refused. */
 export function verifyManifest(trust: Trust, envelope: unknown): Manifest {
@@ -111,9 +117,10 @@ export function verifyManifest(trust: Trust, envelope: unknown): Manifest {
   for (const [p, e] of Object.entries<any>(j.platforms)) {
     if (!["osx-arm64", "osx-x64", "win-x64", "linux-x64", "linux-arm64"].includes(p)) continue;
     const bad = typeof e?.file !== "string" || !FILE.test(e.file) || !Number.isInteger(e.size) || e.size <= 0 || e.size > 2 ** 31 || typeof e.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(e.sha256) ||
-      (e.exe !== "ggengine" && e.exe !== "ggengine.exe") || !["none", "developer-id", "authenticode"].includes(e.platformSignature);
+      !EXES.includes(e.exe) || !["none", "developer-id", "authenticode"].includes(e.platformSignature) ||
+      (e.app !== undefined && !(e.app === APP && e.exe === APP_EXE)) || (e.exe === APP_EXE && e.app !== APP);
     if (bad) throw new Refused(`REFUSED: the signed manifest's entry for ${p} is malformed. Nothing was installed.`);
-    platforms[p as PlatformId] = { file: e.file, size: e.size, sha256: e.sha256, exe: e.exe, platformSignature: e.platformSignature };
+    platforms[p as PlatformId] = { file: e.file, size: e.size, sha256: e.sha256, exe: e.exe, ...(e.app ? { app: e.app } : {}), platformSignature: e.platformSignature };
   }
   const m: Manifest = { v: 1, product: "glassgames-engine", version: j.version, issuedAt: j.issuedAt, minVersion: j.minVersion, platforms };
   if (compareVersions(m.version, m.minVersion) === -1) throw new Refused("REFUSED: the signed manifest names a version below its own minimum. Nothing was installed.");
@@ -236,11 +243,16 @@ export interface Timing {
 export const TIMING: Timing = { headersMs: 30_000, stallMs: 60_000 };
 const timing = (cfg: StoreCfg): Timing => ({ ...TIMING, ...cfg.timing });
 
-/** Production, unless GGD_ENGINE_STORE names a loopback store AND a test public key file is given: then TEST MODE. */
+/**
+ * Production by default. GGD_ENGINE_STORE names a different store, only ever a loopback http address (a store run on this
+ * computer). Alone it changes WHERE ggd asks and nothing about what it trusts: the manifest must still be signed by the release
+ * key and a Mac or Windows build must still carry Drycraf's platform signature. With --test-pubkey as well it is TEST MODE:
+ * that key replaces the release key and platform signatures are not required (announced loudly, as install.sh does).
+ */
 export function storeConfig(env: NodeJS.ProcessEnv, testPubkeyFile: string | undefined, say: (l: string) => void, read: (f: string) => string = (f) => fs.readFileSync(f, "utf8")): StoreCfg {
   const raw = env.GGD_ENGINE_STORE;
   if (!raw && !testPubkeyFile) return { base: PRODUCTION_STORE, trust: PRODUCTION, testMode: false };
-  if (!raw || !testPubkeyFile) throw new Refused("GGD_ENGINE_STORE and --test-pubkey go together, and only for tests against a local store.");
+  if (!raw) throw new Refused("--test-pubkey goes with GGD_ENGINE_STORE, and only for tests against a local store.");
   let u: URL;
   try {
     u = new URL(raw);
@@ -248,7 +260,11 @@ export function storeConfig(env: NodeJS.ProcessEnv, testPubkeyFile: string | und
     throw new Refused("GGD_ENGINE_STORE isn't a URL.");
   }
   if (u.protocol !== "http:" || !LOOPBACK.test(u.hostname) || u.username || u.password || (u.pathname !== "/" && u.pathname !== "") || u.search || u.hash) {
-    throw new Refused("GGD_ENGINE_STORE is for tests and must be a plain http://127.0.0.1:PORT address. A release install uses only its built-in store and key.");
+    throw new Refused("GGD_ENGINE_STORE is for a store on this computer and must be a plain http://127.0.0.1:PORT address. A release install uses only its built-in store.");
+  }
+  if (!testPubkeyFile) {
+    say(`Using the local store at ${u.origin}. Trust is unchanged: the manifest must be signed by the GlassGames release key.`);
+    return { base: u.origin, trust: PRODUCTION, testMode: false };
   }
   say(`WARNING: TEST MODE. Using the store at ${u.origin} and trusting the key in ${testPubkeyFile}, not the release store and key.`);
   return { base: u.origin, trust: { ...PRODUCTION, keyPem: read(testPubkeyFile), requirePlatformSignature: false }, testMode: true };
@@ -413,14 +429,15 @@ const toExec = (run: SetupRun): Exec => async (cmd, args, o) => {
 };
 
 /** The executable's own platform signature, when the manifest says it has one: update.ts's checks (Developer ID and notarization; Authenticode by Drycraf). Throws Refused. */
-export async function checkPlatformSignature(o: { entry: BundleEntry; exe: string; platform: PlatformId; trust: Trust; run: SetupRun; env: NodeJS.ProcessEnv }): Promise<void> {
+export async function checkPlatformSignature(o: { entry: BundleEntry; exe: string; app?: string; platform: PlatformId; trust: Trust; run: SetupRun; env: NodeJS.ProcessEnv }): Promise<void> {
   const need = o.trust.requirePlatformSignature && !o.platform.startsWith("linux");
   const sig = o.entry.platformSignature;
   if (need && sig === "none") throw new Refused(`REFUSED: this ${o.platform} build carries no platform signature (Developer ID or Authenticode). Nothing was installed.`);
   if (sig === "developer-id" && !o.platform.startsWith("osx")) throw new Refused("REFUSED: the manifest names a Developer ID signature for a non-Mac build. Nothing was installed.");
   if (sig === "authenticode" && o.platform !== "win-x64") throw new Refused("REFUSED: the manifest names an Authenticode signature for a non-Windows build. Nothing was installed.");
   if (sig === "none") return;
-  await platformCheck(o.trust, sig === "developer-id" ? "darwin" : "win32", toExec(o.run), o.env)(o.exe, "binary");
+  // A Mac app bundle is checked whole (deep, with Gatekeeper's verdict on its stapled ticket); a bare file by itself.
+  await platformCheck(o.trust, sig === "developer-id" ? "darwin" : "win32", toExec(o.run), o.env)(o.app ?? o.exe, o.app ? "app" : "binary");
 }
 
 // ---------- where it lives ----------
@@ -607,7 +624,7 @@ export async function installEngine(e: EngineEnv, o: InstallOpts): Promise<Resul
         const st = fs.lstatSync(exe, { throwIfNoEntry: false });
         if (!st?.isFile()) throw new Refused(`REFUSED: the bundle has no ${entry.exe}. Nothing was installed.`);
         if (e.platform !== "win32") fs.chmodSync(exe, 0o755);
-        await checkPlatformSignature({ entry, exe, platform, trust: o.cfg.trust, run: e.run, env: e.env });
+        await checkPlatformSignature({ entry, exe, ...(entry.app ? { app: path.join(into, entry.app) } : {}), platform, trust: o.cfg.trust, run: e.run, env: e.env });
         const v = await e.run(exe, ["help"], { timeoutMs: 30_000 });
         let reported: unknown;
         try {

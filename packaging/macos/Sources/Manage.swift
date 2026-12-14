@@ -107,11 +107,15 @@ final class ManageModel {
             invites.insert(fresh!, at: 0)
         }
         if fake { inviteGitHub = Env.process["GG_INVITE_GH"] ?? "" }
+        // GG_CONFIRM=1: the GitHub confirmation, drawn inline in a snapshot (an alert sheet isn't part of the window's picture).
+        if fake, Env.process["GG_CONFIRM"] == "1", let g = currentGame, let repo = g.github { confirming = GitHubConfirm(kind: .invite, user: "sam-dev", role: "dev", repo: repo, game: g.id) }
         if let s = Env.process["GG_MANAGE"].flatMap(Section.init(rawValue:)) { section = s }
     }
 
     /// The game's GitHub repo, when it is on GitHub: where a person's access comes from. Nil for a local game.
     var githubRepo: String? { currentGame?.github }
+    /// The game that repo belongs to: passed as --game, so ggd invites to exactly the repo the confirmation names.
+    var githubGame: String? { currentGame?.github == nil ? nil : currentGame?.id }
 
     /// What the host confirms before ggd sends a GitHub invite.
     struct GitHubConfirm: Identifiable, Equatable {
@@ -121,6 +125,8 @@ final class ManageModel {
         let user: String
         let role: String
         let repo: String
+        /// The game whose repo it is (ggd host invite|approve --game).
+        let game: String
         var text: String { Manage.GitHubAccess.confirmation(user: user, repo: repo, role: role) }
     }
 
@@ -180,10 +186,10 @@ final class ManageModel {
         guard let repo = githubRepo else { await makeInvite(); return }
         guard Manage.GitHubAccess.validUser(user) else { errors[.invites] = "\(user) isn't a GitHub username."; return }
         errors[.invites] = nil
-        confirming = GitHubConfirm(kind: .invite, user: user, role: inviteRole, repo: repo)
+        confirming = GitHubConfirm(kind: .invite, user: user, role: inviteRole, repo: repo, game: githubGame ?? "")
     }
 
-    func makeInvite(github: String? = nil) async {
+    func makeInvite(github: String? = nil, game: String? = nil) async {
         githubResult[.invites] = nil
         await act(.invites, "make an invite", key: "invite") {
             if fake {
@@ -191,7 +197,7 @@ final class ManageModel {
                 fresh = Manage.Invite(id: "N\(n)WXYZ", code: "R8TW-4NHC-2KPD-7VQE", line: "ggd join R8TW-4NHC-2KPD-7VQE", prompt: "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code R8TW-4NHC-2KPD-7VQE", role: inviteRole, created: Date().timeIntervalSince1970, expires: Date().timeIntervalSince1970 + 86_400, used: false,
                                       github: github.flatMap { u in githubRepo.map { Manage.GitHubAccess.Sent(user: u, repo: $0, permission: Manage.GitHubAccess.permission(inviteRole)) } })
             } else {
-                fresh = try Manage.decode(Manage.Invite.self, try await Manage.call(["host", "invite", inviteRole] + (github.map { ["--github", $0] } ?? [])), key: "invite")
+                fresh = try Manage.decode(Manage.Invite.self, try await Manage.call(["host", "invite", inviteRole] + Manage.GitHubAccess.flags(user: github, game: game)), key: "invite")
             }
             if github != nil { githubResult[.invites] = Manage.GitHubAccess.note(sent: fresh?.github, note: fresh?.githubNote); inviteGitHub = "" }
             if let f = fresh { invites.removeAll { $0.id == f.id }; invites.insert(f, at: 0) }
@@ -213,15 +219,15 @@ final class ManageModel {
         guard !user.isEmpty, !r.isMachine, let repo = githubRepo else { await approve(r); return }
         guard Manage.GitHubAccess.validUser(user) else { errors[.requests] = "\(user) isn't a GitHub username."; return }
         errors[.requests] = nil
-        confirming = GitHubConfirm(kind: .approve(r.id), user: user, role: requestRoles[r.id] ?? "dev", repo: repo)
+        confirming = GitHubConfirm(kind: .approve(r.id), user: user, role: requestRoles[r.id] ?? "dev", repo: repo, game: githubGame ?? "")
     }
 
-    func approve(_ r: Manage.Request, github: String? = nil) async {
+    func approve(_ r: Manage.Request, github: String? = nil, game: String? = nil) async {
         let role = requestRoles[r.id] ?? "dev"
         githubResult[.requests] = nil
         await act(.requests, "approve", key: "request-\(r.id)") {
             if !fake {
-                let o = try await Manage.call(["host", "approve", r.id, "--role", role] + (github.map { ["--github", $0] } ?? []))
+                let o = try await Manage.call(["host", "approve", r.id, "--role", role] + Manage.GitHubAccess.flags(user: github, game: game))
                 if github != nil, let a = o["approved"] as? [String: Any] {
                     let sent = (a["github"] as? [String: Any]).flatMap { try? JSONDecoder().decode(Manage.GitHubAccess.Sent.self, from: JSONSerialization.data(withJSONObject: $0)) }
                     githubResult[.requests] = Manage.GitHubAccess.note(sent: sent, note: a["githubNote"] as? String)
@@ -238,8 +244,8 @@ final class ManageModel {
     func confirmGitHub(_ c: GitHubConfirm) async {
         confirming = nil
         switch c.kind {
-        case .invite: await makeInvite(github: c.user)
-        case .approve(let id): if let r = requests.first(where: { $0.id == id }) { await approve(r, github: c.user) }
+        case .invite: await makeInvite(github: c.user, game: c.game)
+        case .approve(let id): if let r = requests.first(where: { $0.id == id }) { await approve(r, github: c.user, game: c.game) }
         }
     }
 
@@ -385,6 +391,17 @@ struct ManageView: View {
             Button("Invite on GitHub") { Task { await mm.confirmGitHub(c) } }
             Button("Cancel", role: .cancel) {}
         } message: { c in Text(c.text) }
+        .overlay {
+            if Snapshot.active, let c = mm.confirming {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Invite on GitHub?").font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink)
+                    Text(c.text).font(.system(size: 12.5)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
+                    Text("ggd host invite \(c.role) \(Manage.GitHubAccess.flags(user: c.user, game: c.game).joined(separator: " "))").font(GG.mono).foregroundStyle(GG.ink3)
+                    HStack { Spacer(); Text("Cancel").foregroundStyle(GG.ink2); Text("Invite on GitHub").foregroundStyle(GG.sage) }.font(.system(size: 12.5, weight: .medium))
+                }
+                .padding(18).frame(width: 420).raised()
+            }
+        }
         .onAppear { if let l = ManageNav.shared.take() { mm.show(l) } }
         .onChange(of: ManageNav.shared.surface) { _, _ in if let l = ManageNav.shared.take() { mm.show(l) } }
         .frame(width: 936, height: 640)

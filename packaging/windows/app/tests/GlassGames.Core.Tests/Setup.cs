@@ -41,6 +41,9 @@ internal static class Setup
         T.Check(SetupStop.CardText(null, "ggd was copied but doesn't run.") == "ggd was copied but doesn't run." && SetupStop.CardText(Rep(true, St("agent", "needed", "optional", optional: true)), "boom") == "boom", "with nothing holding setup, the error's own words");
         var noisy = SetupReport.Parse("noise {not json}\n{\"mode\":\"host\",\"complete\":true,\"steps\":[{\"id\":\"agent\",\"title\":\"A\",\"status\":\"needed\",\"detail\":\"x {braces}\",\"outward\":true,\"optional\":true}],\"urls\":[]}\ntrailing } text");
         T.Check(noisy is { Complete: true } && noisy.Steps[0].Optional, "a report is found among stray lines, braces in strings and all; the optional flag reads");
+        const string ra = """{"mode":"host","complete":false,"steps":[],"urls":[]}""", rb = """{"mode":"host","complete":true,"steps":[],"urls":[]}""";
+        T.Check(SetupReport.Parse($"stray {{ brace\n{rb}\n") is { Complete: true }, "a stray open brace in noise doesn't hide the report");
+        T.Check(SetupReport.Parse($"{ra}\nnoise\n{rb}\n") is { Complete: true } && SetupReport.Parse(new string('{', 20_000)) is null, "with two reports the last one is the answer, and unbalanced braces read in one pass");
 
         // Host setup passes only the game: the coding agent is optional and consent-gated, so no flag for it.
         var hostSetup = new SetupModel(AppSettings.Memory());

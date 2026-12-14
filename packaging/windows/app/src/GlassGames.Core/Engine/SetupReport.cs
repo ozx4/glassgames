@@ -53,17 +53,33 @@ public sealed record SetupReport(string? Mode, bool Complete, IReadOnlyList<Setu
     /// <summary>The report is the JSON object on stdout, from its first brace; null when there isn't one that reads.</summary>
     public static SetupReport? Parse(string stdout)
     {
-        // The first object that reads as a report: noise before it, or text after it, doesn't hide it.
-        for (var start = stdout.IndexOf('{'); start >= 0; start = stdout.IndexOf('{', start + 1))
-            if (ParseAt(stdout, start) is { } r) return r;
-        return null;
+        // The last object that reads as a report (it is the last thing setup prints): noise before or after it doesn't hide
+        // it. A report starts at the beginning of a line (setup prints it indented under one), so a stray brace mid-line in noise doesn't swallow it. One pass over the text; each top-level object is read once, when its closing brace is found.
+        SetupReport? best = null;
+        int depth = 0, open = -1;
+        bool inString = false, escaped = false;
+        for (var i = 0; i < stdout.Length; i++)
+        {
+            var c = stdout[i];
+            if (inString)
+            {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') { if (depth > 0) inString = true; }
+            else if (c == '{') { if (depth > 0) depth++; else if (i == 0 || stdout[i - 1] == '\n') { depth = 1; open = i; } }
+            else if (c == '}' && depth > 0 && --depth == 0 && ParseAt(stdout[open..(i + 1)]) is { } r) best = r;
+        }
+        return best;
     }
 
-    private static SetupReport? ParseAt(string stdout, int start)
+    private static SetupReport? ParseAt(string json)
     {
         try
         {
-            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(stdout[start..]), new JsonReaderOptions { AllowTrailingCommas = true });
+            var reader = new Utf8JsonReader(System.Text.Encoding.UTF8.GetBytes(json), new JsonReaderOptions { AllowTrailingCommas = true });
             using var doc = JsonDocument.ParseValue(ref reader);
             var o = doc.RootElement;
             if (o.ValueKind != JsonValueKind.Object || !o.TryGetProperty("complete", out var c) || c.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;

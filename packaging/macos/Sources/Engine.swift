@@ -230,34 +230,33 @@ enum Engine {
         try decode(await Runner.run(ggd, ["setup", "--yes", "--json"] + args, line: line))
     }
 
-    /// The first complete JSON object in the text that decodes as a setup report: noise before it or after it (a stray line
-    /// on stdout) doesn't hide the report. Braces inside strings don't count.
-    static func firstObject(in text: String) -> String? {
+    /// The last complete JSON object in the text that decodes as a setup report (the report is the last thing setup prints):
+    /// noise before or after it doesn't hide it. A report starts at the beginning of a line, so a stray brace mid-line in noise doesn't swallow it. One pass over the text, braces inside strings don't count, and each
+    /// candidate is decoded once, only when its closing brace is found.
+    static func lastObject(in text: String) -> String? {
         let chars = Array(text)
-        var from = 0
-        while let open = chars[from...].firstIndex(of: "{") {
-            var depth = 0, inString = false, escaped = false
-            for i in open..<chars.count {
-                let c = chars[i]
-                if inString {
-                    if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
-                } else if c == "\"" { inString = true } else if c == "{" { depth += 1 } else if c == "}" {
-                    depth -= 1
-                    if depth == 0 {
-                        let candidate = String(chars[open...i])
-                        if (try? JSONDecoder().decode(SetupReport.self, from: Data(candidate.utf8))) != nil { return candidate }
-                        break
-                    }
+        var best: String?
+        var starts: [Int] = []
+        var inString = false, escaped = false
+        for (i, c) in chars.enumerated() {
+            if inString {
+                if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
+                continue
+            }
+            if c == "\"" { if !starts.isEmpty { inString = true } } else if c == "{" { if !starts.isEmpty || i == 0 || chars[i - 1] == "\n" { starts.append(i) } } else if c == "}", let open = starts.popLast() {
+                // A top-level object closed: it is the report if it decodes (a nested one inside it is not a candidate).
+                if starts.isEmpty {
+                    let candidate = String(chars[open...i])
+                    if (try? JSONDecoder().decode(SetupReport.self, from: Data(candidate.utf8))) != nil { best = candidate }
                 }
             }
-            from = open + 1
         }
-        return nil
+        return best
     }
 
     private static func decode(_ r: RunResult) throws -> SetupReport {
         // The report is the JSON on stdout; a failure before it says why on stderr.
-        if let json = firstObject(in: r.out), let rep = try? JSONDecoder().decode(SetupReport.self, from: Data(json.utf8)) { return rep }
+        if let json = lastObject(in: r.out), let rep = try? JSONDecoder().decode(SetupReport.self, from: Data(json.utf8)) { return rep }
         let why = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? "ggd setup ended with code \(r.code)"
         throw EngineError.failed(why.replacingOccurrences(of: "error: ", with: ""))
     }
@@ -566,7 +565,7 @@ enum GitHubCLI {
         var seen = Set<String>()
         return (me.split(separator: "\n") + orgs.split(separator: "\n"))
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.range(of: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", options: .regularExpression) != nil && seen.insert($0.lowercased()).inserted }
+            .filter { $0.range(of: "^(?=.{1,39}$)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", options: .regularExpression) != nil && seen.insert($0.lowercased()).inserted }
     }
 
     /// `gh auth login --web`: it waits for Enter before it opens the browser, so Enter is written to its stdin.
@@ -645,8 +644,14 @@ enum Manage {
     enum GitHubAccess {
         struct Sent: Decodable, Equatable { let user: String; let repo: String; let permission: String }
 
-        /// GitHub's own rule for a username (src/github_invite.ts, GH_USER): letters, digits, dashes, 1 to 39, no leading dash.
-        static func validUser(_ u: String) -> Bool { u.range(of: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", options: .regularExpression) != nil }
+        /// GitHub's own rule for a username (src/github_invite.ts, GH_USER): letters, digits and single dashes, 1 to 39, none leading, trailing or doubled.
+        static func validUser(_ u: String) -> Bool { u.range(of: "^(?=.{1,39}$)[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", options: .regularExpression) != nil }
+
+        /// The flags that send it: the user and the game whose repo the confirmation named, so ggd invites to that repo and no other.
+        static func flags(user: String?, game: String?) -> [String] {
+            guard let user else { return [] }
+            return ["--github", user] + (game.flatMap { $0.isEmpty ? nil : ["--game", $0] } ?? [])
+        }
 
         static func permission(_ role: String) -> String { role == "viewer" ? "pull" : "push" }
 

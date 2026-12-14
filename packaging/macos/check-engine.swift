@@ -140,12 +140,17 @@ struct CheckEngine {
         // The report, with noise around it on stdout, still reads; the optional flag comes from ggd.
         do {
             let json = #"{"mode":"host","complete":true,"steps":[{"id":"agent","title":"A","status":"needed","detail":"x {braces}","outward":true,"optional":true}],"urls":[]}"#
-            let r = Engine.firstObject(in: "noise {not json}\n\(json)\ntrailing } text").flatMap { try? JSONDecoder().decode(SetupReport.self, from: Data($0.utf8)) }
+            let r = Engine.lastObject(in: "noise {not json}\n\(json)\ntrailing } text").flatMap { try? JSONDecoder().decode(SetupReport.self, from: Data($0.utf8)) }
             check(r?.complete == true && r?.steps.first?.isOptional == true, "a report is found among stray lines, braces in strings and all")
-            check(Engine.firstObject(in: "no json here") == nil, "no report in plain text")
+            check(Engine.lastObject(in: "no json here") == nil, "no report in plain text")
+            check(Engine.lastObject(in: "stray { brace in noise\n\(json)\n") != nil, "a stray open brace in noise doesn't hide the report")
+            let a = #"{"mode":"host","complete":false,"steps":[],"urls":[]}"#, b = #"{"mode":"host","complete":true,"steps":[],"urls":[]}"#
+            check(Engine.lastObject(in: "\(a)\nnoise\n\(b)\n").flatMap { try? JSONDecoder().decode(SetupReport.self, from: Data($0.utf8)) }?.complete == true, "with two reports, the last one is the answer")
+            check(Engine.lastObject(in: String(repeating: "{ ", count: 20_000)) == nil, "unbalanced braces read in one pass")
         }
         // GitHub access for a person: GitHub's username rule, push for a dev and pull for a viewer.
-        check(Manage.GitHubAccess.validUser("sam-dev") && Manage.GitHubAccess.validUser("a") && !Manage.GitHubAccess.validUser("-sam") && !Manage.GitHubAccess.validUser("sam dev") && !Manage.GitHubAccess.validUser("") && !Manage.GitHubAccess.validUser(String(repeating: "a", count: 40)), "a GitHub username is checked as GitHub's own rule")
+        check(Manage.GitHubAccess.validUser("sam-dev") && Manage.GitHubAccess.validUser("a") && !Manage.GitHubAccess.validUser("-sam") && !Manage.GitHubAccess.validUser("sam dev") && !Manage.GitHubAccess.validUser("sam--dev") && !Manage.GitHubAccess.validUser("sam-") && !Manage.GitHubAccess.validUser("") && !Manage.GitHubAccess.validUser(String(repeating: "a", count: 40)), "a GitHub username is checked as GitHub's own rule")
+        check(Manage.GitHubAccess.flags(user: "sam-dev", game: "beta") == ["--github", "sam-dev", "--game", "beta"] && Manage.GitHubAccess.flags(user: nil, game: "beta").isEmpty && Manage.GitHubAccess.flags(user: "sam-dev", game: nil) == ["--github", "sam-dev"], "the app passes the game whose repo the alert names")
         check(Manage.GitHubAccess.permission("dev") == "push" && Manage.GitHubAccess.permission("viewer") == "pull", "dev gets push, viewer gets pull")
         check(Manage.GitHubAccess.confirmation(user: "sam-dev", repo: "example/my-game", role: "viewer").contains("pull access") && Manage.GitHubAccess.confirmation(user: "sam-dev", repo: "example/my-game", role: "dev").contains("push access"), "the confirmation names the permission")
         check(Manage.GitHubAccess.note(sent: .init(user: "sam-dev", repo: "example/my-game", permission: "push"), note: nil)?.hasPrefix("Invited sam-dev to example/my-game") == true && Manage.GitHubAccess.note(sent: nil, note: "GitHub refused") == "GitHub refused", "what happened to the GitHub invite is said plainly")

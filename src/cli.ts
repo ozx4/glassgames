@@ -47,6 +47,7 @@
 //   ggd save [MESSAGE] [--dir PATH]                      keep what you changed in the game folder (no git needed)
 //   ggd sync [--mine F|--theirs F] [--dir PATH]          save, bring in everyone's saves, share yours (the studio or GitHub)
 //   ggd changes [--dir PATH]                             what changed since your last save, and what isn't shared yet
+//   ggd engine install|status|update|remove|register [--license-file F] [--yes] [--mcp] [--json]   the GlassGames Engine, for your license
 //   ggd history [N] [--dir PATH]                         the last saves: when, whose, what
 //   ggd --version
 //
@@ -82,7 +83,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start", "mcp"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -265,6 +266,11 @@ export async function main(argv: string[]): Promise<number> {
     if (!Number.isInteger(n) || n < 1) throw new Error("ggd history [N]: how many saves to show");
     console.log(await g.history(dir, n));
     return 0;
+  }
+  // `ggd engine ...`: license-checked delivery of the GlassGames Engine (src/engine_install.ts).
+  if (cmd === "engine") {
+    const { engineCommand } = await import("./engine_cmd.ts");
+    return engineCommand(pos, opt);
   }
   if (cmd === "deps") {
     const d = await import("./deps.ts");

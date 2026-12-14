@@ -153,9 +153,9 @@ export function chooseGame(cfg: HubConfig, wanted: string | undefined, settingsF
 
 // ---------- editing hub.json ----------
 
-type Raw = Record<string, unknown> & { games?: Record<string, unknown>[]; sources?: Record<string, unknown>[]; project?: Record<string, unknown>; github?: string };
+export type Raw = Record<string, unknown> & { games?: Record<string, unknown>[]; sources?: Record<string, unknown>[]; project?: Record<string, unknown>; github?: string };
 
-function readRaw(file: string): Raw {
+export function readRaw(file: string): Raw {
   let raw: unknown;
   try {
     raw = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -167,7 +167,7 @@ function readRaw(file: string): Raw {
 }
 
 /** Checked with the same parser every command uses, then written (it names people: 0600). */
-function writeRaw(file: string, raw: Raw): void {
+export function writeRaw(file: string, raw: Raw): void {
   parseConfig(raw, path.dirname(file));
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 });
@@ -228,6 +228,37 @@ export function addGame(file: string, a: AddGame): Game {
   raw.games = [...games, entry];
   writeRaw(file, raw);
   return gamesOf(parseConfig(raw, path.dirname(file))).find((g) => g.id === id)!;
+}
+
+/**
+ * Give a game its own art command (`ggd games asset-command GAME "CMD {repo}"`). It replaces the source the importer made
+ * (the built-in scanner) and any source the game had before; the new one is the person's, so a re-import leaves it alone.
+ */
+export function setAssetCommand(file: string, key: string, command: string[]): { game: Game; source: string } {
+  if (!command.length) throw new Error("the command is empty");
+  const raw = readRaw(file);
+  const cfg = parseConfig(raw, path.dirname(file));
+  const g = findGame(gamesOf(cfg), key);
+  if (!g.repo) throw new Error(`${g.name} has no folder, so there is nothing to run the command on`);
+  const sources = (raw.sources ??= []);
+  const ids = new Set(sources.map((s) => String(s.id)));
+  const drop = new Set(g.sources);
+  let sid = `${g.id.slice(0, 33)}-art`;
+  for (let n = 2; ids.has(sid) && !drop.has(sid); n++) sid = `${g.id.slice(0, 33)}-art-${n}`;
+  raw.sources = sources.filter((s) => !drop.has(String(s.id)) || String(s.id) === sid);
+  const existing = raw.sources.find((s) => s.id === sid);
+  if (existing) Object.assign(existing, { name: g.name, repo: g.repo, command });
+  else raw.sources.push({ id: sid, name: g.name, repo: g.repo, command });
+  if (Array.isArray(raw.games) && raw.games.length) {
+    for (const entry of raw.games) if (entry.id === g.id) entry.sources = [sid];
+  }
+  // Other games that shared a dropped source keep it.
+  if (Array.isArray(raw.games)) {
+    const stillUsed = new Set(raw.games.flatMap((e) => (Array.isArray(e.sources) ? (e.sources as string[]) : [])));
+    raw.sources = raw.sources.filter((s) => !drop.has(String(s.id)) || stillUsed.has(String(s.id)) || String(s.id) === sid);
+  }
+  writeRaw(file, raw);
+  return { game: findGame(gamesOf(parseConfig(raw, path.dirname(file))), g.id), source: sid };
 }
 
 /** Take a game out of hub.json (its folder and its personal settings stay). A studio keeps at least one game. */

@@ -736,6 +736,7 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
       }
       writeHubJson(c.configFile, a);
       say(`Wrote ${c.configFile}`);
+      await (await import("./import/hook.ts")).importForSetup(c.configFile, d.run, say);
       return;
     }
     case "service": {

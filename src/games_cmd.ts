@@ -9,6 +9,8 @@
 //   ggd games hero GAME ASSET|none [--json]              the asset or scene its thumbnail shows
 //   ggd games thumb [GAME] [--refresh] [--json]          draw the thumbnail again when the art changed (every game when none is named)
 //   ggd games assets GAME [--json]                       the game's assets as small pictures, to choose a hero from
+//   ggd games import [GAME] [--dry-run] [--offline] [--screenshot] [--json]   fill the studio from what the game's repo already has: info, assets, tasks, phases (never overwrites yours)
+//   ggd games asset-command GAME CMD...                  the game's own art command (replaces the built-in scanner's source); "{repo}" in CMD is the repo's path
 //
 // GAME is an id, a name, a GitHub repo or a folder name. Settings are yours alone, kept on this computer.
 import { execFile } from "node:child_process";
@@ -18,7 +20,7 @@ import { promisify } from "node:util";
 import type { Loaded } from "./core/load.ts";
 import { findAsset } from "./core/shot.ts";
 import { loadConfig, type HubConfig } from "./config.ts";
-import { addGame, effectiveSettings, findGame, gamesOf, GAME_KEYS, lastGame, loadGameSettings, removeGame, renameGame, setGameSetting, withGame, type Game } from "./games.ts";
+import { addGame, setAssetCommand, effectiveSettings, findGame, gamesOf, GAME_KEYS, lastGame, loadGameSettings, removeGame, renameGame, setGameSetting, withGame, type Game } from "./games.ts";
 import { assetThumbs, ensureThumb, thumbNow, type Thumb } from "./game_thumb.ts";
 import { splitCommand } from "./init.ts";
 import { gitBin } from "./save.ts";
@@ -42,6 +44,8 @@ export interface GamesDeps {
   /** The studio is being hosted from this computer. */
   hosting?: () => boolean;
   now?: () => number;
+  /** GitHub through gh, for the import (tests pass a fake). */
+  gh?: import("./import/data.ts").GhRun;
   /** `ggd games open`, given the game's id: the workspace opened on it. */
   open?: (id: string) => Promise<number>;
 }
@@ -55,6 +59,9 @@ export interface GameOptions {
   name?: string;
   assetCommand?: string;
   all?: boolean;
+  offline?: boolean;
+  dryRun?: boolean;
+  screenshot?: boolean;
 }
 
 /** When the game's repo last changed (ms): its newest commit, else the folder's own time; undefined when it has no folder. */
@@ -162,9 +169,30 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
     const name = o.name?.trim() || (github ? github.split("/")[1] : path.basename(repo));
     const cmd = o.assetCommand ? splitCommand(o.assetCommand) : undefined;
     const added = addGame(d.config, { name, repo, ...(github ? { github } : {}), ...(cmd ? { assetCommand: cmd } : {}) });
+    // A game that already exists: fill the studio from what its repo has (src/import). Quiet; ggd games import says more.
+    if (!cmd && !o.newGame) await (await import("./import/index.ts")).autoImport(d.config, added.id, { gh: d.gh });
     const hint = d.hosting?.() ? "The shared studio mirrors it after ggd host up runs again." : undefined;
     if (o.json) json({ added: added.id, name: added.name, repo: added.repo ?? null, github: added.github ?? null, ...(hint ? { hint } : {}) });
     else say(`Added ${added.name} (${added.id}): ${added.github ?? added.repo}${hint ? `\n${hint}` : ""}`);
+    return 0;
+  }
+
+  if (sub === "import") {
+    const { importGame, describeReport } = await import("./import/index.ts");
+    const target = pos[0] ? findGame(games, pos[0]) : lastGame(games, file);
+    const report = await importGame({ config: d.config, game: target.id, offline: o.offline === true, dryRun: o.dryRun === true, screenshot: o.screenshot === true }, { gh: d.gh });
+    if (o.json) json(report);
+    else for (const l of describeReport(report)) say(l);
+    return 0;
+  }
+
+  if (sub === "asset-command") {
+    const g = one();
+    pos.shift();
+    const words = pos.length === 1 ? splitCommand(pos[0]) : pos;
+    const r = setAssetCommand(d.config, g.id, words);
+    if (o.json) json({ game: r.game.id, source: r.source, command: words });
+    else say(`${r.game.name}: art command set (source ${r.source}). Open the studio's Assets tab, or run ggd games assets ${r.game.id}.`);
     return 0;
   }
 

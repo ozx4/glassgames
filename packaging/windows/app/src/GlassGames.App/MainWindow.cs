@@ -48,6 +48,9 @@ internal sealed class MainWindow : Window
         _root.Children.Add(_host);
         _purchase.Element.Margin = new Thickness(217, 32, 0, 0);
         _root.Children.Add(_purchase.Element);
+        var overlay = new Grid { IsHitTestVisible = false };
+        _root.Children.Add(overlay);
+        EngineFoot.Overlay = overlay;
         _root.Children.Add(drag);
         _root.RequestedTheme = ElementTheme.Dark;
         Content = _root;

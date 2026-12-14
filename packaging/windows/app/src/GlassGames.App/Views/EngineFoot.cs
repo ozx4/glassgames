@@ -17,12 +17,16 @@ namespace GlassGames.App;
 internal sealed class EngineFoot(UpgradeModel um)
 {
     private DispatcherTimer? _timer;
+
+    /// <summary>A snapshot can't draw a flyout, so the pitch and the badge's status are drawn here, over the whole window.</summary>
+    public static Grid? Overlay { get; set; }
     private DateTimeOffset? _unlockT0;
 
     public FrameworkElement Build()
     {
         _timer?.Stop();
         _timer = null;
+        Overlay?.Children.Clear();
         if (um.Unlocking is null) _unlockT0 = null; else _unlockT0 ??= DateTimeOffset.UtcNow;
         var s = new StackPanel { Spacing = 7 };
         if (um.Member is not null) s.Children.Add(Badge("Member", false));
@@ -108,9 +112,8 @@ internal sealed class EngineFoot(UpgradeModel um)
             {
                 card.VerticalAlignment = VerticalAlignment.Bottom;
                 card.HorizontalAlignment = HorizontalAlignment.Left;
-                card.Margin = new Thickness(0, 0, 0, 46);
-                Canvas.SetZIndex(card, 10);
-                host.Children.Add(card);
+                card.Margin = new Thickness(12, 0, 0, 90);
+                Overlay?.Children.Add(card);
             }
             else
             {
@@ -179,8 +182,8 @@ internal sealed class EngineFoot(UpgradeModel um)
             {
                 card.VerticalAlignment = VerticalAlignment.Bottom;
                 card.HorizontalAlignment = HorizontalAlignment.Left;
-                card.Margin = new Thickness(0, 0, 0, 46);
-                host.Children.Add(card);
+                card.Margin = new Thickness(12, 0, 0, 60);
+                Overlay?.Children.Add(card);
             }
             else
             {

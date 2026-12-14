@@ -35,6 +35,12 @@ internal sealed class PurchaseHost
         _root.Children.Add(_dim);
         _root.Children.Add(_panel);
         _root.SizeChanged += (_, _) => { if (_shown) Fit(false); };
+        // A web view's folder a quit left behind (the browser still held it) goes at the next start.
+        _ = Task.Run(() =>
+        {
+            foreach (var d in Directory.EnumerateDirectories(Path.GetTempPath(), "GlassGames-web-*"))
+                try { if (DateTime.UtcNow - Directory.GetCreationTimeUtc(d) > TimeSpan.FromMinutes(2)) Directory.Delete(d, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        });
     }
 
     public FrameworkElement Element => _root;
@@ -278,7 +284,7 @@ internal sealed class PurchaseHost
     private FrameworkElement Checkout(Plan plan, int token)
     {
         var host = new Grid { Background = G.WellFill };
-        if (Mode.Snapshot)
+        if (Mode.Snapshot && GgEnv.Get("GG_WEB_PROBE") != "1")
         {
             // A picture loads nothing from the network: a placeholder stands where the page would be.
             var s = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -334,28 +340,32 @@ internal sealed class PurchaseHost
             // The main frame stays on the site and Stripe's domains; a link out of the page opens in the browser.
             core.NavigationStarting += (_, e) =>
             {
-                if (StoreLink.AllowsNavigation(e.Uri, site, mainFrame: true)) return;
+                if (StoreLink.AllowsNavigation(e.Uri, site, mainFrame: true)) { Probe($"main frame allowed {e.Uri}"); return; }
+                Probe($"main frame blocked {e.Uri}");
                 e.Cancel = true;
                 if (e.IsUserInitiated) Opener.Url(e.Uri);
             };
             // A frame the page makes (3-D Secure, a bank) may load any https page.
             core.FrameNavigationStarting += (_, e) =>
             {
+                Probe($"subframe {(StoreLink.AllowsNavigation(e.Uri, site, mainFrame: false) ? "allowed" : "blocked")} {e.Uri}");
                 if (!StoreLink.AllowsNavigation(e.Uri, site, mainFrame: false)) e.Cancel = true;
             };
             core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
+                Probe($"new window refused {e.Uri} (user initiated: {e.IsUserInitiated})");
                 if (e.IsUserInitiated) Opener.Url(e.Uri);
             };
-            core.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
+            core.DownloadStarting += (_, e) => { Probe("download refused"); e.Cancel = true; e.Handled = true; };
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             // Only the top-level document's message counts (no frame is registered for messages), from the site's origin,
             // with the exact shape.
             core.WebMessageReceived += (sender, e) =>
             {
-                if (done || !StoreLink.SameOrigin(core.Source, site)) return;
-                if (StoreLink.Completion(e.WebMessageAsJson, e.Source, site, plan.Id()) is not { } c) return;
+                if (done || !StoreLink.SameOrigin(core.Source, site)) { Probe("message ignored: not the site's top-level page"); return; }
+                if (StoreLink.Completion(e.WebMessageAsJson, e.Source, site, plan.Id()) is not { } c) { Probe($"message refused: {e.WebMessageAsJson}"); return; }
+                Probe($"message accepted: {c.SessionId} {c.Plan}");
                 done = true;
                 _ = _um.CompletedAsync(c, token);
             };
@@ -372,6 +382,12 @@ internal sealed class PurchaseHost
                 ? "the Microsoft Edge WebView2 runtime isn't installed" : e.Message.Trim();
             _um.CheckoutFailed(why.Length > 0 ? char.ToLowerInvariant(why[0]) + why[1..] : why, token);
         }
+    }
+
+    /// <summary>A snapshot run with GG_WEB_PROBE=1 loads the real page and says on stderr what the guards did (a development check, never in a release's use).</summary>
+    private static void Probe(string what)
+    {
+        if (Mode.Snapshot && GgEnv.Get("GG_WEB_PROBE") == "1") Console.Error.WriteLine("probe: " + what);
     }
 
     private void DisposeWeb()

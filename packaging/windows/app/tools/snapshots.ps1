@@ -13,6 +13,7 @@ param(
   [string]$Set = 'all'
 )
 $ErrorActionPreference = 'Continue'
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # -File passes a comma list as one string
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 $setup = [ordered]@{

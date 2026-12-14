@@ -21,7 +21,7 @@ internal sealed class SetupView
     public FrameworkElement Build()
     {
         _continue = null; _joinTable = null; _folder = null;
-        var root = new Grid { MaxWidth = 620, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Stretch };
+        var root = new Grid { MaxWidth = 620, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch };
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -34,7 +34,7 @@ internal sealed class SetupView
             SetupModel.Step.Run => Run(),
             _ => new Grid(),
         };
-        root.Children.Add(body);
+        root.Children.Add(_m.CurrentStep == SetupModel.Step.Run ? new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } : body);
         if (_m.Failure is { } f && _m.CurrentStep != SetupModel.Step.Run)
         {
             var w = Parts.Warn(f);
@@ -272,7 +272,7 @@ internal sealed class SetupView
             }, G.KeyKind.Compact);
             var label = G.Text("Clone into", 12.5, G.Ink2, semibold: true);
             label.VerticalAlignment = VerticalAlignment.Center;
-            var row = Parts.Cols("20 76 * auto", G.Icon("", 14, G.Ink3), label, path, choose);
+            var row = Parts.Cols("32 76 * auto", G.Icon("", 14, G.Ink3), label, path, choose);
             row.Margin = new Thickness(14, 10, 14, 10);
             rows.Children.Add(row);
         }

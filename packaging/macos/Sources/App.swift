@@ -62,7 +62,10 @@ struct AppRoot: View {
                 SetupView()
             }
         }
-        // An overlay takes the window's size from what is under it, so the cover never changes the window's.
+        // The app fades up and settles behind the animation; under it, the plain ground.
+        .modifier(IntroDestination(player: intro, ready: !m.launching))
+        .background { if intro.playing { SceneGround() } }
+        // An overlay takes the window's size from what is under it, so the animation never changes the window's.
         .overlay {
             if intro.playing {
                 IntroOverlay(player: intro, ready: !m.launching, welcome: !m.home && m.step == .welcome)

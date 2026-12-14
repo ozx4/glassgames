@@ -33,7 +33,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/
 echo "== the pictures (from assets/emblem/mark-sage.svg)"
 swift "$here/render-art.swift" "$work/art" >/dev/null
 iconutil -c icns "$work/art/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
-cp "$work/art/mark.png" "$work/art/hat.png" "$work/art/chevron.png" "$work/art/cursor.png" "$app/Contents/Resources/"
+cp "$work/art/mark.png" "$app/Contents/Resources/mark.png"
 cp "$here/Resources/fonts/"* "$app/Contents/Resources/fonts/"
 
 echo "== the app ($target)"

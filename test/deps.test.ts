@@ -261,11 +261,18 @@ test("Gemini CLI: a pinned Node, then npm into a folder GlassGames owns, never g
   const run = f.runs[0];
   assert.match(run.cmd, /node-v24\/bin\/node$/);
   assert.ok(run.args.includes("--prefix") && run.args.includes(`@google/gemini-cli@${GEMINI_VERSION}`));
+  assert.ok(run.args.includes("--ignore-scripts"), "no install scripts run");
+  assert.equal(run.args[run.args.indexOf("--registry") + 1], "https://registry.npmjs.org", "the public registry, by name");
   assert.ok(!run.args.includes("-g") && !run.args.includes("--global") && !run.args.includes("--location=global"));
   assert.equal(run.args[run.args.indexOf("--prefix") + 1], path.join(f.e.home, ".glassgames", "agents", "gemini"));
   const env = (f as unknown as { env: Record<string, string> }).env;
   assert.equal(env.npm_config_cache, path.join(f.e.home, ".glassgames", "agents", "npm-cache"), "its own npm cache, not the person's");
   assert.ok(env.PATH.startsWith(path.dirname(run.cmd)), "its own Node first on the PATH");
+  const agents = path.join(f.e.home, ".glassgames", "agents");
+  assert.equal(env.npm_config_userconfig, path.join(agents, "empty-npmrc-user"), "none of the person's npm settings are read");
+  assert.equal(env.npm_config_globalconfig, path.join(agents, "empty-npmrc-global"));
+  assert.notEqual(env.npm_config_userconfig, env.npm_config_globalconfig, "npm refuses one file loaded as both");
+  assert.equal(fs.readFileSync(env.npm_config_userconfig, "utf8"), "");
   assert.equal(r.ok, true);
 });
 
@@ -282,7 +289,16 @@ test("a launched agent finds what GlassGames installed: its absolute path, and i
   assert.deepEqual(agentPathDirs("gemini", e), [path.dirname(nodeExe)]);
   const l = resolveLaunch({ argv: ["gemini", "--yolo"] }, e);
   assert.deepEqual(l.argv, [gem, "--yolo"]);
-  assert.ok(l.env!.PATH.startsWith(`${path.dirname(gem)}:${path.dirname(nodeExe)}:`));
+  const parts = l.env!.PATH.split(":");
+  assert.equal(parts[0], path.dirname(nodeExe), "only the pinned Node is put first");
+  assert.equal(parts.at(-1), path.dirname(gem), "the agent's own folder comes last");
+  assert.ok(parts.indexOf("/usr/bin") < parts.indexOf(path.dirname(gem)), "so it can't shadow /usr/bin");
+  // An agent that needs no Node (a vendor's binary in ~/.local/bin) gets only its own folder, appended.
+  const own = path.join(f.e.home, ".local", "bin", "claude");
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, "x");
+  const c = resolveLaunch({ argv: ["claude"] }, { ...e, env: { PATH: "/usr/bin:/bin" } });
+  assert.deepEqual(c.env!.PATH.split(":"), ["/usr/bin", "/bin", path.dirname(own)]);
   assert.deepEqual(resolveLaunch({ argv: ["nothing-here"] }, e), { argv: ["nothing-here"] });
   assert.deepEqual(resolveLaunch({ argv: ["hermes"] }, e), { argv: ["hermes"] });
 });

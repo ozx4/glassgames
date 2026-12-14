@@ -442,9 +442,15 @@ async function installNpm(dep: Dep, plan: Extract<Plan, { kind: "npm" }>, e: Dep
   const prefix = geminiPrefix(e.env, e.home);
   fs.mkdirSync(prefix, { recursive: true, mode: 0o700 });
   const cache = path.join(path.dirname(prefix), "npm-cache");
-  const args = [npmCli, "install", "--prefix", prefix, "--no-fund", "--no-audit", "--loglevel=error", `${plan.pkg}@${plan.version}`];
+  // npm reads none of the person's configuration (an empty user and global config: no other registry, no auth token, no scripts
+  // setting), takes the public registry by name, and runs no install scripts: the two that Gemini's dependencies have (node-pty,
+  // keytar) are optional native add-ons.
+  const emptyUser = path.join(path.dirname(prefix), "empty-npmrc-user");
+  const emptyGlobal = path.join(path.dirname(prefix), "empty-npmrc-global"); // npm refuses one file loaded as both
+  for (const f of [emptyUser, emptyGlobal]) fs.writeFileSync(f, "", { mode: 0o600 });
+  const args = [npmCli, "install", "--prefix", prefix, "--ignore-scripts", "--registry", "https://registry.npmjs.org", "--no-fund", "--no-audit", "--loglevel=error", `${plan.pkg}@${plan.version}`];
   e.out(`Running: ${show([node.path, ...args])}`);
-  const r = await e.run(node.path, args, { inherit: true, timeoutMs: 15 * 60_000, env: { npm_config_cache: cache, npm_config_update_notifier: "false", PATH: `${path.dirname(node.path)}${path.delimiter}${e.env.PATH ?? ""}` } });
+  const r = await e.run(node.path, args, { inherit: true, timeoutMs: 15 * 60_000, env: { npm_config_cache: cache, npm_config_userconfig: emptyUser, npm_config_globalconfig: emptyGlobal, npm_config_update_notifier: "false", PATH: `${path.dirname(node.path)}${path.delimiter}${e.env.PATH ?? ""}` } });
   if (!r.ok) return { id: dep.id, ok: false, message: `npm couldn't install ${plan.pkg}@${plan.version} (${r.err || "failed"})` };
   const p = find(dep.id, e);
   return { id: dep.id, ok: p !== undefined, ...(p ? { path: p } : {}), message: p ? `${dep.name} ${plan.version} is installed in ${prefix}.` : `npm finished but ${dep.bin} isn't in ${prefix}` };

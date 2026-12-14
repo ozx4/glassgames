@@ -60,9 +60,12 @@ export function resolveLaunch(l: { argv: string[]; env?: Record<string, string> 
   const id = depOf(l.argv[0]);
   const p = id ? find(id, e) : undefined;
   if (!id || !p) return l;
-  const dirs = [path.dirname(p), ...agentPathDirs(id, e)];
   const sep = e.platform === "win32" ? ";" : ":";
-  return { argv: [p, ...l.argv.slice(1)], env: { ...l.env, PATH: `${dirs.join(sep)}${sep}${e.env.PATH ?? ""}` } };
+  // The pinned Node an agent needs goes first (only Gemini has one: its scripts say `env node`). The agent's own folder
+  // (~/.local/bin, ~/.opencode/bin, node_modules/.bin) goes LAST, so nothing in it can stand in for a system tool such as git or ssh.
+  const first = agentPathDirs(id, e);
+  const path_ = [...first, ...(e.env.PATH ? [e.env.PATH] : []), path.dirname(p)].join(sep);
+  return { argv: [p, ...l.argv.slice(1)], env: { ...l.env, PATH: path_ } };
 }
 
 export interface Choice {

@@ -80,6 +80,27 @@ export function saveSettings(partial: Settings, file = settingsPath()): Settings
   return next;
 }
 
+export const SETTING_KEYS = ["layout", "window", "agent", "bypass", "default", "ownWindows"] as const;
+
+/** `ggd settings` shows them; `ggd settings set KEY VALUE` changes one (agent none: no default agent). */
+export function settingsCommand(pos: string[], file = settingsPath()): Settings {
+  if (pos.length === 0) return loadSettings(file);
+  const [verb, key, value] = pos;
+  if (verb !== "set" || !key || value === undefined) throw new Error(`ggd settings | ggd settings set KEY VALUE (keys: ${SETTING_KEYS.join(", ")})`);
+  if (!(SETTING_KEYS as readonly string[]).includes(key)) throw new Error(`No setting "${key.slice(0, 30)}": ${SETTING_KEYS.join(", ")}`);
+  const bool = (v: string): boolean => {
+    if (v === "true" || v === "on" || v === "yes") return true;
+    if (v === "false" || v === "off" || v === "no") return false;
+    throw new Error(`${key} is true or false`);
+  };
+  if (key === "layout" && !(LAYOUT_NAMES as readonly string[]).includes(value)) throw new Error(`layout is one of ${LAYOUT_NAMES.join(", ")}`);
+  if (key === "window" && !(WINDOW_MODES as readonly string[]).includes(value)) throw new Error(`window is one of ${WINDOW_MODES.join(", ")} (half: beside you, full: its own window)`);
+  if (key === "agent" && value !== "none" && !findSpec(value)) throw new Error(`No agent "${value.slice(0, 30)}"`);
+  if (key === "agent" && value === "none") return (forgetDefault(file), loadSettings(file));
+  const change: Settings = key === "bypass" || key === "default" || key === "ownWindows" ? { [key]: bool(value) } : { [key]: value };
+  return saveSettings(change, file);
+}
+
 /** Forget the default agent (the layout and window mode stay). */
 export function forgetDefault(file = settingsPath()): boolean {
   const cur = loadSettings(file);

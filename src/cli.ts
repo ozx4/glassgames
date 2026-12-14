@@ -63,7 +63,7 @@ import { describeFeature, findByTail, findFeature, localDump } from "./project/f
 import { STATES, tree, Unavailable, type State } from "./project/provider.ts";
 import { describeItems, flatten, workProvider, workRefs } from "./project/work.ts";
 import { RunError } from "./run.ts";
-import { defaultConfig, packaged, readAsset, version } from "./self.ts";
+import { defaultConfig, packaged, readAsset, selfArgv, version } from "./self.ts";
 import { Sources } from "./sources.ts";
 import { png, type Ground } from "./view/draw.ts";
 
@@ -71,7 +71,7 @@ import { png, type Ground } from "./view/draw.ts";
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -263,6 +263,36 @@ export async function main(argv: string[]): Promise<number> {
     return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
   }
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
+  // `ggd manage [--popout]`: the host's management screen; in Rex, --popout floats it over the workspace.
+  if (cmd === "manage") {
+    const config = path.resolve(str(opt.config) ?? defaultConfig());
+    if (opt.popout === true && process.env.REX_BLOCK) {
+      const { execFileSync } = await import("node:child_process");
+      const command = selfArgv(["manage", "--config", config]);
+      execFileSync(process.env.REX_BIN ?? "rex", ["api", "call", "-s", process.env.REX_BLOCK, "session.new_layer", JSON.stringify({ bounds: [0.1, 0.08, 0.8, 0.84], focus: true, layout: { block: { flavor: "com.superlogical.terminal.shell", label: "GlassGames manage", options: { command, cwd: process.cwd() } } } })], { stdio: ["ignore", "ignore", "pipe"], timeout: 15_000 });
+      return 0;
+    }
+    const { runManage } = await import("./manage.ts");
+    const { hostCommand, realDeps } = await import("./host.ts");
+    const { settingsCommand } = await import("./workspace/saved.ts");
+    const { hostDir, readState } = await import("./host_state.ts");
+    return runManage({
+      host: async (p, o = {}) => {
+        const lines: string[] = [];
+        await hostCommand(p, { config, json: true, ...o }, { ...realDeps(), out: (l) => lines.push(l) });
+        return JSON.parse(lines.at(-1) ?? "{}") as Record<string, unknown>;
+      },
+      settings: (p) => settingsCommand(p),
+      hosting: () => !!readState(hostDir()).run,
+    });
+  }
+  // `ggd settings [set KEY VALUE]`: the workspace's settings (what ggd manage and the Mac app's Manage window change).
+  if (cmd === "settings") {
+    const { settingsCommand } = await import("./workspace/saved.ts");
+    const r = settingsCommand(pos);
+    console.log(opt.json === true ? JSON.stringify(r) : Object.entries(r).map(([k, v]) => `${k}\t${v}`).join("\n") || "Nothing set yet.");
+    return 0;
+  }
   // `ggd join CODE`: setup for joining, with the studio, the repo and the share link taken from an invite code.
   if (cmd === "join") {
     if (pos.length !== 1) throw new Error("ggd join CODE: the invite code your host sent (XXXX-XXXX-XXXX-XXXX)");

@@ -857,7 +857,9 @@ test("setup's answer reaches the message as one clean line: no control character
   assert.ok(!/[\x00-\x1f\x7f]/.test(feedEsc.message + (feedEsc.feed ?? "")));
   assert.equal((await answer("not json\nat all")).ok, false);
   assert.equal((await answer("", { ok: false, timedOut: true })).message.includes("timed out"), true);
-  assert.equal((await answer(`{"type":"error","code":"unknown_command","message":"unknown command 'setup'"}`)).message.includes("no setup command"), true);
+  const old = await answer(`{"type":"error","code":"unknown_command","message":"unknown command 'setup'"}`);
+  assert.match(old.message, /engine 0\.2\.0 or later/);
+  assert.ok(!/Run: ggengine setup/.test(old.message), "an engine without setup is not told to run it");
   // a valid answer from a program that exited non-zero is not a success
   assert.equal((await answer(`{"type":"setup","ok":true,"feed":"/f"}`, { ok: false, code: 1 })).ok, false);
   const thrown = await dotnetSetup({ ...base, run: async () => { throw new Error("spawn EINVAL"); } }, l, "/x/ggengine", false);

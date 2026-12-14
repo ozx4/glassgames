@@ -711,6 +711,7 @@ export async function dotnetSetup(e: EngineEnv, l: Layout, exe: string, remove: 
     return { ok: true, ...(feed ? { feed } : {}), changed: a.changed === true, message: remove ? "Removed the engine's NuGet source (glassgames-engine)." : `C# games can reference the GlassGames.Engine package${feed ? `: it is in ${feed}` : ""}.` };
   }
   const why = a?.code === "unknown_command" ? "this engine version has no setup command" : a && typeof a.message === "string" ? short(a.message) : r.timedOut ? "it timed out" : short(r.err) || "no answer";
+  if (a?.code === "unknown_command") return { ok: false, message: remove ? "This engine version has no NuGet source to remove." : "This engine version ships no NuGet packages; C# games need engine 0.2.0 or later (ggd engine update)." };
   return { ok: false, message: remove ? `The engine's NuGet source wasn't removed (${why}). Remove it with: dotnet nuget remove source glassgames-engine` : `C# games can't restore the engine's package yet (${why}). Run: ggengine setup` };
 }
 

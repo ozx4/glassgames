@@ -25,6 +25,9 @@ final class IntroPlayer {
     /// The Welcome tile's centre in the window, once Welcome has laid it out.
     var tileCenter: CGPoint?
     private(set) var started: Date?
+    /// The animation's clock (it holds while setup is read, and goes on from there) and when, on it, setup was read.
+    @ObservationIgnored private(set) var clock = IntroClock()
+    @ObservationIgnored var readyClock: Double?
     private var monitor: Any?
 
     init() {
@@ -55,6 +58,18 @@ final class IntroPlayer {
     }
 
     func elapsed(at date: Date) -> Double { forced ?? max(0, date.timeIntervalSince(started ?? date)) }
+
+    /// The time to draw at `date`.
+    func tick(at date: Date, ready: Bool, reduced: Bool) -> Double {
+        clock.time(elapsed: elapsed(at: date), ready: ready, hold: reduced ? IntroReducedBeats.standard.holdAt : IntroBeats.standard.holdAt)
+    }
+
+    /// 1 if setup was read by the time the particle left; else how far the glide to the real target has come.
+    func targetBlend(at t: Double, ready: Bool) -> Double {
+        guard ready else { return 0 }
+        guard let r = readyClock, r > IntroBeats.standard.particleStart else { return 1 }
+        return Ease.clamp((t - r) / 0.4)
+    }
 }
 
 private enum IntroImages {
@@ -91,24 +106,23 @@ struct IntroOverlay: View {
     var body: some View {
         Group {
             if player.forced != nil {
-                IntroCanvas(player: player, t: player.forced ?? 0, welcome: welcome, reduced: reduced)
+                IntroCanvas(player: player, t: player.forced ?? 0, welcome: welcome, reduced: reduced, blend: 1)
             } else {
                 TimelineView(.animation(paused: !player.playing)) { tl in
-                    let beats = reduced ? nil : IntroBeats.standard
-                    let elapsed = player.elapsed(at: tl.date)
-                    let hold = reduced ? IntroReducedBeats.standard.holdAt : beats!.holdAt
-                    IntroCanvas(player: player, t: ready ? elapsed : min(elapsed, hold), welcome: welcome, reduced: reduced)
+                    let t = player.tick(at: tl.date, ready: ready, reduced: reduced)
+                    IntroCanvas(player: player, t: t, welcome: welcome, reduced: reduced, blend: player.targetBlend(at: t, ready: ready))
                 }
             }
         }
         .contentShape(Rectangle())
         .accessibilityHidden(true)
         .onAppear { player.begin() }
+        .onChange(of: ready) { _, r in if r { player.readyClock = player.clock.shown } }
         // Over when setup has been read and the time is up: a quick status still plays all of it.
         .task(id: ready) {
             guard ready, player.forced == nil, !Snapshot.active else { return }
             let total = reduced ? IntroReducedBeats.standard.total : IntroBeats.standard.total
-            let left = total - player.elapsed(at: Date())
+            let left = total - player.tick(at: Date(), ready: true, reduced: reduced)
             if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
             if !Task.isCancelled { player.finish() }
         }
@@ -120,6 +134,9 @@ private struct IntroCanvas: View {
     var t: Double
     var welcome: Bool
     var reduced: Bool
+    /// 0 to 1: how far the particle's target has moved from the window's middle to the real one (Welcome's tile). It is 1
+    /// when setup was read before the particle left; if setup is read later it glides over, so the particle never jumps.
+    var blend: Double
 
     var body: some View {
         GeometryReader { g in
@@ -127,15 +144,19 @@ private struct IntroCanvas: View {
             let stage = Stage(size: size)
             // Where the hat settles: on Welcome, the hat of the tile's mark; on Manage, the middle of the window.
             let tile = player.tileCenter
-            let target: IntroTarget = {
+            let middle = IntroTarget(point: stage.unit(CGPoint(x: size.width / 2, y: size.height / 2)), endScale: 0.2, tile: false)
+            let real: IntroTarget = {
                 if welcome, let c = tile {
                     // The tile shows the mark at 78.4 points a 512 px image of the 640-unit canvas: 0.1225 points a unit,
                     // with the hat 17.8 units left of and 75.5 units above the canvas' centre.
                     let tk = 0.1225
                     return IntroTarget(point: stage.unit(CGPoint(x: c.x - 2.2, y: c.y - 9.2)), endScale: tk / stage.k, tile: true)
                 }
-                return IntroTarget(point: stage.unit(CGPoint(x: size.width / 2, y: size.height / 2)), endScale: 0.2, tile: false)
+                return middle
             }()
+            let b = Ease.smooth(blend)
+            let target = IntroTarget(point: IntroPoint(x: Ease.lerp(middle.point.x, real.point.x, b), y: Ease.lerp(middle.point.y, real.point.y, b)),
+                                     endScale: Ease.lerp(middle.endScale, real.endScale, b), tile: real.tile && blend >= 1)
             if reduced {
                 let r = IntroReducedBeats.standard
                 ZStack {
@@ -215,12 +236,6 @@ private enum IntroDraw {
             ctx.fill(Path(ellipseIn: CGRect(x: pc.x - r, y: pc.y - r * 0.8, width: r * 2, height: r * 1.6)),
                      with: .radialGradient(Gradient(colors: [sage.opacity(0.42 * term.flash * term.alpha), sage.opacity(0)]), center: pc, startRadius: 0, endRadius: r))
         }
-        if term.alpha > 0.02 {
-            for rp in term.ripples {
-                let r = rp.radius * k
-                ctx.stroke(Path(ellipseIn: CGRect(x: pc.x - r, y: pc.y - r * 0.42, width: r * 2, height: r * 0.84)), with: .color(sage.opacity(0.7 * rp.alpha * term.alpha)), lineWidth: 2)
-            }
-        }
 
         // The prompt: settles in, presses on a tap about its foot; the cursor blinks and pulses on its own.
         if term.alpha > 0.005 {
@@ -287,16 +302,11 @@ private enum IntroDraw {
             c.draw(c.resolve(img), in: stage.canvasRect)
         }
 
-        // The reveal's edge, a faint sage line riding the circle; the wink's ring after it.
-        if f.reveal > 0.01 && f.reveal < 0.995 {
-            let r = radius - feather * 0.55
-            if r > 0 {
-                ctx.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)), with: .color(sage.opacity(0.28 * (1 - f.reveal))), lineWidth: 1.5)
-            }
-        }
+        // The wink: a soft pulse of sage where the particle goes out (a fill, no outline).
         if let w = f.wink, w < 1 {
-            let r = 14 + 46 * Ease.outCubic(w)
-            ctx.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)), with: .color(sage.opacity(0.35 * (1 - w))), lineWidth: 1.5)
+            let r = (20 + 60 * Ease.outCubic(w)) * (k / 0.7)
+            ctx.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
+                     with: .radialGradient(Gradient(colors: [sage.opacity(0.35 * (1 - w)), sage.opacity(0)]), center: center, startRadius: 0, endRadius: r))
         }
     }
 }

@@ -91,11 +91,6 @@ enum IntroArt {
 
 // MARK: - The prompt (the terminal)
 
-struct IntroRipple: Equatable {
-    var radius: Double
-    var alpha: Double
-}
-
 struct IntroTerminal: Equatable {
     /// 0 to 1: the whole prompt, as it fades in and, later, out.
     var alpha = 0.0
@@ -106,9 +101,8 @@ struct IntroTerminal: Equatable {
     var pressY = 1.0
     var cursorAlpha = 1.0
     var cursorScale = 1.0
-    /// The sage glow behind the prompt (0 to 1) and the rings that spread from it.
+    /// The sage glow behind the prompt (0 to 1): a soft fill, no outline.
     var flash = 0.0
-    var ripples: [IntroRipple] = []
 }
 
 // MARK: - The hat
@@ -349,11 +343,11 @@ enum IntroBurst {
     static let seed: UInt64 = 0x474C_4153_5347_414D   // "GLASSGAM"
     static let count = 18
     static let gravity = 2400.0
-    /// One sprite cell, in svg units: a 10 x 10 sprite is about 52 points across at the stage's usual scale.
-    static let cell = 7.5
+    /// One sprite cell, in svg units: a 10 x 10 sprite is about 37 points across at the stage's usual scale.
+    static let cell = 5.25
     /// How long a piece lives after it leaves, and when it starts to fade.
-    static let life = 0.62
-    static let fadeFrom = 0.36
+    static let life = 0.55
+    static let fadeFrom = 0.30
 
     /// The pieces, the same every time. All twelve sprites appear once (so none is missed), the rest are drawn at random;
     /// angles are spread evenly across the fan with a little jitter, then dealt out in a shuffled order so that
@@ -365,12 +359,12 @@ enum IntroBurst {
         sprites = Array(sprites.prefix(count))
         for i in stride(from: sprites.count - 1, to: 0, by: -1) { sprites.swapAt(i, rng.int(i + 1)) }
         let origin = IntroPoint(x: IntroArt.promptCenter.x, y: IntroArt.promptTop + 30)
-        let fan = 140.0 * Double.pi / 180
+        let fan = 150.0 * Double.pi / 180
         return (0..<count).map { i in
             let u = count > 1 ? Double(i) / Double(count - 1) : 0.5
             let angle = -Double.pi / 2 + (u - 0.5) * fan + rng.range(-0.07, 0.07)
             // The middle of the fan goes highest; the sides go out.
-            let speed = rng.range(850, 1250) * (1 - 0.18 * abs(u - 0.5) * 2)
+            let speed = rng.range(560, 1500) * (1 - 0.12 * abs(u - 0.5) * 2)
             return IntroPiece(
                 sprite: sprites[i],
                 origin: IntroPoint(x: origin.x + rng.range(-34, 34), y: origin.y + rng.range(-8, 8)),
@@ -378,7 +372,7 @@ enum IntroBurst {
                 spin: (rng.unit() < 0.5 ? -1 : 1) * rng.range(2.5, 9),
                 spin0: rng.range(-0.6, 0.6),
                 size: rng.range(0.9, 1.3),
-                delay: rng.range(0, 0.06))
+                delay: rng.range(0, 0.13))
         }
     }
 
@@ -454,18 +448,13 @@ struct Intro {
         p.dy = 18 * (1 - into)
         // The cursor blinks once, off and on quickly, before the hat comes.
         if t > b.blinkOff && t < b.blinkOn { p.cursorAlpha = 0.0 }
-        // Each tap: a press that rings back, a pulse in the cursor, a flash, a ring out.
-        for (at, press, pulse, flash, ring) in [(b.tap1, 0.08, 0.35, 0.5, 0.5), (b.tap2, 0.16, 0.7, 1.0, 0.9)] {
+        // Each tap: a press that rings back, a pulse in the cursor, a flash.
+        for (at, press, pulse, flash) in [(b.tap1, 0.08, 0.35, 0.5), (b.tap2, 0.16, 0.7, 1.0)] {
             let s = t - at
             guard s >= 0 else { continue }
             p.pressY -= Intro.impact(s, press, decay: 12, rate: 36)
             p.cursorScale += pulse * exp(-s / 0.09)
             p.flash += flash * exp(-s / 0.14)
-            let ringLife = 0.55
-            if s < ringLife {
-                let u = s / ringLife
-                p.ripples.append(IntroRipple(radius: 40 + 250 * Ease.outCubic(u), alpha: ring * pow(1 - u, 2)))
-            }
         }
         p.flash = min(1, p.flash)
         p.alpha *= 1 - Ease.smooth((t - b.promptFadeStart) / (b.promptFadeEnd - b.promptFadeStart))
@@ -588,7 +577,25 @@ struct Intro {
         return IntroFrame(terminal: terminal(at: t), hat: hat(at: t), trail: trail(at: t), pieces: live, reveal: reveal(at: t), wink: wink(at: t))
     }
 
-    /// The time the clock shows: it runs freely, but holds at `holdAt` until the first look at setup is done.
-    func clock(elapsed: Double, ready: Bool) -> Double { ready ? elapsed : min(elapsed, beats.holdAt) }
     func finished(elapsed: Double, ready: Bool) -> Bool { ready && elapsed >= beats.total }
+}
+
+/// The animation's clock: it runs with real time, holds at `hold` while the first look at setup isn't done, and then goes
+/// on from there (the time spent waiting is not counted), so the reveal always plays in full after a slow status.
+struct IntroClock {
+    private var lost = 0.0
+    private var holdStart: Double?
+    /// The time shown at the last call.
+    private(set) var shown = 0.0
+
+    mutating func time(elapsed e: Double, ready: Bool, hold: Double) -> Double {
+        if !ready && e - lost >= hold {
+            if holdStart == nil { holdStart = e - (e - lost - hold) }
+            shown = hold
+            return hold
+        }
+        if let h = holdStart { lost += e - h; holdStart = nil }
+        shown = e - lost
+        return shown
+    }
 }

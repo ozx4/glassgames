@@ -71,7 +71,21 @@ struct CheckIntro {
         }
         check(fades, "pieces fade out and never back in")
         let rises = burst.map { q -> Double in -(q.vy * q.vy) / (2 * -IntroBurst.gravity) }
-        check(rises.max()! < 400 && rises.min()! > 10, "arcs rise between 10 and 400 units (\(Int(rises.min()!)) to \(Int(rises.max()!)))")
+        check(rises.max()! < 400 && rises.min()! > 5, "arcs rise between 5 and 400 units (\(Int(rises.min()!)) to \(Int(rises.max()!)))")
+
+        // Readable: from 1.30 to 1.55 s no two pieces' centres sit closer than one sprite width, most of the time.
+        var near = 0, pairs = 0
+        let sprite = IntroBurst.cell * 10
+        for t in stride(from: 1.30, through: 1.55, by: 0.01) {
+            let live = burst.compactMap { IntroBurst.state($0, at: t, start: b.tap2)?.position }
+            for i in 0..<live.count { for j in (i + 1)..<live.count {
+                pairs += 1
+                if hypot(live[i].x - live[j].x, live[i].y - live[j].y) < sprite { near += 1 }
+            } }
+        }
+        check(pairs > 0 && Double(near) / Double(pairs) < 0.10, "pieces stay apart: \(String(format: "%.1f", 100 * Double(near) / Double(max(1, pairs))))% of pairs closer than a sprite's width between 1.30 and 1.55 s")
+        check(burst.map(\.delay).max()! > 0.1 && burst.map(\.delay).max()! < 0.15, "launches are staggered over 100 to 150 ms")
+        check(IntroBurst.life + burst.map(\.delay).max()! + b.tap2 <= b.holdAt, "every piece is gone by the hold frame")
 
         // The prompt.
         let t0 = intro.terminal(at: 0)
@@ -80,7 +94,6 @@ struct CheckIntro {
         check(intro.terminal(at: (b.blinkOff + b.blinkOn) / 2).cursorAlpha == 0 && intro.terminal(at: b.blinkOn + 0.05).cursorAlpha == 1 && intro.terminal(at: b.blinkOff - 0.05).cursorAlpha == 1, "the cursor blinks once")
         check(intro.terminal(at: b.tap1 - 0.01).flash == 0 && intro.terminal(at: b.tap1 + 0.02).flash > 0.3, "the first tap makes the prompt flash")
         check(intro.terminal(at: b.tap2 + 0.02).flash > intro.terminal(at: b.tap1 + 0.02).flash, "the second flash is bigger")
-        check(intro.terminal(at: b.tap1 + 0.05).ripples.count == 1 && intro.terminal(at: b.tap2 + 0.6).ripples.isEmpty, "a ring goes out from each tap and ends")
         check(intro.terminal(at: b.tap2 + 0.01).cursorScale > 1.3 && intro.terminal(at: b.tap1 - 0.01).cursorScale == 1, "the cursor pulses on the tap")
         check(intro.terminal(at: b.tap2 + 0.015).pressY < 0.95, "the prompt is pressed by the hard tap")
         check(intro.terminal(at: b.promptFadeEnd).alpha < 0.01 && intro.terminal(at: b.holdAt).alpha == 0, "the prompt has left by the hold frame")
@@ -148,9 +161,14 @@ struct CheckIntro {
         let r = Intro.revealRadius(progress: 1, from: IntroPoint(x: 100, y: 100), corners: corners, feather: 60)
         check(r >= hypot(800, 800) + 60 - 1e-9 && Intro.revealRadius(progress: 0, from: IntroPoint(x: 100, y: 100), corners: corners, feather: 60) == 0, "the circle at its end clears the farthest corner and its soft edge")
 
-        // The clock: free when the first look at setup is ready, held at the hold frame when not, over at the total.
-        check(intro.clock(elapsed: 5, ready: false) == b.holdAt && intro.clock(elapsed: 1, ready: false) == 1, "while setup is being read the picture holds, and before the hold it runs")
-        check(intro.clock(elapsed: 5, ready: true) == 5, "and with setup read it runs on")
+        // The clock: runs freely when setup is read in time; holds at the hold frame when not, and then resumes from there.
+        var quick = IntroClock()
+        check(quick.time(elapsed: 0.5, ready: true, hold: b.holdAt) == 0.5 && quick.time(elapsed: 2.0, ready: true, hold: b.holdAt) == 2.0, "setup read in time: the clock runs freely")
+        var slow = IntroClock()
+        check(slow.time(elapsed: 1.0, ready: false, hold: b.holdAt) == 1.0, "setup not read yet: it runs up to the hold frame")
+        check(slow.time(elapsed: 5.0, ready: false, hold: b.holdAt) == b.holdAt && slow.time(elapsed: 6.0, ready: false, hold: b.holdAt) == b.holdAt, "and holds there")
+        check(abs(slow.time(elapsed: 6.1, ready: true, hold: b.holdAt) - b.holdAt) < 1e-9, "when setup is read it goes on from the hold frame (the reveal plays in full)")
+        check(abs(slow.time(elapsed: 6.5, ready: true, hold: b.holdAt) - (b.holdAt + 0.4)) < 1e-9, "and keeps running")
         check(!intro.finished(elapsed: 9, ready: false) && !intro.finished(elapsed: b.total - 0.01, ready: true) && intro.finished(elapsed: b.total, ready: true), "it is finished only when setup is read and the time is up (a quick status still plays it all)")
 
         // The whole run, frame by frame: no pose is missing a number.

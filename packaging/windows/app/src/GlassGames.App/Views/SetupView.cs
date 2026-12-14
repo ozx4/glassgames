@@ -34,7 +34,7 @@ internal sealed class SetupView
             SetupModel.Step.Run => Run(),
             _ => new Grid(),
         };
-        root.Children.Add(_m.CurrentStep == SetupModel.Step.Run ? new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } : body);
+        root.Children.Add(_m.CurrentStep is SetupModel.Step.Run or SetupModel.Step.Game ? new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } : body);
         if (_m.Failure is { } f && _m.CurrentStep != SetupModel.Step.Run)
         {
             var w = Parts.Warn(f);
@@ -189,7 +189,7 @@ internal sealed class SetupView
         choices.ColumnDefinitions.Add(new ColumnDefinition());
         choices.ColumnDefinitions.Add(new ColumnDefinition());
         var a = Choice("local", "", "Local game", "A new game on this PC. No GitHub needed.");
-        var b = Choice("github", "", "Connect GitHub", "A repo you have, as owner/name.");
+        var b = Choice("github", "", "Connect GitHub", "A repo you have, or a new one.");
         Grid.SetColumn(b, 1);
         choices.Children.Add(a);
         choices.Children.Add(b);
@@ -285,7 +285,7 @@ internal sealed class SetupView
         s.Children.Add(G.Well(Parts.Field(_m.RepoQuery, "Search your repos", v => { _m.RepoQuery = v; FillRepos(); }, size: 13), 8, new Thickness(11, 8, 11, 8)));
         _repoList = new StackPanel { Spacing = 2 };
         FillRepos();
-        s.Children.Add(new ScrollViewer { Content = _repoList, MaxHeight = 190, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        s.Children.Add(new ScrollViewer { Content = _repoList, MaxHeight = 140, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         s.Children.Add(G.Text("Or type one that isn't listed:", 11.5, G.Ink3));
         s.Children.Add(TypedRepo());
         return s;

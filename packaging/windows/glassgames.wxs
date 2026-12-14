@@ -65,6 +65,7 @@
             <RegistryValue Root="HKCU" Key="Software\Drycraf\GlassGames" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
             <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" Permanent="no" />
             <Environment Id="GitPath" Name="PATH" Value="[INSTALLFOLDER]git\cmd" Part="last" Action="set" System="no" Permanent="no" />
+            <RemoveFolder Id="RemoveGitDir" Directory="GitDir" On="uninstall" />
             <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
             <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
           </Component>

@@ -1,3 +1,4 @@
+using GlassGames.Licensing;
 using GlassGames.Manage;
 using GlassGames.Setup;
 using GlassGames.ViewModels;
@@ -54,6 +55,8 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
         g.ColumnDefinitions.Add(new ColumnDefinition());
         var side = Sidebar();
+        // The pitch and the badge's status draw past the sidebar's edge, over the content (the Mac's zIndex(1)).
+        Canvas.SetZIndex(side, 2);
         g.Children.Add(side);
         var line = new Border { Background = G.Br(0xffffff, 0.06) };
         Grid.SetColumn(line, 1);
@@ -138,19 +141,19 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     {
         var g = new Grid { Padding = new Thickness(28, 28, 28, 22) };
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        g.RowDefinitions.Add(new RowDefinition { Height = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var head = Parts.VStack(3, G.Text(sec.Title(), 20, G.Ink, semibold: true), G.Text(line, 12.5, G.Ink2));
         head.Margin = new Thickness(0, 0, 0, 16);
         g.Children.Add(head);
         Grid.SetRow((FrameworkElement)content, 1);
+        ((FrameworkElement)content).VerticalAlignment = VerticalAlignment.Top;
         g.Children.Add(content);
         if (mm.Errors.TryGetValue(sec, out var e))
         {
             var w = Parts.Warn(e);
             w.Margin = new Thickness(0, 10, 0, 0);
-            Grid.SetRow(w, 3);
+            Grid.SetRow(w, 2);
             g.Children.Add(w);
         }
         return g;
@@ -352,7 +355,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
             G.Text("Your game is empty. Your agent asks what you want to make, then sets it up with you.", 12, G.Ink2, wrap: true));
         texts.Margin = new Thickness(14, 0, 14, 0);
         texts.VerticalAlignment = VerticalAlignment.Center;
-        return G.Raised(Parts.Cols("auto * auto", G.MetalTile("", 36), texts, G.Key("Open your agent", setup.OpenAgent, G.KeyKind.Compact)), 14, pad: new Thickness(16));
+        return G.Raised(Parts.Cols("auto * auto", G.MetalTile(G.Sparkle(18, G.Br(0x3a3d45)), 36), texts, G.Key("Open your agent", setup.OpenAgent, G.KeyKind.Compact)), 14, pad: new Thickness(16));
     }
 
     // MARK: Settings
@@ -376,7 +379,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
             }
             ToggleSwitch Sw(string key, bool on)
             {
-                var sw = new ToggleSwitch { IsOn = on, OnContent = "", OffContent = "", MinWidth = 0, Margin = new Thickness(0, 0, -80, 0) };
+                var sw = new ToggleSwitch { IsOn = on, OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right };
                 sw.Toggled += (_, _) => { if (sw.IsOn != on) _ = mm.SetAsync(key, sw.IsOn ? "true" : "false"); };
                 return sw;
             }

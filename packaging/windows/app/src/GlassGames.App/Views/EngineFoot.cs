@@ -75,7 +75,8 @@ internal sealed class EngineFoot(UpgradeModel um)
         face.Children.Add(row);
 
         var pill = G.Glow(face, G.C(0xf0c15c), 13, 9, 0.30);
-        pill.Margin = new Thickness(0, 0, 0, 0);
+        pill.Height = 36;
+        pill.VerticalAlignment = VerticalAlignment.Bottom;
 
         if (!G.ReduceMotion && !Mode.Snapshot)
         {
@@ -165,6 +166,7 @@ internal sealed class EngineFoot(UpgradeModel um)
             BorderBrush = G.Br(0xf0c15c, ended ? 0.25 : 0.55), Child = row,
         };
         FrameworkElement view = ended ? face : G.Glow(face, G.C(0xf0c15c), 13, 6, 0.14);
+        view.Height = 36;
         var btn = G.Bare(view, () => { um.BadgePopover = !um.BadgePopover; um.Notify(); }, 13);
         btn.HorizontalAlignment = HorizontalAlignment.Stretch;
         var host = new Grid();

@@ -13,6 +13,10 @@
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <!-- The .NET runtime travels with the app too: nothing to install first. -->
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier Condition="'$(Platform)' == 'x64'">win-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
     <!-- The SDK's own MSIX tooling makes the resources index (resources.pri) under `dotnet build`, with no Visual Studio. -->
     <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>

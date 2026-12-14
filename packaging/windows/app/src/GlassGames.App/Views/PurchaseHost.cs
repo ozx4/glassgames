@@ -6,6 +6,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace GlassGames.App;
 
@@ -351,7 +352,7 @@ internal sealed class PurchaseHost
             core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
             // Only the top-level document's message counts (no frame is registered for messages), from the site's origin,
             // with the exact shape.
-            core.WebMessageReceived += (_, e) =>
+            core.WebMessageReceived += (sender, e) =>
             {
                 if (done || !StoreLink.SameOrigin(core.Source, site)) return;
                 if (StoreLink.Completion(e.WebMessageAsJson, e.Source, site, plan.Id()) is not { } c) return;
@@ -367,7 +368,7 @@ internal sealed class PurchaseHost
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            var why = e is System.Runtime.InteropServices.COMException or FileNotFoundException or WebView2RuntimeNotFoundException
+            var why = e is System.Runtime.InteropServices.COMException or FileNotFoundException
                 ? "the Microsoft Edge WebView2 runtime isn't installed" : e.Message.Trim();
             _um.CheckoutFailed(why.Length > 0 ? char.ToLowerInvariant(why[0]) + why[1..] : why, token);
         }

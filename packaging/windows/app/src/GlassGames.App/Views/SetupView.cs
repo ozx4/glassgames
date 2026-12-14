@@ -334,7 +334,7 @@ internal sealed class SetupView
         details.HorizontalAlignment = HorizontalAlignment.Left;
         if (!complete)
         {
-            var sw = new ToggleSwitch { IsOn = _m.OpenWhenInstalledShown, OnContent = "", OffContent = "", MinWidth = 0, Margin = new Thickness(0, 0, -80, 0) };
+            var sw = new ToggleSwitch { IsOn = _m.OpenWhenInstalledShown, OnContent = "", OffContent = "", MinWidth = 0 };
             sw.Toggled += (_, _) => _m.OpenWhenInstalled = sw.IsOn;
             var lab = G.Text("Open when installed", 12, G.Ink2);
             lab.VerticalAlignment = VerticalAlignment.Center;
@@ -361,8 +361,9 @@ internal sealed class SetupView
     private FrameworkElement ToolsCard()
     {
         var s = new StackPanel { Spacing = 6, Margin = new Thickness(0, 12, 0, 12) };
-        s.Children.Add(Pad(G.Text("Install what's missing", 13, G.Ink, semibold: true), 0, 0));
-        ((FrameworkElement)s.Children[0]).Margin = new Thickness(14, 0, 14, 0);
+        var head = G.Text("Install what's missing", 13, G.Ink, semibold: true);
+        head.Margin = new Thickness(14, 0, 14, 0);
+        s.Children.Add(head);
         var sub = G.Text("Setup carries on by itself once it's installed.", 12, G.Ink2);
         sub.Margin = new Thickness(14, 0, 14, 0);
         s.Children.Add(sub);

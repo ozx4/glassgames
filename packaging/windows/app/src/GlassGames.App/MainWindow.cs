@@ -161,7 +161,9 @@ internal sealed class MainWindow : Window
         _sized = true;
         var spec = App.Snapshot;
         var (w, h) = spec is { Width: { } sw, Height: { } sh } ? (sw, sh) : home ? (WindowSize.ManageWidth, WindowSize.ManageHeight) : (WindowSize.SetupWidth, WindowSize.SetupHeight);
-        AppWindow.ResizeClient(new SizeInt32((int)Math.Round(w * Dpi()), (int)Math.Round(h * Dpi())));
+        // The title bar is part of the content here (as the Mac's hidden one), so the client is that much shorter.
+        var bar = AppWindow.TitleBar.ExtendsContentIntoTitleBar ? AppWindow.TitleBar.Height : 0;
+        AppWindow.ResizeClient(new SizeInt32((int)Math.Round(w * Dpi()), (int)Math.Round(h * Dpi()) - bar));
         if (!Mode.Snapshot) CenterOnScreen();
     }
 

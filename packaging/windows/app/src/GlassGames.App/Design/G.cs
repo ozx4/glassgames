@@ -68,22 +68,23 @@ internal static class G
     public static Geometry Geo(string data) => (Geometry)XamlBindingHelper.ConvertValue(typeof(Geometry), data);
 
     /// <summary>A four-point sparkle (SF Symbols' "sparkles", one star).</summary>
-    public static UIElement Sparkle(double size, Brush fill) => new Microsoft.UI.Xaml.Shapes.Path
+    public static FrameworkElement Sparkle(double size, Brush fill) => new Microsoft.UI.Xaml.Shapes.Path
     {
         Data = Geo("M8,0 C8.6,4.8 11.2,7.4 16,8 C11.2,8.6 8.6,11.2 8,16 C7.4,11.2 4.8,8.6 0,8 C4.8,7.4 7.4,4.8 8,0 Z"),
         Fill = fill, Width = size, Height = size, Stretch = Stretch.Uniform,
     };
 
     /// <summary>The gold seal with a check (SF Symbols' checkmark.seal.fill): two rounded squares, one turned, and the check.</summary>
-    public static UIElement Seal(double size, Brush? fill = null, Brush? check = null)
+    public static FrameworkElement Seal(double size, Brush? fill = null, Brush? check = null)
     {
         fill ??= Gold;
         var g = new Grid { Width = size, Height = size };
         var side = size * 0.74;
         for (var i = 0; i < 2; i++)
             g.Children.Add(new Border { Width = side, Height = side, CornerRadius = new CornerRadius(side * 0.3), Background = fill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new(0.5, 0.5), RenderTransform = new RotateTransform { Angle = i * 45 } });
-        g.Children.Add(Icon("", size * 0.5, check ?? Br(0x3a2a08)));
-        g.Children[^1].HorizontalAlignment = HorizontalAlignment.Center;
+        var tick = Icon("", size * 0.5, check ?? Br(0x3a2a08));
+        tick.HorizontalAlignment = HorizontalAlignment.Center;
+        g.Children.Add(tick);
         return g;
     }
 
@@ -97,7 +98,7 @@ internal static class G
             CornerRadius = new CornerRadius(radius),
             Padding = pad ?? new Thickness(0),
             Child = child,
-            Background = Down((C(chosen ? 0x232429 : 0x1c1d21), 0), (C(0x141518), 1)),
+            Background = Down((C(chosen ? 0x232429u : 0x1c1d21u), 0), (C(0x141518), 1)),
             BorderThickness = new Thickness(chosen ? 1.25 : 1),
             BorderBrush = chosen
                 ? Down((C(0xffffff, 0.85), 0), (C(0xc3c7d2, 0.5), 0.5), (C(0xffffff, 0.35), 1))
@@ -159,7 +160,7 @@ internal static class G
 
     public static Button Bare(UIElement content, Action click, double radius = 0)
     {
-        var b = new Button { Content = content, Style = (Style)Application.Current.Resources["GgBareButton"], CornerRadius = new CornerRadius(radius) };
+        var b = new Button { Content = content, Style = (Style)Application.Current.Resources["GgBareButton"], CornerRadius = new CornerRadius(radius), HorizontalAlignment = HorizontalAlignment.Stretch };
         b.Click += (_, _) => click();
         return b;
     }
@@ -182,20 +183,22 @@ internal static class G
     }
 
     /// <summary>Silver struck into a rounded tile, the step's symbol engraved in it.</summary>
-    public static FrameworkElement MetalTile(string glyph, double size = 58)
+    public static FrameworkElement MetalTile(string glyph, double size = 58) => MetalTile(Icon(glyph, size * 0.4, Br(0x2f3238)), size);
+
+    public static FrameworkElement MetalTile(FrameworkElement inner, double size)
     {
         var r = size * 0.26;
+        inner.HorizontalAlignment = HorizontalAlignment.Center;
         var face = new Border
         {
             Width = size, Height = size, CornerRadius = new CornerRadius(r), Background = Silver(), BorderThickness = new Thickness(1),
             BorderBrush = Down((C(0xffffff), 0), (C(0x9a9ea9), 1)),
-            Child = new Grid { Children = { Icon(glyph, size * 0.4, Br(0x2f3238)) } },
+            Child = new Grid { Children = { inner } },
         };
-        ((FrameworkElement)((Grid)face.Child).Children[0]).HorizontalAlignment = HorizontalAlignment.Center;
         return Raised(face, r, shadow: false);
     }
 
-    public static UIElement Divider(double a = 0.06) => new Border { Height = 1, Background = Br(0xffffff, a), HorizontalAlignment = HorizontalAlignment.Stretch };
+    public static FrameworkElement Divider(double a = 0.06) => new Border { Height = 1, Background = Br(0xffffff, a), HorizontalAlignment = HorizontalAlignment.Stretch };
 
     public static Border Capsule(string text, Brush fg, Brush? fill, Brush? stroke = null, double size = 10.5, bool semibold = true) => new()
     {

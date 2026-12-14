@@ -15,10 +15,11 @@ public static class Program
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var link = args.FirstOrDefault(a => a.StartsWith("glassgames://", StringComparison.Ordinal));
         if (!GlassGames.ViewModels.Mode.Snapshot && !SingleInstance.TryBecomePrimary(link)) return 0;
-        Application.Start(_ =>
+        Application.Start(callback =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
-            _ = new App(link);
+            var app = new App(link);
+            GC.KeepAlive(app);
         });
         return Environment.ExitCode;
     }

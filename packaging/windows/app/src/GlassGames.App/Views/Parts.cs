@@ -179,7 +179,7 @@ internal static class Parts
     public static Grid Cols(string widths, params UIElement[] kids)
     {
         var g = new Grid();
-        foreach (var w in widths.Split(' '))
+        foreach (var w in widths.Split(' ', StringSplitOptions.RemoveEmptyEntries))
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = w == "*" ? new GridLength(1, GridUnitType.Star) : w == "auto" ? GridLength.Auto : new GridLength(double.Parse(w, System.Globalization.CultureInfo.InvariantCulture)) });
         for (var i = 0; i < kids.Length; i++) { Grid.SetColumn((FrameworkElement)kids[i], i); g.Children.Add(kids[i]); }
         return g;

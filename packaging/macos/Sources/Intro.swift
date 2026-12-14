@@ -77,29 +77,16 @@ struct IntroSprite: Equatable {
 }
 
 enum IntroSprites {
-    /// One family: GlassGames' sage and silver, with gold and rose for warmth. Each hue has a base, a shade (lower right)
+    /// The pixel pieces (the 2D half of the burst; the rest are rendered in 3D, see `IntroBurst.models`). One family: GlassGames' sage and silver, with gold and rose for warmth. Each hue has a base, a shade (lower right)
     /// and a light (upper left), so every sprite is lit the same way; no outlines.
     static let palette: [Character: UInt32] = [
         "s": 0xa9c8bc, "S": 0x6f9487, "e": 0xdcece5,         // sage: base, shade, light
         "w": 0xe3e5ec, "g": 0x9da3b3, "h": 0xffffff,         // silver
         "y": 0xf0c15c, "a": 0xb88a3a, "j": 0xfbe3a0,         // gold
         "r": 0xe58aa0, "R": 0xb3566f, "p": 0xf7bccb,         // rose
-        "k": 0x2b2d33,                                       // ink, for pips and buttons only
-    ]
+            ]
 
     static let all: [IntroSprite] = [
-        IntroSprite(name: "coin", rows: [
-            "...yyyy...",
-            "..jjyyyya.",
-            ".jjyyyyyya",
-            ".jyyyaayya",
-            "jyyyyayyya",
-            "jyyyyayyya",
-            ".yyyyaayya",
-            ".yyyyyyyaa",
-            "..yyyyyaa.",
-            "...aaaa...",
-        ]),
         IntroSprite(name: "heart", rows: [
             "..rr..rr..",
             ".pprrrrrrR",
@@ -110,77 +97,6 @@ enum IntroSprites {
             "..rrrrrR..",
             "...rrrR...",
             "....rR....",
-        ]),
-        IntroSprite(name: "sword", rows: [
-            "........hw",
-            ".......hwg",
-            "......hwg.",
-            ".....hwg..",
-            "..y.hwg...",
-            "...yhg....",
-            "...yy.....",
-            "..ayya....",
-            ".ay..a....",
-            "a.........",
-        ]),
-        IntroSprite(name: "key", rows: [
-            "...jyyy...",
-            "..jaaaay..",
-            "..ya..ay..",
-            "..ya..ay..",
-            "..yaaaay..",
-            "...yyya...",
-            "....ya....",
-            "....yayy..",
-            "....ya....",
-            "....yayy..",
-        ]),
-        IntroSprite(name: "gem", rows: [
-            "..eeeeee..",
-            ".esseeessS",
-            "esssssssSS",
-            "ssssssssSS",
-            ".sssssssS.",
-            "..SssssS..",
-            "...SssS...",
-            "....SS....",
-        ]),
-        IntroSprite(name: "potion", rows: [
-            "...gggg...",
-            "....ww....",
-            "....ww....",
-            "...wwww...",
-            "..wrrrrw..",
-            ".wrprrrrRw",
-            ".wrprrrrRw",
-            ".wrrrrrrRw",
-            "..wrrrRRw.",
-            "...wwwww..",
-        ]),
-        IntroSprite(name: "controller", rows: [
-            "..gggggggg..",
-            ".gwwwwwwwwg.",
-            "gwwwkwwwwswg",
-            "gwwkkkwwrwwg",
-            "gwwwkwwwwwwg",
-            "gwwwwwwwwwwg",
-            "gwwwggggwwwg",
-            "gwwg....gwwg",
-            ".gg......gg.",
-        ]),
-        IntroSprite(name: "die", rows: [
-            "..gggggg..",
-            ".gwwwwwwg.",
-            "gwwwwwwwwg",
-            "gwkkwwkkwg",
-            "gwkkwwkkwg",
-            "gwwwkkwwwg",
-            "gwwwkkwwwg",
-            "gwkkwwkkwg",
-            "gwkkwwkkwg",
-            "gwwwwwwwwg",
-            ".gwwwwwwg.",
-            "..gggggg..",
         ]),
         IntroSprite(name: "star", rows: [
             "....yy....",
@@ -194,17 +110,6 @@ enum IntroSprites {
             ".yyya.ayy.",
             ".yya....ay",
         ]),
-        IntroSprite(name: "block", rows: [
-            "SSSSSSSSSS",
-            "SeeeeSeeeS",
-            "SessssSssS",
-            "SessssSssS",
-            "SSSSSSSSSS",
-            "SeeeSeeeeS",
-            "SsssSssssS",
-            "SsssSssssS",
-            "SSSSSSSSSS",
-        ]),
         IntroSprite(name: "note", rows: [
             "....wwwwww",
             "....wggggw",
@@ -217,17 +122,16 @@ enum IntroSprites {
             ".wwwg.....",
             "..gg......",
         ]),
-        IntroSprite(name: "scroll", rows: [
-            ".yyyyyyyy.",
-            "yayyyyyyay",
-            ".yaaaaaay.",
-            "..yasssay.",
-            "..yaaaaay.",
-            "..yasasay.",
-            "..yaaaaay.",
-            "..yasssay.",
-            ".yayyyyaay",
-            ".yyyyyyyy.",
+        IntroSprite(name: "block", rows: [
+            "SSSSSSSSSS",
+            "SeeeeSeeeS",
+            "SessssSssS",
+            "SessssSssS",
+            "SSSSSSSSSS",
+            "SeeeSeeeeS",
+            "SsssSssssS",
+            "SsssSssssS",
+            "SSSSSSSSSS",
         ]),
     ]
 
@@ -257,6 +161,7 @@ struct IntroRNG {
 }
 
 struct IntroPiece: Equatable {
+    /// Which item: an index into `IntroBurst.catalog` (the pixel sprites first, then the 3D models).
     var sprite: Int
     /// Radians from straight right, going round.
     var angle: Double
@@ -270,14 +175,20 @@ struct IntroPiece: Equatable {
     /// Seconds after the burst starts that this one leaves.
     var delay: Double
     var phase: Double
+    /// The tumble of a 3D piece: where it starts (turns), and how fast it turns at first (turns a second).
+    var tumble0 = 0.0
+    var tumbleRate = 0.0
 }
 
 struct IntroPieceState: Equatable {
     var sprite: Int
     var position: IntroPoint
     var rotation: Double
-    /// The cell's size in points.
+    /// A pixel piece's cell, in points.
     var cell: Double
+    /// A 3D piece's side, in points, and how far round its tumble it is (0 up to 1, then round again).
+    var side: Double
+    var turn: Double
     var alpha: Double
 }
 
@@ -286,7 +197,20 @@ struct IntroPoint: Equatable {
     var y: Double
 }
 
+/// What a piece is: a pixel sprite (`IntroSprites.all[spriteIndex]`) or a 3D model, pre-rendered as a rotation sprite sheet
+/// (assets/intro/NAME.png, rendered by render-intro-3d.swift; sheets.json says how many frames).
+struct IntroItem: Equatable {
+    var name: String
+    var model: Bool
+    var spriteIndex = 0
+}
+
 enum IntroBurst {
+    static let models = ["coin", "gem", "potion", "sword", "key", "die", "controller", "chest", "shield", "crystal", "scroll"]
+    /// Pixel sprites first, then models: a piece's `sprite` indexes this.
+    static let catalog: [IntroItem] = IntroSprites.all.enumerated().map { IntroItem(name: $1.name, model: false, spriteIndex: $0) } + models.map { IntroItem(name: $0, model: true) }
+    /// A 3D piece's sheet frame is this many points on a side (the object fills about 85% of it).
+    static let modelSide = 72.0
     static let seed: UInt64 = 0x474C_4153_5347_414D   // "GLASSGAM"
     static let count = 18
     /// A sprite cell in points: a 10 x 10 sprite is 45 to 60 points across.
@@ -303,10 +227,18 @@ enum IntroBurst {
     /// twelve sprites each appear once and the rest are drawn at random; the sprites are dealt out in a shuffled order.
     static func make(seed: UInt64 = IntroBurst.seed, count: Int = IntroBurst.count) -> [IntroPiece] {
         var rng = IntroRNG(seed: seed)
-        var sprites = Array(0..<IntroSprites.all.count)
-        while sprites.count < count { sprites.append(rng.int(IntroSprites.all.count)) }
+        var sprites = Array(0..<catalog.count)
+        while sprites.count < count { sprites.append(IntroSprites.all.count + rng.int(models.count)) }   // the extras are 3D
         sprites = Array(sprites.prefix(count))
         for i in stride(from: sprites.count - 1, to: 0, by: -1) { sprites.swapAt(i, rng.int(i + 1)) }
+        // no two neighbours alike, and the pixel pieces spread out among the models
+        for _ in 0..<20 {
+            var fixed = true
+            for i in 0..<sprites.count where sprites[i] == sprites[(i + 1) % sprites.count] || (!catalog[sprites[i]].model && !catalog[sprites[(i + 1) % sprites.count]].model) {
+                sprites.swapAt((i + 1) % sprites.count, rng.int(sprites.count)); fixed = false
+            }
+            if fixed { break }
+        }
         let step = 2 * Double.pi / Double(count)
         let turn = rng.range(0, step)
         return (0..<count).map { i in
@@ -319,7 +251,9 @@ enum IntroBurst {
                 spin0: rng.range(-0.35, 0.35),
                 size: rng.range(0.92, 1.2),
                 delay: rng.range(0, 0.22),
-                phase: rng.range(0, 2 * Double.pi))
+                phase: rng.range(0, 2 * Double.pi),
+                tumble0: rng.range(0, 1),
+                tumbleRate: (rng.unit() < 0.5 ? -1 : 1) * rng.range(0.35, 0.6))
         }
     }
 
@@ -332,8 +266,12 @@ enum IntroBurst {
         let bob = Ease.smooth(idle / 0.5) * 3.5
         let pos = IntroPoint(x: cos(p.angle) * d + sin(idle * 1.2 + p.phase) * bob, y: sin(p.angle) * d + cos(idle * 0.95 + p.phase * 1.3) * bob)
         let pop = 0.7 + 0.3 * Ease.outCubic(tau / 0.3)
+        let model = catalog[p.sprite].model
+        // A 3D piece tumbles fast as it leaves and slows to a steady turn; a flat one only turns a little in its plane.
+        let turns = p.tumble0 + p.tumbleRate * (0.55 * tau + 0.45 * 0.5 * (1 - exp(-tau / 0.5)))
         return IntroPieceState(
-            sprite: p.sprite, position: pos, rotation: p.spin0 + p.spin * tau, cell: cell * p.size * pop,
+            sprite: p.sprite, position: pos, rotation: (model ? 0.35 : 1) * (p.spin0 + p.spin * tau), cell: cell * p.size * pop,
+            side: modelSide * p.size * pop, turn: turns - floor(turns),
             alpha: Ease.smooth(tau / 0.14) * (1 - Ease.smooth((tau - fullFor) / (life - fullFor))))
     }
 }

@@ -1,0 +1,18 @@
+{
+  "cols" : 8,
+  "frame" : 160,
+  "frames" : 32,
+  "items" : [
+    "coin",
+    "gem",
+    "potion",
+    "sword",
+    "key",
+    "die",
+    "controller",
+    "chest",
+    "shield",
+    "crystal",
+    "scroll"
+  ]
+}

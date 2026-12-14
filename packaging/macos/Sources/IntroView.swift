@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 // The startup animation, drawn: the app's own icon (the silver tile with the hat over the prompt, the Welcome step's
@@ -72,6 +73,23 @@ final class IntroPlayer {
 }
 
 private enum IntroImages {
+    /// The 3D pieces' rotation sheets (assets/intro, copied into the app's Resources/intro by build-app.sh): each sheet's
+    /// frames, cut once, in tumble order. Empty if the sheets aren't in the bundle (then those pieces are left out).
+    static let models: [String: [Image]] = {
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("intro"),
+              let meta = (try? Data(contentsOf: dir.appendingPathComponent("sheets.json"))).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+              let frames = meta["frames"] as? Int, let cols = meta["cols"] as? Int, let size = meta["frame"] as? Int else { return [:] }
+        var out: [String: [Image]] = [:]
+        for name in IntroBurst.models {
+            guard let src = CGImageSourceCreateWithURL(dir.appendingPathComponent("\(name).png") as CFURL, nil), let sheet = CGImageSourceCreateImageAtIndex(src, 0, nil) else { continue }
+            out[name] = (0..<frames).compactMap { i in
+                sheet.cropping(to: CGRect(x: (i % cols) * size, y: (i / cols) * size, width: size, height: size))
+                    .map { Image(decorative: $0, scale: 2) }
+            }
+        }
+        return out
+    }()
+
     /// Each sprite's cells as one path per colour, centred on its middle, a cell a unit.
     static let sprites: [[(color: Color, path: Path)]] = IntroSprites.all.map { s in
         var byKey: [Character: Path] = [:]
@@ -202,22 +220,37 @@ private enum IntroDraw {
                                            center: c0, startRadius: 0, endRadius: outer))
         }
 
-        // The pieces: pixel art, crisp squares a few points each, behind the icon; a soft dark shadow and a faint sage
-        // light under each so they stand off the ground.
+        // The pieces, behind the icon, each with a soft dark shadow and a faint sage light so they stand off the ground.
+        // A pixel piece is crisp squares a few points each; a 3D piece is the frame of its pre-rendered tumble that matches
+        // its turn, blended with the next frame so the rotation is continuous.
         for p in f.pieces where p.alpha > 0.002 {
             let pos = CGPoint(x: center.x + p.position.x, y: center.y + p.position.y)
-            let cell = p.cell
-            let halo = cell * 6.5
+            let item = IntroBurst.catalog[p.sprite]
+            let halo = (item.model ? p.side * 0.55 : p.cell * 6.5)
             ctx.fill(Path(ellipseIn: CGRect(x: pos.x - halo, y: pos.y - halo, width: halo * 2, height: halo * 2)),
                      with: .radialGradient(Gradient(colors: [sage.opacity(0.16 * p.alpha), sage.opacity(0)]), center: pos, startRadius: 0, endRadius: halo))
             var c = ctx
-            c.opacity = p.alpha
             c.translateBy(x: pos.x, y: pos.y)
             c.rotate(by: .radians(p.rotation))
-            let m = CGAffineTransform(scaleX: cell, y: cell)
-            c.drawLayer { l in
-                l.addFilter(.shadow(color: .black.opacity(0.6), radius: cell * 1.5, x: 0, y: cell * 0.9))
-                for (color, path) in IntroImages.sprites[p.sprite] { l.fill(path.applying(m), with: .color(color)) }
+            if item.model {
+                guard let sheet = IntroImages.models[item.name], !sheet.isEmpty else { continue }
+                let at = p.turn * Double(sheet.count)
+                let i0 = Int(at) % sheet.count, i1 = (i0 + 1) % sheet.count, mix = at - floor(at)
+                let rect = CGRect(x: -p.side / 2, y: -p.side / 2, width: p.side, height: p.side)
+                c.opacity = p.alpha
+                c.drawLayer { l in
+                    l.addFilter(.shadow(color: .black.opacity(0.55), radius: p.side * 0.11, x: 0, y: p.side * 0.07))
+                    l.draw(l.resolve(sheet[i0]), in: rect)
+                    if mix > 0.001 { l.opacity = mix; l.draw(l.resolve(sheet[i1]), in: rect) }
+                }
+            } else {
+                c.opacity = p.alpha
+                let cell = p.cell
+                let m = CGAffineTransform(scaleX: cell, y: cell)
+                c.drawLayer { l in
+                    l.addFilter(.shadow(color: .black.opacity(0.6), radius: cell * 1.5, x: 0, y: cell * 0.9))
+                    for (color, path) in IntroImages.sprites[item.spriteIndex] { l.fill(path.applying(m), with: .color(color)) }
+                }
             }
         }
     }

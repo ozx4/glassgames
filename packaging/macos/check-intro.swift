@@ -3,7 +3,9 @@
 //   packaging/macos/check-intro.sh
 //
 // Intro.swift has no UI, so it compiles alone with this file: no ggd, no window, no folder touched.
+import CoreGraphics
 import Foundation
+import ImageIO
 
 var failures = 0
 func check(_ ok: Bool, _ what: String) {
@@ -11,6 +13,60 @@ func check(_ ok: Bool, _ what: String) {
     if !ok { failures += 1 }
 }
 func f(_ x: Double, _ d: Int = 2) -> String { String(format: "%.\(d)f", x) }
+
+/// The sheets: counts agree with sheets.json, every frame has transparent edges and something in the middle, nothing is
+/// clipped, the loop closes (the last frame leads to the first as smoothly as any other) and the brightness doesn't flicker.
+func checkSheets(_ dir: URL) {
+    guard let data = try? Data(contentsOf: dir.appendingPathComponent("sheets.json")), let meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let frames = meta["frames"] as? Int, let cols = meta["cols"] as? Int, let size = meta["frame"] as? Int, let items = meta["items"] as? [String] else {
+        check(false, "sheets.json is readable"); return
+    }
+    check(items == IntroBurst.models, "sheets.json lists the burst's 3D objects, in order")
+    check(frames >= 24 && frames <= 48 && size >= 128 && size <= 192, "\(frames) frames of \(size) px: a tumble of 24 to 48 frames, 128 to 192 px each (2x for about 64 points)")
+    var total = 0
+    let rows = (frames + cols - 1) / cols
+    for name in items {
+        let url = dir.appendingPathComponent("\(name).png")
+        total += (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { check(false, "\(name).png exists and decodes"); continue }
+        check(img.width == cols * size && img.height == rows * size, "\(name): the sheet is \(img.width)x\(img.height), \(cols) by \(rows) frames of \(size)")
+        var px = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        let ctx = CGContext(data: &px, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        func at(_ frame: Int, _ x: Int, _ y: Int) -> Int { let fx = (frame % cols) * size + x, fy = (frame / cols) * size + y; return (fy * img.width + fx) * 4 }
+        var edgesClear = true, filled = true, clipped = false
+        var lum = [Double](), covers = [Double]()
+        for i in 0..<frames {
+            var cover = 0, sum = 0.0
+            for y in 0..<size { for x in 0..<size {
+                let k = at(i, x, y), a = Int(px[k + 3])
+                if a > 8 { cover += 1; sum += Double(px[k]) + Double(px[k + 1]) + Double(px[k + 2]) }
+                if (x < 2 || y < 2 || x >= size - 2 || y >= size - 2) && a > 2 { edgesClear = false }
+                if (x < 4 || y < 4 || x >= size - 4 || y >= size - 4) && a > 40 { clipped = true }
+            } }
+            let c = Double(cover) / Double(size * size)
+            covers.append(c); lum.append(cover > 0 ? sum / Double(cover) / 3 : 0)
+            if c < 0.03 || c > 0.75 { filled = false }
+        }
+        check(edgesClear && !clipped, "\(name): every frame has transparent edges and nothing is clipped")
+        check(filled, "\(name): every frame holds an object (covering \(Int(covers.min()! * 100))% to \(Int(covers.max()! * 100))% of the frame)")
+        var diffs = [Double]()
+        for i in 0..<frames {
+            let j = (i + 1) % frames
+            var d = 0.0
+            for y in stride(from: 0, to: size, by: 2) { for x in stride(from: 0, to: size, by: 2) {
+                let a = at(i, x, y), b = at(j, x, y)
+                d += abs(Double(px[a]) - Double(px[b])) + abs(Double(px[a + 1]) - Double(px[b + 1])) + abs(Double(px[a + 2]) - Double(px[b + 2])) + abs(Double(px[a + 3]) - Double(px[b + 3]))
+            } }
+            diffs.append(d / Double(size * size / 4) / 4)
+        }
+        let sorted = diffs.sorted(), median = sorted[sorted.count / 2]
+        check(diffs.last! <= 2.2 * max(median, 1) + 3, "\(name): the loop closes (last to first \(f(diffs.last!, 1)); typical step \(f(median, 1)))")
+        let flick = zip(lum, lum.dropFirst() + [lum[0]]).map { abs($0 - $1) }.max()!
+        check(flick < 80, "\(name): no frame flashes (the mean brightness of the object steps at most \(f(flick, 1)) of 255 between frames: a face turning into the light, not a flicker)")
+    }
+    check(total < 6_000_000, "the sheets are \(f(Double(total) / 1_000_000, 2)) MB in all (under 6)")
+}
 
 @main
 struct CheckIntro {
@@ -28,12 +84,12 @@ struct CheckIntro {
         check(b.holdAt == b.transition, "the hold frame is just before the transition")
 
         // The sprites: one family, 8 to 12 cells a side, only palette keys, none empty, none alike.
-        check(IntroSprites.all.count == 12, "twelve sprites")
+        check(IntroSprites.all.count == 4, "four pixel sprites (the 2D half: heart, star, note, block)")
         for s in IntroSprites.all { check(IntroSprites.valid(s), "sprite \(s.name): \(s.width)x\(s.height), well formed") }
-        check(Set(IntroSprites.all.map(\.name)).count == 12 && Set(IntroSprites.all.map(\.rows)).count == 12, "no two sprites are the same")
+        check(Set(IntroSprites.all.map(\.name)).count == 4 && Set(IntroSprites.all.map(\.rows)).count == 4, "no two sprites are the same")
         check(IntroSprites.all.allSatisfy { $0.rows.joined().contains { $0 != "." } }, "no sprite is empty")
         let used = Set(IntroSprites.all.flatMap { Array($0.rows.joined()) }.filter { $0 != "." })
-        check(used.isSubset(of: Set(IntroSprites.palette.keys)) && IntroSprites.palette.count == 13, "one palette: sage, silver, gold and rose with a shade and a light each, and one ink (\(IntroSprites.palette.count) colours)")
+        check(used.isSubset(of: Set(IntroSprites.palette.keys)) && IntroSprites.palette.count == 12, "one palette: sage, silver, gold and rose with a shade and a light each (\(IntroSprites.palette.count) colours)")
         check(IntroSprites.all.allSatisfy { Set($0.rows.joined().filter { $0 != "." }).count <= 7 }, "no sprite uses more than seven colours")
 
         // The burst: the same every time, 16 to 20 pieces, every sprite shown, round the whole circle.
@@ -41,14 +97,22 @@ struct CheckIntro {
         check(burst == IntroBurst.make(), "the burst is the same on every run")
         check(burst != IntroBurst.make(seed: 1), "another seed gives another burst")
         check((16...20).contains(burst.count), "\(burst.count) pieces (16 to 20)")
-        check(Set(burst.map(\.sprite)) == Set(0..<IntroSprites.all.count), "every sprite flies at least once")
+        check(Set(burst.map(\.sprite)) == Set(0..<IntroBurst.catalog.count), "every item flies at least once, pixel and 3D")
+        let threeD = burst.filter { IntroBurst.catalog[$0.sprite].model }.count
+        check((12...14).contains(threeD) && (3...5).contains(burst.count - threeD), "\(threeD) of the \(burst.count) pieces are 3D and \(burst.count - threeD) are pixel art (12 to 14, and 3 to 5)")
+        check(IntroBurst.models.count == 11 && Set(IntroBurst.models).count == 11, "eleven 3D objects")
+        check(zip(burst, burst.dropFirst() + [burst[0]]).allSatisfy { $0.sprite != $1.sprite && (IntroBurst.catalog[$0.sprite].model || IntroBurst.catalog[$1.sprite].model) }, "neighbours differ, and no two pixel pieces sit together")
         let turns = burst.map { ($0.angle.truncatingRemainder(dividingBy: 2 * .pi) + 2 * .pi).truncatingRemainder(dividingBy: 2 * .pi) }.sorted()
         let gaps = zip(turns, turns.dropFirst() + [turns[0] + 2 * .pi]).map { $1 - $0 }
         check(gaps.max()! < 2 * 2 * .pi / Double(burst.count), "they spread evenly round all 360 degrees (largest gap \(f(gaps.max()! * 180 / .pi, 0)) degrees)")
         check(burst.contains { sin($0.angle) < -0.7 } && burst.contains { sin($0.angle) > 0.7 } && burst.contains { cos($0.angle) < -0.7 } && burst.contains { cos($0.angle) > 0.7 }, "up, down, left and right all have pieces")
         let delays = burst.map(\.delay)
         check(delays.max()! >= 0.15 && delays.max()! <= 0.25 && delays.min()! < 0.03, "launches are staggered over \(Int(delays.max()! * 1000)) ms")
-        check(burst.allSatisfy { let side = IntroBurst.cell * $0.size * Double(max(IntroSprites.all[$0.sprite].width, IntroSprites.all[$0.sprite].height)); return side >= 44 && side <= 72 }, "sprites are 44 to 72 points across")
+        check(burst.allSatisfy { p in
+            let item = IntroBurst.catalog[p.sprite]
+            let side = item.model ? IntroBurst.modelSide * p.size : IntroBurst.cell * p.size * Double(max(IntroSprites.all[item.spriteIndex].width, IntroSprites.all[item.spriteIndex].height))
+            return side >= 44 && side <= 90
+        }, "pieces are 44 to 90 points across (3D frames \(Int(IntroBurst.modelSide * 0.92)) to \(Int(IntroBurst.modelSide * 1.2)), with the object about 85% of it)")
         let start = b.burst
         // Drag, not gravity: the speed only falls, the distance only grows, and the direction never changes.
         var drag = true, outward = true
@@ -85,7 +149,7 @@ struct CheckIntro {
         check(burst.allSatisfy { IntroBurst.state($0, at: start + $0.delay + IntroBurst.life + 0.01, start: start) == nil }, "each is gone at its life's end")
         check(burst.allSatisfy { IntroBurst.state($0, at: b.transitionEnd, start: start) == nil }, "the last drifts out before the transition is over")
         var near = 0, pairs = 0
-        let width = IntroBurst.cell * 10
+        let width = 50.0
         for t in stride(from: 2.4, through: b.transition, by: 0.05) {
             let live = burst.compactMap { IntroBurst.state($0, at: t, start: start)?.position }
             for i in 0..<live.count { for j in (i + 1)..<live.count {
@@ -94,6 +158,20 @@ struct CheckIntro {
             } }
         }
         check(pairs > 0 && near == 0, "once settled (2.4 s to the transition) no two pieces touch (\(near) of \(pairs) pairs closer than 90% of a sprite)")
+        // The 3D pieces tumble continuously: the sheet position moves by a fraction of a frame at 1/240 s, never a jump.
+        var maxFrame = 0.0, wraps = 0
+        for p in burst where IntroBurst.catalog[p.sprite].model {
+            var last: Double?
+            for i in 0...600 {
+                guard let s = IntroBurst.state(p, at: start + p.delay + Double(i) / 240, start: start) else { continue }
+                if let l = last { var d = abs(s.turn - l); if d > 0.5 { d = 1 - d; wraps += 1 }; maxFrame = max(maxFrame, d * 32) }
+                last = s.turn
+            }
+        }
+        check(maxFrame < 0.2, "a 3D piece's frame never steps more than \(f(maxFrame, 3)) of a sheet frame in 1/240 s (blended between neighbours, so the tumble is continuous)")
+        check(wraps > 0 && burst.contains { $0.tumbleRate > 0 } && burst.contains { $0.tumbleRate < 0 }, "they tumble round both ways, past the loop's end and back to its start")
+        check(burst.allSatisfy { abs($0.tumbleRate) >= 0.35 }, "and fast enough to read as a tumble")
+
         // A narrower window pulls them in, a wide one lets them out.
         check(Intro.reach(width: 620, height: 700) < Intro.reach(width: 936, height: 900) && Intro.reach(width: 620, height: 700) >= 0.6, "a narrow window gets a closer burst")
         // Held: they float, gently and smoothly.
@@ -188,6 +266,13 @@ struct CheckIntro {
         // Reduce Motion: a plain crossfade of about 0.6 s.
         let r = IntroReducedBeats.standard
         check(abs(r.total - 0.6) < 0.01 && r.destinationAlpha(0) == 0 && r.destinationAlpha(r.total) == 1 && r.iconAlpha(r.holdAt) > 0.99 && r.iconAlpha(r.total) == 0, "reduced: the icon fades in, the app fades up through it, \(r.total) s")
+
+        // The 3D sheets: committed assets (assets/intro), so builds don't render and another platform can use them.
+        if let dir = ProcessInfo.processInfo.environment["GG_INTRO_ASSETS"] {
+            checkSheets(URL(fileURLWithPath: dir))
+        } else {
+            check(false, "GG_INTRO_ASSETS names assets/intro (check-intro.sh sets it)")
+        }
 
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)

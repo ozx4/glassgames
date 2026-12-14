@@ -35,8 +35,16 @@ public static class Tools
     public static string? Tailscale(string path, Func<string, bool>? exists = null) =>
         Which("tailscale", path, [Pf(@"Tailscale\tailscale.exe")], exists);
 
-    public static string? Gh(string path, Func<string, bool>? exists = null) =>
-        Which("gh", path, [Pf(@"GitHub CLI\gh.exe")], exists);
+    /// <summary>
+    /// The GitHub CLI. The installer carries it (gh\bin\gh.exe beside ggd.exe, pinned in packaging/windows/build-msi.sh), so that copy
+    /// comes first, as it does for ggd (src/save.ts ghBin); a gh the person has is the fallback, so a damaged install still works.
+    /// </summary>
+    public static string? Gh(string path, Func<string, bool>? exists = null)
+    {
+        exists ??= File.Exists;
+        var bundled = Path.Combine(Installer.BinDir, "gh", "bin", "gh.exe");
+        return exists(bundled) ? bundled : Which("gh", path, [Pf(@"GitHub CLI\gh.exe")], exists);
+    }
 
     public static string? Claude(string path, Func<string, bool>? exists = null) =>
         Which("claude", path, [Path.Combine(GgEnv.Home, @".claude\local\claude.exe"), Path.Combine(GgEnv.Home, @".local\bin\claude.exe"), Local(@"Programs\claude\claude.exe")], exists);
@@ -50,9 +58,9 @@ public static class Tools
         {
             new("git", "Git", Tool.Needs.Required, "reads and clones the game's repo", Git(path, exists) is not null, "https://git-scm.com/download/win"),
             new("tailscale", "Tailscale", Tool.Needs.Required, "your team's private network", Tailscale(path, exists) is not null, "https://tailscale.com/download/windows"),
-            new("gh", "GitHub CLI", Tool.Needs.Optional, "picks your game from your GitHub repos", Gh(path, exists) is not null, "https://cli.github.com/"),
             new("claude", "Claude Code", Tool.Needs.Optional, "the agent beside the studio", Claude(path, exists) is not null, "https://claude.com/product/claude-code"),
         };
+        // The GitHub CLI isn't in this list: it comes with GlassGames (Gh above), so there is nothing for the person to get.
         return side == Setup.Side.Join ? tools.Where(t => t.Need != Tool.Needs.Host).ToList() : tools;
     }
 }

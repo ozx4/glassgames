@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig } from "./config.ts";
+import { ghBin } from "./save.ts";
 import { version } from "./self.ts";
 
 export type Run = (cmd: string, args: string[]) => Promise<{ ok: boolean; out: string }>;
@@ -56,9 +57,9 @@ export async function doctor(d: DoctorDeps): Promise<Report> {
   else (ok = false), line("!!", "git: not found (the hub reads the game's repo with it)");
 
   // Sign-in state only: the command's own output (which names the account) is not shown.
-  const gh = await run(env.GH_BIN ?? "gh", ["auth", "status"]);
+  const gh = await run(ghBin(env), ["auth", "status"]);
   if (gh.ok) line("ok", "gh: signed in");
-  else if ((await run(env.GH_BIN ?? "gh", ["--version"])).ok) line("--", "gh: installed, not signed in (gh auth login): GitHub bugs and pull requests stay off in the studio");
+  else if ((await run(ghBin(env), ["--version"])).ok) line("--", "gh: installed, not signed in (gh auth login): GitHub bugs and pull requests stay off in the studio");
   else line("--", "gh: not installed: GitHub bugs and pull requests stay off in the studio");
 
   if (!fs.existsSync(d.config)) line("--", `config: ${d.config} doesn't exist yet (ggd init)`);

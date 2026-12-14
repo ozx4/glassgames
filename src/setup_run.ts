@@ -3,7 +3,7 @@
 // input (the clipboard). No secret goes through it: no key or token is ever an argument or fed as input.
 import { execFile, spawn } from "node:child_process";
 import type { RunResult } from "./host_run.ts";
-import { gitBin } from "./save.ts";
+import { ghBin, gitBin } from "./save.ts";
 
 export interface SetupRunOptions {
   timeoutMs?: number;
@@ -23,8 +23,8 @@ const exitCode = (err: Error | null): { code?: number } => {
 
 export const realSetupRun: SetupRun = (name, args, o = {}) =>
   new Promise((resolve) => {
-    // git: the copy that came with GlassGames when there is one (Windows), else the PATH's.
-    const cmd = name === "git" ? gitBin() : name;
+    // git and gh: the copy that came with GlassGames when there is one (Windows), else the PATH's.
+    const cmd = name === "git" ? gitBin() : name === "gh" ? ghBin() : name;
     const gone = (e: Error): void => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" });
     if (o.inherit) {
       const c = spawn(cmd, args, { stdio: "inherit" });

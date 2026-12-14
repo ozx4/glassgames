@@ -284,3 +284,35 @@ export function recordedEngine(dir: string): { record?: EngineRecord; hasHost: b
   const s = readState(dir);
   return { ...(s.engine ? { record: s.engine } : {}), hasHost: !!s.run };
 }
+
+/** The state file is there but can't be read as a state (damaged, or not JSON): `readState` shows that as an empty state, which is not the same as no host. */
+export function stateUnreadable(dir: string): boolean {
+  let text: string;
+  try {
+    text = fs.readFileSync(files(dir).state, "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  try {
+    const j = JSON.parse(text);
+    return !j || typeof j !== "object" || Array.isArray(j);
+  } catch {
+    return true;
+  }
+}
+
+/** The port a GLASSGAMES_BRIDGE_PORT names: a whole number from 1024 to 65535, never anything `Number()` would let through (-5, 3.5, 1e3, 0x1F90). */
+export function parsePort(v: string): number {
+  if (!/^[0-9]{1,5}$/.test(v) || Number(v) < 1024 || Number(v) > 65535) throw new Error(`GLASSGAMES_BRIDGE_PORT=${v.slice(0, 30)}: a port is a whole number from 1024 to 65535`);
+  return Number(v);
+}
+
+/**
+ * The bridge's port, the same in every process: GLASSGAMES_BRIDGE_PORT if set (validated), else the port the host was
+ * made with (kept in its state, so the service, setup and the app agree without the variable), else 8791.
+ */
+export function bridgePort(env: NodeJS.ProcessEnv, dir: string): number {
+  if (env.GLASSGAMES_BRIDGE_PORT !== undefined && env.GLASSGAMES_BRIDGE_PORT !== "") return parsePort(env.GLASSGAMES_BRIDGE_PORT);
+  const kept = readState(dir).run?.port;
+  return Number.isInteger(kept) && kept! >= 1 && kept! <= 65535 ? kept! : 8791;
+}

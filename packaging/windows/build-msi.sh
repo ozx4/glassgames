@@ -15,6 +15,10 @@
 # GG_STORE_URL=http://127.0.0.1:8795 and GG_SITE_URL=http://127.0.0.1:4334; left out, they are production's
 # (https://glassgames.dev). --unbaked says on purpose that a development build bakes nothing.
 #
+# It carries the GitHub CLI too (gh, MIT, github.com/cli/cli), the release pinned below and checked against the SHA-256 in the
+# release's own checksums file (gh_VERSION_checksums.txt, which the pin below was copied from), cached like MinGit. It lands in
+# ggd\gh (bin\gh.exe, LICENSE) so a person never downloads it: setup signs them in and nothing more.
+#
 # It carries git too: MinGit (Git for Windows' portable build, GPL-2.0, source at github.com/git-for-windows/git), the
 # release pinned below, checked against the checksum Git for Windows publishes, and kept in GGD_CACHE (default
 # ~/.cache/glassgames) between builds.
@@ -40,6 +44,9 @@ version=$(node -p "require('$root/package.json').version")
 mingit_tag=v2.56.1.windows.2
 mingit_zip=MinGit-2.56.1.2-64-bit.zip
 mingit_sha256=e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28
+gh_version=2.107.0
+gh_zip=gh_${gh_version}_windows_amd64.zip
+gh_sha256=c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "error: an MSI's version is three numbers; package.json says $version" >&2; exit 2; }
 
 # What the app bakes in. The same rules as the app's own build check (a release stops without them), made here first so a
@@ -78,6 +85,15 @@ fi
 mkdir -p "$work/git"
 unzip -q "$cache/$mingit_zip" -d "$work/git"
 [ -f "$work/git/cmd/git.exe" ] && [ -f "$work/git/LICENSE.txt" ] || { echo "error: $mingit_zip has no cmd/git.exe or LICENSE.txt" >&2; exit 1; }
+echo "== the GitHub CLI (gh $gh_version)"
+if [ ! -f "$cache/$gh_zip" ] || [ "$(shasum -a 256 "$cache/$gh_zip" | cut -d' ' -f1)" != "$gh_sha256" ]; then
+  curl -fsSL --proto '=https' -o "$cache/$gh_zip.part" "https://github.com/cli/cli/releases/download/v$gh_version/$gh_zip"
+  mv "$cache/$gh_zip.part" "$cache/$gh_zip"
+fi
+[ "$(shasum -a 256 "$cache/$gh_zip" | cut -d' ' -f1)" = "$gh_sha256" ] || { echo "error: $gh_zip doesn't match the SHA-256 GitHub published in gh_${gh_version}_checksums.txt" >&2; exit 1; }
+mkdir -p "$work/gh"
+unzip -q "$cache/$gh_zip" -d "$work/gh"
+[ -f "$work/gh/bin/gh.exe" ] && [ -f "$work/gh/LICENSE" ] || { echo "error: $gh_zip has no bin/gh.exe or LICENSE" >&2; exit 1; }
 cat > "$work/build.ps1" <<'EOF'
 param([string]$Version, [string]$Key = '', [string]$StoreUrl = '', [string]$SiteUrl = '', [switch]$Unbaked)
 $ErrorActionPreference = 'Stop'

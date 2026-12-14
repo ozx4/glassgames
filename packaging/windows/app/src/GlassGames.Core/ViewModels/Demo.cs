@@ -21,7 +21,6 @@ public static class Demo
         [
             new("git", "Git", Tool.Needs.Required, "reads and clones the game's repo", true, null),
             new("tailscale", "Tailscale", Tool.Needs.Required, "your team's private network", true, null),
-            new("gh", "GitHub CLI", Tool.Needs.Optional, "picks your game from your GitHub repos", true, null),
             new("claude", "Claude Code", Tool.Needs.Optional, "the agent beside the studio", true, null),
         ];
         if (side == Side.Join) m.Tools = m.Tools.Where(t => t.Need != Tool.Needs.Host).ToList();

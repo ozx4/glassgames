@@ -243,12 +243,10 @@ internal sealed class SetupView
                 s.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new ProgressRing { Width = 14, Height = 14, IsActive = true }, G.Text("Looking at GitHub…", 12.5, G.Ink2) } });
                 break;
             case SetupModel.GitHubState.Missing:
-                s.Children.Add(G.Text("This needs the GitHub command line tool.", 12.5, G.Ink2, wrap: true));
-                s.Children.Add(new StackPanel
-                {
-                    Orientation = Orientation.Horizontal, Spacing = 8,
-                    Children = { G.Key("Get GitHub CLI", () => Opener.Url("https://cli.github.com/"), G.KeyKind.Compact), G.Key("Check again", () => _ = _m.CheckGitHubAsync(), G.KeyKind.Compact) },
-                });
+                // The GitHub CLI comes with GlassGames (the installer puts it beside ggd), so there is nothing to go and get: if it is
+                // gone, the install is damaged, and running the installer again puts it back.
+                s.Children.Add(G.Text("GitHub's command line tool should have come with GlassGames, but it isn't here. Run the GlassGames installer again to put it back.", 12.5, G.Ink2, wrap: true));
+                s.Children.Add(G.Key("Check again", () => _ = _m.CheckGitHubAsync(), G.KeyKind.Compact));
                 s.Children.Add(TypedRepo());
                 break;
             case SetupModel.GitHubState.SignedOut:

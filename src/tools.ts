@@ -18,6 +18,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pidAlive, withLock } from "./lock.ts";
 import { readAsset } from "./self.ts";
 import { winTool } from "./winsys.ts";
 
@@ -190,20 +191,42 @@ export interface EnsureOptions extends Partial<FetchDeps> {
 
 export const sha256 = (b: Buffer): string => crypto.createHash("sha256").update(b).digest("hex");
 
-/** The real downloader: Node's fetch (TLS, redirects), the whole file in memory (the largest pinned file is 40 MB). */
-export const realDownload: FetchDeps["download"] = async (url, onProgress) => {
-  const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(15 * 60_000) });
-  if (!r.ok || !r.body) throw new Error(`${url}: HTTP ${r.status}`);
-  const total = Number(r.headers.get("content-length")) || 0;
-  const parts: Buffer[] = [];
-  let done = 0;
-  for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
-    parts.push(Buffer.from(chunk));
-    done += chunk.byteLength;
-    onProgress(done, total);
+/**
+ * The real downloader: Node's fetch (TLS, redirects), the whole file in memory (the largest pinned file is 40 MB).
+ * A stalled connection (no byte for `stallMs`) or one that takes more than 15 minutes ends with an error that names
+ * the URL and the cause, never a silent hang.
+ */
+export const makeDownload = (stallMs = 60_000): FetchDeps["download"] => async (url, onProgress) => {
+  const ctl = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const arm = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => ctl.abort(new Error(`no data for ${Math.round(stallMs / 1000)} seconds`)), stallMs);
+  };
+  const overall = setTimeout(() => ctl.abort(new Error("took more than 15 minutes")), 15 * 60_000);
+  try {
+    arm();
+    const r = await fetch(url, { redirect: "follow", signal: ctl.signal });
+    if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+    const total = Number(r.headers.get("content-length")) || 0;
+    const parts: Buffer[] = [];
+    let done = 0;
+    for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+      arm();
+      parts.push(Buffer.from(chunk));
+      done += chunk.byteLength;
+      onProgress(done, total);
+    }
+    return Buffer.concat(parts);
+  } catch (e) {
+    const cause = ctl.signal.aborted ? String((ctl.signal.reason as Error)?.message ?? ctl.signal.reason) : ((e as Error).cause as Error | undefined)?.message ?? (e as Error).message;
+    throw new Error(`downloading ${url} failed: ${cause}`);
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(overall);
   }
-  return Buffer.concat(parts);
 };
+export const realDownload = makeDownload();
 
 /** The real downloader for a large file: streamed to `dest`, hashed as it goes. */
 export const realDownloadFile: FetchDeps["downloadFile"] = async (url, dest, onProgress) => {
@@ -271,47 +294,72 @@ export async function ensureTool(name: string, o: EnsureOptions = {}): Promise<I
   };
 
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
-  const stage = `${dir}.staging-${process.pid}`;
-  fs.rmSync(stage, { recursive: true, force: true });
-  fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
+  // The download lands in a file of its own beside the install (never held in memory: the WSL installer is 350 MB), and
+  // its hash is checked before anything is unpacked or kept. A test's `download` hands over bytes; the real one streams.
+  const dl = `${dir}.download-${process.pid}`;
   try {
-    // The download lands in the staging folder, and its hash is checked before anything is unpacked or kept. A test's
-    // own `download` hands over bytes; the real one streams to the file, so a 350 MB installer is never held in memory.
-    const archive = path.join(stage, asset.format === "binary" ? asset.exe : `.download.${asset.format === "zip" ? "zip" : "tgz"}`);
-    fs.mkdirSync(path.dirname(archive), { recursive: true });
+    fs.rmSync(dl, { force: true });
     let got: string;
     if (o.download) {
       const bytes = await o.download(asset.url, progress);
       got = sha256(bytes);
-      fs.writeFileSync(archive, bytes, { mode: 0o755 });
-    } else got = await (o.downloadFile ?? realDownloadFile)(asset.url, archive, progress);
+      fs.writeFileSync(dl, bytes, { mode: 0o600 });
+    } else got = await (o.downloadFile ?? realDownloadFile)(asset.url, dl, progress);
     if (got !== asset.sha256) throw new Error(`${spec.name} ${spec.version} from ${asset.url} has the SHA-256 ${got}, not the pinned ${asset.sha256}: nothing was installed`);
-    if (asset.format !== "binary") {
-      await (o.unpack ?? realUnpack)(archive, asset.format, stage);
-      fs.rmSync(archive, { force: true });
-    }
-    const exe = path.join(stage, asset.exe);
-    if (!fs.existsSync(exe)) throw new Error(`${spec.name} ${spec.version}: ${asset.exe} isn't in the download (the pin is wrong)`);
-    fs.chmodSync(exe, 0o755);
-    const lic = path.join(stage, "LICENSES");
-    fs.mkdirSync(lic, { recursive: true });
-    for (const f of spec.licenseFiles) {
-      const text = readAsset(`assets/licenses/${f}`);
-      if (text) fs.writeFileSync(path.join(lic, f), text);
-    }
-    fs.writeFileSync(marker(stage), `${asset.sha256}\n`);
-    // A different version of this tool stays beside it; an older copy of this very one (a failed earlier install) is replaced.
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.renameSync(stage, dir);
-  } catch (e) {
-    fs.rmSync(stage, { recursive: true, force: true });
-    // Lost a race to another install that finished: use theirs.
-    const done = installed(name, same);
-    if (done && (e as NodeJS.ErrnoException).code && ["ENOTEMPTY", "EEXIST"].includes((e as NodeJS.ErrnoException).code!)) return done;
-    throw e;
+
+    // Placing the files is one at a time per tool, and checked again inside the lock: another ggd (the app and a terminal
+    // at once, the service and a setup run) may have finished this very install while this one downloaded, and its
+    // files are in use: they are never deleted for a second copy.
+    const result = await withLock(path.join(root, spec.name, ".lock"), async (): Promise<InstalledTool> => {
+      const again = installed(name, same);
+      if (again) return again;
+      sweepStaging(path.dirname(dir));
+      const stage = `${dir}.staging-${process.pid}`;
+      fs.rmSync(stage, { recursive: true, force: true });
+      fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
+      try {
+        if (asset.format === "binary") {
+          const f = path.join(stage, asset.exe);
+          fs.mkdirSync(path.dirname(f), { recursive: true });
+          fs.renameSync(dl, f);
+        } else await (o.unpack ?? realUnpack)(dl, asset.format, stage);
+        const exe = path.join(stage, asset.exe);
+        if (!fs.existsSync(exe)) throw new Error(`${spec.name} ${spec.version}: ${asset.exe} isn't in the download (the pin is wrong)`);
+        fs.chmodSync(exe, 0o755);
+        const lic = path.join(stage, "LICENSES");
+        fs.mkdirSync(lic, { recursive: true });
+        for (const f of spec.licenseFiles) {
+          const text = readAsset(`assets/licenses/${f}`);
+          if (text) fs.writeFileSync(path.join(lic, f), text);
+        }
+        fs.writeFileSync(marker(stage), `${asset.sha256}\n`);
+        // Only what isn't a good install is replaced: a half-made folder from a failed earlier attempt. A different version stays beside it.
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.renameSync(stage, dir);
+      } finally {
+        fs.rmSync(stage, { recursive: true, force: true });
+      }
+      return { path: path.join(dir, asset.exe), dir, version: spec.version };
+    });
+    out(`${spec.name} ${spec.version} is in place.`);
+    return result;
+  } finally {
+    fs.rmSync(dl, { force: true });
   }
-  out(`${spec.name} ${spec.version} is in place.`);
-  return { path: path.join(dir, asset.exe), dir, version: spec.version };
+}
+
+/** Staging folders and half-downloaded files (<version>.staging-<pid>, <version>.download-<pid>) whose process is gone: an install that was killed part-way. */
+function sweepStaging(parent: string): void {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(parent);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const m = /\.(?:staging|download)-(\d+)$/.exec(n);
+    if (m && !pidAlive(Number(m[1]))) fs.rmSync(path.join(parent, n), { recursive: true, force: true });
+  }
 }
 
 /** Delete an installed tool's folder (a large installer that has done its job). Nothing if it isn't there. */

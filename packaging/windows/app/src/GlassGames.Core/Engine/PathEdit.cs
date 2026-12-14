@@ -17,12 +17,12 @@ public static class PathEdit
         Has(path, dir) ? null : (path.Length == 0 || path.EndsWith(';') ? path : path + ";") + dir;
 
     /// <summary>
-    /// The PATH a child gets: the person's own first (their git, their tools), then ggd's folder and its own git at the end, so
-    /// nothing in ggd's folder can stand in for a program the person installed, and ggd's git is still reachable.
+    /// The PATH a child gets: the person's own first (their git, their tools), then ggd's folder and its own git and GitHub CLI at the end, so
+    /// nothing in ggd's folder can stand in for a program the person installed, and ggd's git and gh are still reachable.
     /// </summary>
     public static string ForChild(string path, string binDir)
     {
-        var last = new List<string> { binDir, Path.Combine(binDir, "git", "cmd") };
+        var last = new List<string> { binDir, Path.Combine(binDir, "git", "cmd"), Path.Combine(binDir, "gh", "bin") };
         var rest = path.Split(';', StringSplitOptions.RemoveEmptyEntries).Where(p => !last.Any(f => Same(f, p)));
         return string.Join(';', rest.Concat(last));
     }

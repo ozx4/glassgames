@@ -272,6 +272,23 @@ test("the Windows MSI ships the Studio Manager: its folder, the glassgames:// ke
   for (const g of ["0bd4ef6f-7241-4670-b156-dfc491d57ca4", "3e2a95fa-4718-4b90-a146-ffcdbf30e140"]) assert.ok(wxs.includes(g), `component ${g} keeps its GUID`);
 });
 
+test("the Windows MSI carries the GitHub CLI, pinned and checked against GitHub's own checksum, with its license, on the PATH", () => {
+  const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
+  const sh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
+  // It lands beside ggd (ggd's ghBin and the app's Tools.Gh look for ggd\\gh\\bin\\gh.exe) and goes on the PATH after git's.
+  assert.match(wxs, /<Directory Id="GhDir" Name="gh" \/>/);
+  assert.match(wxs, /<Files Include="gh\\\*\*" \/>/);
+  assert.match(wxs, /<Environment Id="GhPath" Name="PATH" Value="\[INSTALLFOLDER\]gh\\bin" Part="last"/);
+  assert.match(wxs, /<ComponentGroupRef Id="GitHubCli" \/>/);
+  // The pin: a version, the zip's SHA-256 (64 hex), a check before use, and the MIT license shipped with it.
+  assert.match(sh, /^gh_version=\d+\.\d+\.\d+$/m);
+  assert.match(sh, /^gh_sha256=[0-9a-f]{64}$/m);
+  assert.match(sh, /gh_zip=gh_\$\{gh_version\}_windows_amd64\.zip/);
+  assert.match(sh, /doesn't match the SHA-256 GitHub published/);
+  assert.match(sh, /bin\/gh\.exe/);
+  assert.match(sh, /\$work\/gh\/LICENSE/);
+});
+
 test("the setup installs Microsoft's WebView2 bootstrapper first when the runtime is missing, and the build records its hash", () => {
   const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "setup.wxs"), "utf8");
   const pkg = /<ExePackage Id="WebView2"[\s\S]*?\/>/.exec(wxs)?.[0] ?? "";

@@ -336,7 +336,7 @@ function machineRun(m: Machine): Run {
 }
 
 function machineDeps(m: Machine): { d: MachineDeps; answers: () => Promise<boolean>; out: string[] } {
-  const engine = resolveEngine({ kind: "podman", machine: "glassgames" }, { platform: "win32", home: "/h", env: { GLASSGAMES_TOOLS_HOME: "/t" }, arch: "x64" });
+  const engine = resolveEngine({ kind: "podman", machine: "glassgames", toolsHome: "/t" }, { platform: "win32", home: "/h", env: {}, arch: "x64" });
   assert.equal(engine.cli.replace(/\\/g, "/"), FAKE_CLI);
   const run = machineRun(m);
   const out: string[] = [];
@@ -489,8 +489,8 @@ test("after a sign-in the supervisor starts the machine and, in the same check, 
   };
   const run2 = run;
   const home = t.home;
-  const mgr = makeEngineManager({ platform: "win32", home, env: { GLASSGAMES_ENGINE_HOME: path.join(home, "eng"), GLASSGAMES_TOOLS_HOME: "/t" }, run: run2, recorded: () => ({ record: { kind: "podman", machine: "glassgames" }, hasHost: true }), installed: () => true, ensure: async (n) => ({ path: n }), exists: () => true, now: () => 1, uptime: () => 5000, sleep: async () => undefined, waitMs: 10, pollMs: 1 });
-  const state: HostState = { enabled: true, people: {}, engine: { kind: "podman", machine: "glassgames" }, run: { image: "glassgames:0.1.0", platform: "win32", hostname: "glassgames", tags: [], port: 8791, mirrorRoot: "C:\\m", mirrorNames: ["g"], hubJson: "C:\\h.json", tokenFile: "C:\\t" } };
+  const mgr = makeEngineManager({ platform: "win32", home, env: { GLASSGAMES_ENGINE_HOME: path.join(home, "eng"), GLASSGAMES_TOOLS_HOME: "/t" }, run: run2, recorded: () => ({ record: { kind: "podman", machine: "glassgames", toolsHome: "/t" }, hasHost: true }), installed: () => true, ensure: async (n) => ({ path: n }), exists: () => true, now: () => 1, uptime: () => 5000, sleep: async () => undefined, waitMs: 10, pollMs: 1 });
+  const state: HostState = { enabled: true, people: {}, engine: { kind: "podman", machine: "glassgames", toolsHome: "/t" }, run: { image: "glassgames:0.1.0", platform: "win32", hostname: "glassgames", tags: [], port: 8791, mirrorRoot: "C:\\m", mirrorNames: ["g"], hubJson: "C:\\h.json", tokenFile: "C:\\t" } };
   const r = await tick({ run: run2, engine: mgr, state: () => state, log: (l) => logs.push(l), memo: {} });
   assert.equal(r, "started");
   assert.equal(container, "running");

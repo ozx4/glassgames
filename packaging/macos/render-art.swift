@@ -2,7 +2,7 @@
 //
 //   swift packaging/macos/render-art.swift OUT_DIR
 //
-// writes OUT_DIR/mark.png (the hat, for the welcome tile), OUT_DIR/AppIcon.iconset (the hat on a silver tile, as the
+// writes OUT_DIR/mark.png (the hat, for the welcome tile), hat.png, chevron.png and cursor.png (the startup animation's layers), OUT_DIR/AppIcon.iconset (the hat on a silver tile, as the
 // site's hero has it; iconutil makes AppIcon.icns of it) and OUT_DIR/dmg-background.png and @2x (the disk image's window).
 import AppKit
 
@@ -36,6 +36,34 @@ let silver = NSGradient(colorsAndLocations: (color(0xd6d9e2), 0), (color(0xc3c7d
 
 // The hat alone.
 png(512, 512, out.appendingPathComponent("mark.png")) { _ in drawMark(in: CGRect(x: 0, y: 0, width: 512, height: 512)) }
+
+// The startup animation's layers (Sources/Intro.swift, IntroView.swift): the hat, the prompt's chevron and its cursor, each
+// on the mark's own 420 x 640 canvas at 2x so they register when drawn at one rect. They are cut from the mark's own SVG, so
+// the paths, the gradients and the sage outline are the artwork's: the hat is the first group, the prompt the second, and
+// the cursor is the prompt's last square, clipped (not redrawn) so it keeps the prompt's gradient.
+let svgText = try String(contentsOf: root.appendingPathComponent("assets/emblem/mark-sage.svg"), encoding: .utf8)
+let promptOpen = "</g><g transform=\"translate(50.70 104.50) scale(1.5)\" fill=\"url(#st)\">"
+let hatOpen = "<g transform=\"translate(19 3) scale(0.82)\">"
+guard let promptAt = svgText.range(of: promptOpen), let hatAt = svgText.range(of: hatOpen), svgText.contains("</defs>") else { fatalError("the mark's layout changed: re-split it in render-art.swift") }
+let head = String(svgText[..<hatAt.lowerBound])                                 // svg, defs, the outer group's opening
+let hatGroup = String(svgText[hatAt.lowerBound..<promptAt.lowerBound]) + "</g>"  // the hat, closed
+let promptPaths = String(svgText[promptAt.upperBound...]).components(separatedBy: "</g>")[0]  // the prompt's paths
+func layerSVG(_ body: String, clip: (x: Double, w: Double)? = nil) -> String {
+    guard let c = clip else { return head + body + "</g></svg>" }
+    // The clip sits on a plain group around the prompt, in the outer group's units (the prompt's own x is 50.7 + 1.5 x).
+    let defs = head.replacingOccurrences(of: "</defs>", with: "<clipPath id=\"pc\"><rect x=\"\(c.x)\" y=\"60\" width=\"\(c.w)\" height=\"70\"/></clipPath></defs>")
+    return defs + "<g clip-path=\"url(#pc)\"><g transform=\"translate(50.70 104.50) scale(1.5)\" fill=\"url(#st)\">" + body + "</g></g></g></svg>"
+}
+func layer(_ name: String, _ svg: String) {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("gg-layer-\(name).svg")
+    try! svg.write(to: tmp, atomically: true, encoding: .utf8)
+    guard let img = NSImage(contentsOf: tmp) else { fatalError("can't read layer \(name)") }
+    png(840, 1280, out.appendingPathComponent("\(name).png")) { _ in img.draw(in: CGRect(x: 0, y: 0, width: 840, height: 1280)) }
+    try? FileManager.default.removeItem(at: tmp)
+}
+layer("hat", layerSVG(hatGroup))
+layer("chevron", layerSVG(promptPaths, clip: (30, 30.6)))   // the five squares: the prompt's own x up to 6.6
+layer("cursor", layerSVG(promptPaths, clip: (60.6, 40)))   // the underscore, from the prompt's own x 7.8
 
 // The icon: the hat on a silver tile in the Mac's icon grid (an 824-point body on a 1024 canvas).
 func icon(_ px: Int) -> (CGContext) -> Void {

@@ -45,10 +45,12 @@ struct GlassGamesApp: App {
 }
 
 /// What the one window shows: nothing until the first look at setup is done, then Manage studio at home or the setup
-/// flow. The purchase panel and the key card live inside Manage, so the window never changes for a purchase.
+/// flow. The purchase panel and the key card live inside Manage, so the window never changes for a purchase. The startup
+/// animation (IntroView.swift) plays over that first moment, once per launch, and leaves nothing behind when it ends.
 struct AppRoot: View {
     @Environment(SetupModel.self) private var m
     @Environment(UpgradeModel.self) private var um
+    @State private var intro = IntroPlayer.shared
 
     var body: some View {
         Group {
@@ -60,6 +62,13 @@ struct AppRoot: View {
                 SetupView()
             }
         }
+        // An overlay takes the window's size from what is under it, so the cover never changes the window's.
+        .overlay {
+            if intro.playing {
+                IntroOverlay(player: intro, ready: !m.launching, welcome: !m.home && m.step == .welcome)
+            }
+        }
+        .coordinateSpace(name: IntroPlayer.space)
         .navigationTitle(m.home ? (m.a.side == .join ? "Your studio" : "Manage studio") : "GlassGames")
     }
 }
@@ -114,6 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 ///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_HOME=1 GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 ///
 /// GG_SIDE=join is the joiner's reduced Manage (Studio and Settings); GG_STANDUP=1 adds the "Build it with your agent" card.
+/// The startup animation (IntroView.swift), at a moment: add GG_INTRO_T=SECONDS to a Welcome or Manage picture (GG_FAKE=1
+/// runs no program) and the cover is drawn as it is at that time over the step; GG_INTRO_REDUCED=1 draws the Reduce Motion
+/// crossfade instead; GG_INTRO_FRAMES=DIR (with GG_INTRO_FPS and GG_INTRO_TO) writes every frame (render-intro.sh).
 /// The engine and membership, in Manage, with no store and no license file (a snapshot draws the popovers in place, loads
 /// no page, and stores no choice): GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended,
 /// GG_PLAN=annual with done shows the member's card, and GG_POPOVER=1 draws the badge's status popover.
@@ -229,15 +241,48 @@ enum Snapshot {
             guard let out = Env.process["GG_SNAPSHOT"], let w = NSApp.windows.first(where: { $0.isVisible }), let frame = w.contentView?.superview else {
                 FileHandle.standardError.write(Data("snapshot: no window\n".utf8)); exit(1)
             }
-            let bounds = frame.bounds
-            guard let rep = frame.bitmapImageRepForCachingDisplay(in: bounds) else { exit(1) }
-            frame.cacheDisplay(in: bounds, to: rep)
+            if let dir = Env.process["GG_INTRO_FRAMES"] { captureIntroFrames(frame, into: dir); return }
             do {
-                try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: out))
+                try picture(of: frame).write(to: URL(fileURLWithPath: out))
                 exit(0)
             } catch {
                 FileHandle.standardError.write(Data("snapshot: \(error.localizedDescription)\n".utf8)); exit(1)
             }
         }
+    }
+
+    @MainActor private static func picture(of frame: NSView) throws -> Data {
+        let bounds = frame.bounds
+        guard let rep = frame.bitmapImageRepForCachingDisplay(in: bounds) else { throw CocoaError(.fileWriteUnknown) }
+        frame.cacheDisplay(in: bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
+        return png
+    }
+
+    /// The startup animation as numbered pictures (GG_INTRO_FRAMES=DIR, GG_INTRO_FPS=30 by default, GG_INTRO_TO=seconds,
+    /// default the whole run), one per frame of the clock, for packaging/macos/render-intro.sh to make a video of.
+    /// The clock is the picture's own: each frame is drawn for its time t, so nothing depends on how fast this Mac is.
+    @MainActor private static func captureIntroFrames(_ frame: NSView, into dir: String) {
+        let fps = Double(Env.process["GG_INTRO_FPS"] ?? "") ?? 30
+        let reduced = Env.process["GG_INTRO_REDUCED"] == "1"
+        let to = Double(Env.process["GG_INTRO_TO"] ?? "") ?? ((reduced ? IntroReducedBeats.standard.total : IntroBeats.standard.total) + 0.1)
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let count = Int((to * fps).rounded(.down)) + 1
+        var i = 0
+        func next() {
+            guard i < count else { exit(0) }
+            IntroPlayer.shared.forced = Double(i) / fps
+            // Let SwiftUI lay the frame out and draw it before it is read.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                do {
+                    try picture(of: frame).write(to: URL(fileURLWithPath: dir).appendingPathComponent(String(format: "f%04d.png", i)))
+                } catch {
+                    FileHandle.standardError.write(Data("snapshot: \(error.localizedDescription)\n".utf8)); exit(1)
+                }
+                i += 1
+                next()
+            }
+        }
+        next()
     }
 }

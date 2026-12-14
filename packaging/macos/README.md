@@ -13,6 +13,9 @@ joiner's workspace on the shared studio, or the host's own studio. Opened again,
 | `Sources/` | The SwiftUI app (macOS 14 or newer). `Design.swift` holds glassgames.dev's materials: graphite, silver keys, sage commands. |
 | `Sources/Manage.swift` | The Manage studio window, the app's home once setup is complete: invites, join requests, people, studio status and workspace settings, each a `ggd ... --json` call (`Manage` in `Engine.swift` decodes them). Someone who joined a studio sees only Studio and Settings ("Your studio"). "Run Setup Again…" in the app menu brings the setup flow back. |
 | `Sources/Upgrade.swift` | "Buy GlassGames Engine" and "Upgrade to GlassGames Membership": the pill and badge at the sidebar's foot, the pitch popover, the inline purchase panel with the site's Stripe Embedded Checkout page in a web view, the key card, the badge's unlock animation, and the license sync. `EngineLicense`, `Membership`, `StoreLink`, `PendingPurchases` and `EnginePrompt` in `Engine.swift` hold the checks (license signatures, the page's message and navigation rules, the pending-purchase list, the snooze). |
+| `Sources/Intro.swift`, `Sources/IntroView.swift` | The startup animation, played once per launch over the first look at setup: the prompt settles, the hat bounce-taps it twice, a burst of 18 pixel-art game pieces flies out, the hat becomes a spinning particle and a circle grows from it to reveal Manage (or Welcome, where the particle settles on the tile's hat). `Intro.swift` is pure timing and physics (the beats, the seeded burst, the sprite grids, the pose at time t); `IntroView.swift` draws it with one `TimelineView` and `Canvas`. Any click or key skips it; Reduce Motion makes it a 0.55 s crossfade. It holds on one frame if the first look at setup is slower than the animation. |
+| `check-intro.sh` | Checks `Intro.swift` alone (no ggd, no window): the beats, the sprites, the burst's determinism and ballistics, the hat's squash and continuity, the reveal and the clock. |
+| `render-intro.sh` | Review material: a frame sequence of the animation (any size of Mac, no screen recording), then an MP4 and a GIF with ffmpeg. |
 | `render-art.swift` | Draws the app's pictures from `assets/emblem/mark-sage.svg`: the mark, the icon, the disk image's window. |
 | `Resources/fonts/` | Quantico Bold for the wordmark, with its license (SIL OFL 1.1). |
 | `build-app.sh` | `GlassGames-ARCH.app` around one ggd, ad hoc signed for local use. |
@@ -26,6 +29,8 @@ packaging/macos/build-app.sh                    # dist/GlassGames-ARCH.app
 packaging/macos/build-dmg.sh --app dist/GlassGames-arm64.app --out dist/test.dmg
 packaging/sign-macos.sh --dmg                   # the release: signed, notarized and stapled (dry run without --apply)
 ```
+
+The animation at a moment, over a step: add `GG_INTRO_T=SECONDS` (and `GG_INTRO_REDUCED=1` for the Reduce Motion version) to a Welcome or Manage snapshot. `packaging/macos/render-intro.sh --app dist/GlassGames-arm64.app --step manage|welcome --out DIR` renders the whole run.
 
 Pictures of each step, with nothing run (for review):
 `GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_STATE=waiting GG_FAKE=1 dist/GlassGames-arm64.app/Contents/MacOS/GlassGames`

@@ -119,6 +119,21 @@ enum AppUpdate {
         return decode(Settings.self, await Runner.run(g, args))
     }
 
+    /// Where ggd keeps its update state (src/update.ts, dirsFor): the rollback marker is there.
+    static var stateDir: URL {
+        let base = Env.process["XDG_DATA_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil } ?? Env.home.appendingPathComponent(".local/share")
+        return base.appendingPathComponent("glassgames/update")
+    }
+
+    /// `ggd update --rollback` was run on purpose: the version it left and the one it went back to. While the marker is there
+    /// the app does not put its own, newer ggd back; any later `ggd update` removes it.
+    static func rollbackMarker(in dir: URL = stateDir) -> (from: String, to: String)? {
+        guard let d = try? Data(contentsOf: dir.appendingPathComponent("rollback.json")),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let from = j["from"] as? String, let to = j["to"] as? String else { return nil }
+        return (from, to)
+    }
+
     // MARK: where this app can replace itself
 
     /// Why this copy can't update itself, or nil when it can. From the disk image the app is read-only and from a
@@ -210,22 +225,53 @@ enum AppUpdate {
     /// POSIX single-quoting for the shell line an administrator prompt runs.
     static func shq(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
-    /// The shell line macOS runs with administrator rights when the app's folder isn't the user's: the same steps as
-    /// `swap`, the old app moved back if the new one can't be placed. Both paths are ours (the staging folder and the
-    /// running app), quoted.
-    static func adminLine(staged: URL, target: URL) -> String {
+    /// The programs the administrator script runs, by absolute path (a test points them at stand-ins).
+    struct AdminTools {
+        var rm = "/bin/rm", mv = "/bin/mv", mkdir = "/bin/mkdir", ditto = "/usr/bin/ditto"
+        var codesign = "/usr/bin/codesign", spctl = "/usr/sbin/spctl", chown = "/usr/sbin/chown"
+        static let system = AdminTools()
+    }
+
+    /// The script macOS runs with administrator rights when the app's folder isn't the user's. It trusts nothing the user's
+    /// account could have changed while the password sheet was open: root copies the staged app to `target.new`, VERIFIES that
+    /// copy (codesign deep and strict, Drycraf's team and notarization, Gatekeeper) and gives up if it fails, makes it root's,
+    /// and only then swaps with every step checked (`set -e`, never a `mv` into a folder that exists). The old app is kept
+    /// in `previous`, as on the non-administrator path. Paths are ours (the staging folder, the running app), quoted.
+    static func adminLine(staged: URL, target: URL, previous: URL, tools: AdminTools = .system) -> String {
         let t = shq(target.path), n = shq(target.path + ".new"), o = shq(target.path + ".old")
-        return "/bin/rm -rf \(n) \(o) && /usr/bin/ditto \(shq(staged.path)) \(n) && /bin/mv \(t) \(o) && { /bin/mv \(n) \(t) && /bin/rm -rf \(o) || { /bin/mv \(o) \(t); exit 1; }; }"
+        let pv = shq(previous.path), pvDir = shq(previous.deletingLastPathComponent().path)
+        let steps = [
+            "set -e",
+            "cleanup() { \(tools.rm) -rf \(n); }",
+            "trap cleanup EXIT",
+            "\(tools.rm) -rf \(n) \(o)",
+            "[ ! -e \(n) ] || exit 1",
+            "[ ! -e \(o) ] || exit 1",
+            "\(tools.ditto) \(shq(staged.path)) \(n)",
+            "\(tools.codesign) --verify --deep --strict \(n)",
+            "\(tools.codesign) --verify --deep --strict \(shq("--test-requirement=" + requirement)) \(n)",
+            "\(tools.spctl) --assess --type execute \(n)",
+            "\(tools.chown) -R root:wheel \(n)",
+            "[ -d \(t) ] || exit 1",
+            "\(tools.mv) \(t) \(o)",
+            "if [ -e \(t) ] || ! \(tools.mv) \(n) \(t); then \(tools.mv) \(o) \(t); exit 1; fi",
+            "if [ -d \(pvDir) ]; then \(tools.rm) -rf \(pv) || true; if [ ! -e \(pv) ]; then \(tools.mv) \(o) \(pv) || \(tools.rm) -rf \(o) || true; else \(tools.rm) -rf \(o) || true; fi; else \(tools.rm) -rf \(o) || true; fi",
+        ]
+        return steps.joined(separator: "; ")
     }
 
     /// The AppleScript that runs it, which makes macOS show its own password sheet.
-    static func adminScript(staged: URL, target: URL) -> String {
-        let line = adminLine(staged: staged, target: target).replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    static func adminScript(staged: URL, target: URL, previous: URL = previousApp, tools: AdminTools = .system) -> String {
+        let line = adminLine(staged: staged, target: target, previous: previous, tools: tools).replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         return "do shell script \"\(line)\" with administrator privileges"
     }
 
-    static func swapAsAdmin(staged: URL, target: URL) throws {
-        let r = shell("/usr/bin/osascript", ["-e", adminScript(staged: staged, target: target)], timeout: 300)
+    /// Runs the administrator script: macOS's password sheet (osascript), or `run` in a test (no privileges involved).
+    static func swapAsAdmin(staged: URL, target: URL, previous: URL = previousApp, tools: AdminTools = .system, run: ((String) -> (code: Int32, out: String))? = nil) throws {
+        // Made by the person, not by root: the old app lands in a folder they own.
+        try? FileManager.default.createDirectory(at: previous.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let r = run?(adminLine(staged: staged, target: target, previous: previous, tools: tools))
+            ?? shell("/usr/bin/osascript", ["-e", adminScript(staged: staged, target: target, previous: previous, tools: tools)], timeout: 300)
         if r.code != 0 {
             let text = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
             throw SwapError.failed(text.contains("-128") || text.localizedCaseInsensitiveContains("canceled") ? "The update was cancelled: GlassGames is unchanged." : "macOS couldn't finish the update (\(text.prefix(160))): GlassGames is unchanged.")

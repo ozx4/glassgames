@@ -51,8 +51,8 @@ public readonly record struct SemVer(int Major, int Minor, int Patch, string[] P
 /// <summary><c>ggd update --check --json</c>.</summary>
 public sealed record UpdateInfo(bool Ok, string? Current, string? Latest, bool Available, string? Notes, string? NotesUrl, string? Error);
 
-/// <summary><c>ggd update app --json</c>: the verified MSI, or why nothing was staged.</summary>
-public sealed record StagedUpdate(bool Ok, string? Kind, string? Version, string? Path, string? Latest, string? Reason, string? Notes, string? NotesUrl, string? Error);
+/// <summary><c>ggd update app --install --json</c>: <c>Installing</c> when ggd verified the MSI and started msiexec, or why not.</summary>
+public sealed record StagedUpdate(bool Ok, string? Kind, string? Version, string? Path, string? Latest, string? Reason, string? Notes, string? NotesUrl, string? Error, bool Installing = false);
 
 public sealed record UpdateSettings(bool AutoCheck, bool AutoInstall, bool EnvOptOut);
 
@@ -74,39 +74,35 @@ public static class UpdateJson
         Object(r) is { } o ? new UpdateInfo(Flag(o, "ok"), Str(o, "current"), Str(o, "latest"), Flag(o, "available"), Str(o, "notes"), Str(o, "notesUrl"), Str(o, "error")) : null;
 
     public static StagedUpdate? Staged(RunResult r) =>
-        Object(r) is { } o ? new StagedUpdate(Flag(o, "ok"), Str(o, "kind"), Str(o, "version"), o.TryGetProperty("staged", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null, Str(o, "latest"), Str(o, "reason"), Str(o, "notes"), Str(o, "notesUrl"), Str(o, "error")) : null;
+        Object(r) is { } o ? new StagedUpdate(Flag(o, "ok"), Str(o, "kind"), Str(o, "version"), o.TryGetProperty("staged", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null, Str(o, "latest"), Str(o, "reason"), Str(o, "notes"), Str(o, "notesUrl"), Str(o, "error"), Flag(o, "installing")) : null;
 
     public static UpdateSettings? Settings(RunResult r) =>
         Object(r) is { } o && Flag(o, "ok") ? new UpdateSettings(Flag(o, "autoCheck", true), Flag(o, "autoInstall"), Flag(o, "envOptOut")) : null;
 }
 
-/// <summary>Running the installer: a per-user MSI major upgrade, quiet, with no UAC, then the app again.</summary>
+/// <summary>
+/// Facts about running the installer. The installing itself is ggd's (<c>ggd update app --install</c>): it verifies the MSI
+/// (signature, hash, Authenticode by Drycraf Inc.) and starts msiexec from the folder only it writes to, in one step, so the app
+/// never runs a file it could have been handed. The app only quits so the installer can replace its files.
+/// </summary>
 public static class UpdateInstaller
 {
-    /// <summary>A path that can sit inside the one cmd.exe line below without meaning anything else to cmd.</summary>
-    public static bool SafePath(string p) =>
-        p.Length is > 3 and < 260 && System.Text.RegularExpressions.Regex.IsMatch(p, @"^[A-Za-z]:\\[^\\]") && !p.Contains("..") && !p.Any(c => c is '"' or '&' or '|' or '<' or '>' or '^' or '%' or '!' or '\r' or '\n' or '\0');
-
-    /// <summary>
-    /// The one command that upgrades and reopens: <c>msiexec /i MSI /qn /norestart</c> (through <c>start /wait</c>, because
-    /// cmd doesn't wait for a program with a window of its own, and the app mustn't reopen before the upgrade is done) then, however that went, the app (still
-    /// the old one if the upgrade failed). Run detached by the app, which then exits so the installer can replace its files.
-    /// Returns null for a path that isn't plainly safe.
-    /// </summary>
-    public static (string File, string Arguments)? UpgradeLine(string cmdExe, string msiexec, string msi, string appExe, string ggdExe)
-    {
-        if (!SafePath(msi) || !SafePath(appExe) || !SafePath(msiexec) || !SafePath(cmdExe) || !SafePath(ggdExe)) return null;
-        if (!msi.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)) return null;
-        // The bridge service is started again too, so it runs the new ggd.exe (a no-op when there is no service).
-        return (cmdExe, $"/d /c \"start \"\" /wait \"{msiexec}\" /i \"{msi}\" /qn /norestart & \"{ggdExe}\" bridge restart & start \"\" \"{appExe}\"\"");
-    }
-
     /// <summary>The app puts its own ggd in place only when it is newer than the installed one: a ggd the person updated is never put back.</summary>
     public static bool BundledIsNewer(string? bundled, string? installed)
     {
         if (installed is null) return true;
         if (bundled is null) return false;
         return SemVer.Parse(bundled) is { } b && SemVer.Parse(installed) is { } i ? b > i : bundled != installed;
+    }
+
+    /// <summary>
+    /// <c>ggd update --rollback</c> leaves %LOCALAPPDATA%\glassgames\update\rollback.json: while it is there the app doesn't put its own
+    /// newer ggd back over the rollback.
+    /// </summary>
+    public static bool RolledBack(string? localAppData = null)
+    {
+        var root = localAppData ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return File.Exists(Path.Combine(root, "glassgames", "update", "rollback.json"));
     }
 
     /// <summary>Why this copy can't upgrade itself in place, or null: only an install by the MSI (per user, under Programs) can.</summary>
@@ -123,14 +119,14 @@ public enum UpdateState { Idle, Available, Working, Failed }
 public interface IUpdateEngine
 {
     Task<UpdateInfo?> CheckAsync(bool force);
-    Task<StagedUpdate?> StageAsync(bool auto);
+    Task<StagedUpdate?> InstallAsync(bool auto);
     Task<UpdateSettings?> SettingsAsync(bool? autoCheck, bool? autoInstall);
 }
 
 public sealed class UpdateEngine : IUpdateEngine
 {
     public Task<UpdateInfo?> CheckAsync(bool force) => Installer.Bundled is { } g ? Run(g, ["update", "--check", "--json", .. (force ? Array.Empty<string>() : ["--if-due"])], UpdateJson.Info) : Task.FromResult<UpdateInfo?>(null);
-    public Task<StagedUpdate?> StageAsync(bool auto) => Installer.Bundled is { } g ? Run(g, ["update", "app", "--json", .. (auto ? ["--auto"] : Array.Empty<string>())], UpdateJson.Staged) : Task.FromResult<StagedUpdate?>(null);
+    public Task<StagedUpdate?> InstallAsync(bool auto) => Installer.Bundled is { } g ? Run(g, ["update", "app", "--install", "--json", .. (auto ? ["--auto"] : Array.Empty<string>())], UpdateJson.Staged) : Task.FromResult<StagedUpdate?>(null);
     public Task<UpdateSettings?> SettingsAsync(bool? autoCheck, bool? autoInstall)
     {
         var args = new List<string> { "update", "settings", "--json" };
@@ -148,7 +144,7 @@ public sealed class UpdateEngine : IUpdateEngine
 /// the notes, and on Update have ggd fetch and verify the MSI (signature of SHA256SUMS, hash, Authenticode by Drycraf Inc.),
 /// then hand the verified file to the launcher, which runs the installer and reopens the app.
 /// </summary>
-public sealed class UpdateModel(IUpdateEngine engine, Func<string, bool> launch)
+public sealed class UpdateModel(IUpdateEngine engine, Action quit)
 {
     public event Action? Changed;
     public UpdateState State { get; private set; } = UpdateState.Idle;
@@ -203,12 +199,13 @@ public sealed class UpdateModel(IUpdateEngine engine, Func<string, bool> launch)
             return;
         }
         Set(UpdateState.Working, "Downloading and checking the update…");
-        var r = await engine.StageAsync(auto);
+        var r = await engine.InstallAsync(auto);
         if (r is null) { Set(UpdateState.Failed, "ggd isn't available to fetch the update."); return; }
         if (!r.Ok) { Set(UpdateState.Failed, r.Error ?? "The update was refused."); return; }
-        if (r.Path is null) { Set(UpdateState.Available); return; } // held back: the person chooses
+        if (!r.Installing) { Set(UpdateState.Available); return; } // held back: the person chooses
+        // ggd verified the MSI and started msiexec itself: this app gets out of its way.
         Set(UpdateState.Working, $"Installing GlassGames {r.Version}…");
-        if (!launch(r.Path)) Set(UpdateState.Failed, "Couldn't start the installer for the verified update.");
+        quit();
     }
 
     /// <summary>Pictures of each state for review: GG_UPDATE=available|notes|working|failed.</summary>

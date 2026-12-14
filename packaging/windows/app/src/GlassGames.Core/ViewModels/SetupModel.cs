@@ -141,7 +141,7 @@ public sealed class SetupModel
 
     /// <summary>ggd is installed when there's none in its place, or one that isn't this app's.</summary>
     /// <summary>No ggd, or one older than this app's. A newer one (the person ran <c>ggd update</c>) is left alone.</summary>
-    public bool NeedsInstall => GlassGames.Updates.UpdateInstaller.BundledIsNewer(BundledVersion, InstalledVersion);
+    public bool NeedsInstall => GlassGames.Updates.UpdateInstaller.BundledIsNewer(BundledVersion, InstalledVersion) && (InstalledVersion is null || !GlassGames.Updates.UpdateInstaller.RolledBack());
 
     public IEnumerable<Tool> MissingTools =>
         Tools.Where(t => !t.Found && (t.Need == Tool.Needs.Required || (t.Need == Tool.Needs.Host && A.Side != Side.Join)));

@@ -428,9 +428,64 @@ struct CheckEngine {
         check(held?.ok == true && held?.staged == nil && held?.reason == "people are connected", "an automatic update that held back says why")
         check(AppUpdate.decode(AppUpdate.Staged.self, RunResult(code: 1, out: "{\"ok\":false,\"error\":\"REFUSED: the signature of SHA256SUMS doesn't verify\"}", err: ""))?.error?.hasPrefix("REFUSED") == true, "a refusal's words reach the window")
         check(AppUpdate.shq("a'b c") == "'a'\\''b c'", "paths are single-quoted for the administrator line")
-        let line = AppUpdate.adminLine(staged: URL(fileURLWithPath: "/s/x y/GlassGames.app"), target: URL(fileURLWithPath: "/Applications/GlassGames.app"))
-        check(line.contains("'/s/x y/GlassGames.app'") && line.contains("'/Applications/GlassGames.app.old'") && line.contains("/bin/mv '/Applications/GlassGames.app.old' '/Applications/GlassGames.app'"), "the administrator line copies, moves the old aside and moves it back on failure")
-        check(AppUpdate.adminScript(staged: URL(fileURLWithPath: "/s/GlassGames.app"), target: URL(fileURLWithPath: "/Applications/GlassGames.app")).hasSuffix("\" with administrator privileges"), "macOS's own permission sheet is how that line runs")
+        let script = AppUpdate.adminScript(staged: URL(fileURLWithPath: "/s/GlassGames.app"), target: URL(fileURLWithPath: "/Applications/GlassGames.app"), previous: URL(fileURLWithPath: "/u/previous/GlassGames.app"))
+        check(script.hasPrefix("do shell script \"set -e; ") && script.hasSuffix("\" with administrator privileges"), "macOS's own permission sheet is how the script runs, with set -e")
+
+        // The administrator script, run without privileges against stand-in tools: it must verify its OWN copy, abort on any
+        // failed step, keep the old app, and never touch the running app when anything before the swap fails.
+        func tool(_ name: String, _ body: String) throws -> String {
+            let f = tmp.appendingPathComponent("tools").appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "#!/bin/sh\n\(body)\n".write(to: f, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
+            return f.path
+        }
+        func ls(_ d: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? []).sorted() }
+        func privileged(_ name: String, rmFails: Bool = false, codesignFails: Bool = false, spctlFails: Bool = false) throws -> (code: Int32, apps: URL, log: String, prev: URL, target: URL) {
+            let root = tmp.appendingPathComponent("admin-\(name)")
+            let apps = root.appendingPathComponent("Applications"), staged = root.appendingPathComponent("staged/GlassGames.app"), prev = root.appendingPathComponent("support/previous/GlassGames.app")
+            let log = root.appendingPathComponent("log")
+            try FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+            let target = apps.appendingPathComponent("GlassGames.app")
+            try fakeApp(target, "old"); try fakeApp(staged, "new")
+            var t = AppUpdate.AdminTools()
+            t.codesign = try tool("codesign-\(name)", "echo \"codesign $@\" >> '\(log.path)'; \(codesignFails ? "exit 3" : "exit 0")")
+            t.spctl = try tool("spctl-\(name)", "echo \"spctl $@\" >> '\(log.path)'; \(spctlFails ? "exit 3" : "exit 0")")
+            t.chown = try tool("chown-\(name)", "echo \"chown $@\" >> '\(log.path)'; exit 0")
+            if rmFails { t.rm = try tool("rm-\(name)", "echo \"rm $@\" >> '\(log.path)'; exit 1") }
+            var code: Int32 = 0
+            do {
+                try AppUpdate.swapAsAdmin(staged: staged, target: target, previous: prev, tools: t, run: { line in
+                    let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", line]
+                    let o = Pipe(); p.standardOutput = o; p.standardError = o
+                    try? p.run(); p.waitUntilExit()
+                    return (p.terminationStatus, String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+                })
+            } catch { code = 1 }
+            return (code, apps, (try? String(contentsOf: log, encoding: .utf8)) ?? "", prev, target)
+        }
+        do {
+            let ok = try privileged("ok")
+            check(ok.code == 0 && mark(ok.target) == "new" && mark(ok.prev) == "old" && ls(ok.apps) == ["GlassGames.app"], "the administrator script installs the new app, keeps the old one in previous, and leaves nothing beside it")
+            let lines = ok.log.split(separator: "\n").map(String.init)
+            let cs = lines.firstIndex { $0.hasPrefix("codesign") && $0.contains("--test-requirement=") && $0.contains("VL2TD4J8XF") && $0.contains("notarized") && $0.contains(".new") }
+            let sp = lines.firstIndex { $0.hasPrefix("spctl") && $0.contains(".new") }
+            let ch = lines.firstIndex { $0.hasPrefix("chown -R root:wheel") && $0.contains(".new") }
+            check(cs != nil && sp != nil && ch != nil && cs! < ch! && sp! < ch!, "root verifies its own copy (Developer ID team, Gatekeeper) on target.new, then makes it root's")
+            check(lines.first { $0.hasPrefix("codesign") }?.contains("GlassGames.app.new") == true && !lines.contains { $0.contains("staged/") }, "the checks are on the copy root made, never the staged app the user could change")
+            let bad = try privileged("verify", codesignFails: true)
+            check(bad.code != 0 && mark(bad.target) == "old" && ls(bad.apps) == ["GlassGames.app"] && mark(bad.prev) == nil && !bad.log.contains("chown"), "a failed verify aborts before any change: the old app stays, nothing is left, and nothing was made root's")
+            let gate = try privileged("gate", spctlFails: true)
+            check(gate.code != 0 && mark(gate.target) == "old" && ls(gate.apps) == ["GlassGames.app"], "a Gatekeeper rejection aborts the same way")
+            let rm = try privileged("rm", rmFails: true)
+            check(rm.code != 0 && mark(rm.target) == "old" && !rm.log.contains("codesign"), "a failing rm stops the script at once: the old app is never moved into the new one")
+        } catch { check(false, "the administrator script: \(error)") }
+
+        let rb = tmp.appendingPathComponent("rollback-state")
+        try? FileManager.default.createDirectory(at: rb, withIntermediateDirectories: true)
+        check(AppUpdate.rollbackMarker(in: rb) == nil, "no marker: the app may refresh ggd")
+        try? "{\"from\":\"0.3.0\",\"to\":\"0.2.8\",\"at\":1}".write(to: rb.appendingPathComponent("rollback.json"), atomically: true, encoding: .utf8)
+        check(AppUpdate.rollbackMarker(in: rb)?.to == "0.2.8" && AppUpdate.rollbackMarker(in: rb)?.from == "0.3.0", "a rollback marker is read, and the app then leaves ggd alone and says so")
 
         // The swap, in a throwaway folder: a stand-in app, with the verifier the test names.
         func fakeApp(_ at: URL, _ mark: String) throws {

@@ -83,7 +83,8 @@ final class UpdateModel {
                 try AppUpdate.swap(staged: staged, target: bundle)
             } catch AppUpdate.SwapError.needsAdmin {
                 // The folder isn't the person's: macOS's own password sheet, never a silent failure.
-                if let why = AppUpdate.verify(app: staged) { throw AppUpdate.SwapError.failed(why) }
+                // The administrator script copies and verifies the app itself, as root, after the password: whatever was
+                // checked before the sheet opened is not what it installs.
                 state = .working("macOS needs your permission to update GlassGames in this folder…")
                 try await Task.detached { try AppUpdate.swapAsAdmin(staged: staged, target: bundle) }.value
             }

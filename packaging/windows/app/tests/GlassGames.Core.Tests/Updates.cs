@@ -14,7 +14,7 @@ internal static class UpdateChecks
         public bool? LastAuto;
         public UpdateSettings Settings = new(true, false, false);
         public Task<UpdateInfo?> CheckAsync(bool force) { Checks++; return Task.FromResult(info); }
-        public Task<StagedUpdate?> StageAsync(bool auto) { Stages++; LastAuto = auto; return Task.FromResult(staged); }
+        public Task<StagedUpdate?> InstallAsync(bool auto) { Stages++; LastAuto = auto; return Task.FromResult(staged); }
         public Task<UpdateSettings?> SettingsAsync(bool? c, bool? i)
         {
             Settings = new UpdateSettings(c ?? Settings.AutoCheck, i ?? Settings.AutoInstall, false);
@@ -30,8 +30,8 @@ internal static class UpdateChecks
 
         var info = UpdateJson.Info(Ok("""{"ok":true,"current":"0.2.8","latest":"0.3.0","available":true,"notes":"Faster.","notesUrl":"https://github.com/ozx4/glassgames/releases/tag/v0.3.0","source":"cache"}"""));
         T.Check(info is { Ok: true, Available: true, Latest: "0.3.0", Notes: "Faster." }, "ggd update --check --json is read");
-        var held = UpdateJson.Staged(Ok("""{"ok":true,"available":true,"latest":"0.3.0","staged":null,"reason":"people are connected"}"""));
-        T.Check(held is { Ok: true, Path: null, Reason: "people are connected" }, "an automatic update that held back says why");
+        var held = UpdateJson.Staged(Ok("""{"ok":true,"available":true,"latest":"0.3.0","staged":null,"installing":false,"reason":"people are connected"}"""));
+        T.Check(held is { Ok: true, Path: null, Installing: false, Reason: "people are connected" }, "an automatic update that held back says why");
         var refused = UpdateJson.Staged(Ok("""{"ok":false,"error":"REFUSED: ggd-win-x64.msi is signed by CN=Evil, not Drycraf Inc. Nothing was changed."}"""));
         T.Check(refused is { Ok: false } && refused.Error!.StartsWith("REFUSED"), "a refusal's words reach the window");
         T.Check(UpdateJson.Info(new RunResult(1, "no json here", "")) is null, "no JSON from ggd is no answer");
@@ -44,44 +44,44 @@ internal static class UpdateChecks
         T.Check(!UpdateModel.Offers(info with { Available = false }, null) && !UpdateModel.Offers(null, null) && !UpdateModel.Offers(info with { Ok = false }, null), "nothing when ggd says no, or says nothing");
 
         // The model: look, offer, put off, update.
-        string? launched = null;
-        var eng = new Fake(info, new StagedUpdate(true, "win-msi", "0.3.0", @"C:\Users\a\AppData\Local\glassgames\update\staged\ggd-win-x64.msi", "0.3.0", null, null, null, null));
-        var m = new UpdateModel(eng, p => { launched = p; return true; });
+        var quit = 0;
+        var eng = new Fake(info, new StagedUpdate(true, "win-msi", "0.3.0", null, "0.3.0", null, null, null, null, Installing: true));
+        var m = new UpdateModel(eng, () => quit++);
         await m.LookAsync(false);
         T.Check(m.State == UpdateState.Available && m.Version == "0.3.0" && m.Notes == "Faster.", "the banner offers 0.3.0 with its notes");
         m.NotNow();
         await m.LookAsync(false);
         T.Check(m.State == UpdateState.Idle, "Not now keeps the banner away for that version");
-        var m2 = new UpdateModel(eng, p => { launched = p; return true; });
+        var m2 = new UpdateModel(eng, () => quit++);
         await m2.LookAsync(false);
         await m2.UpdateAsync(null);
-        T.Check(launched is not null && launched.EndsWith("ggd-win-x64.msi") && eng.LastAuto == false && m2.State == UpdateState.Working, "Update stages the verified MSI and hands it to the installer");
-        launched = null;
-        var m3 = new UpdateModel(eng, p => { launched = p; return true; });
+        T.Check(quit == 1 && eng.LastAuto == false && m2.State == UpdateState.Working, "Update has ggd verify and run the installer (ggd update app --install), and the app only quits");
+        quit = 0;
+        var m3 = new UpdateModel(eng, () => quit++);
         await m3.LookAsync(false);
         await m3.UpdateAsync("This copy of GlassGames wasn't installed by its installer");
-        T.Check(m3.State == UpdateState.Failed && m3.Message.Contains("wasn't installed") && launched is null && eng.Stages == 1, "a copy that can't update itself says so, and fetches nothing");
+        T.Check(m3.State == UpdateState.Failed && m3.Message.Contains("wasn't installed") && quit == 0 && eng.Stages == 1, "a copy that can't update itself says so, and fetches nothing");
         var bad = new Fake(info, new StagedUpdate(false, null, null, null, null, null, null, null, "REFUSED: the Authenticode signature of ggd-win-x64.msi is HashMismatch. Nothing was changed."));
-        var m4 = new UpdateModel(bad, p => { launched = p; return true; });
+        var m4 = new UpdateModel(bad, () => quit++);
         await m4.LookAsync(false);
         await m4.UpdateAsync(null);
-        T.Check(m4.State == UpdateState.Failed && m4.Message.Contains("HashMismatch") && launched is null, "a refused update shows ggd's reason and installs nothing");
+        T.Check(m4.State == UpdateState.Failed && m4.Message.Contains("HashMismatch") && quit == 0, "a refused update shows ggd's reason and installs nothing");
         var hold = new Fake(info, held);
-        var m5 = new UpdateModel(hold, p => { launched = p; return true; });
+        var m5 = new UpdateModel(hold, () => quit++);
         await m5.LookAsync(false);
         await m5.UpdateAsync(null, auto: true);
-        T.Check(m5.State == UpdateState.Available && hold.LastAuto == true && launched is null, "an automatic try held back leaves the banner for the person to choose");
+        T.Check(m5.State == UpdateState.Available && hold.LastAuto == true && quit == 0, "an automatic try held back leaves the banner for the person to choose");
         await m5.SetAutoInstallAsync(true);
         await m5.SetAutoCheckAsync(false);
         T.Check(m5.Settings is { AutoCheck: false, AutoInstall: true }, "the two settings are written through ggd");
 
-        // The installer line: msiexec quietly, the bridge again, the app again; only plain paths.
-        var line = UpdateInstaller.UpgradeLine(@"C:\Windows\System32\cmd.exe", @"C:\Windows\System32\msiexec.exe", @"C:\Users\a\AppData\Local\glassgames\update\staged\ggd-win-x64.msi", @"C:\Users\a\AppData\Local\Programs\ggd\GlassGames.exe", @"C:\Users\a\AppData\Local\Programs\ggd\ggd.exe");
-        T.Check(line is { } l && l.File.EndsWith("cmd.exe") && l.Arguments.Contains("/i \"C:\\Users\\a\\AppData\\Local\\glassgames\\update\\staged\\ggd-win-x64.msi\" /qn /norestart") && l.Arguments.Contains("bridge restart") && l.Arguments.Contains("start \"\" \"C:\\Users\\a\\AppData\\Local\\Programs\\ggd\\GlassGames.exe\""), "the installer line is msiexec /i … /qn, the bridge restart, then the app");
-        T.Check(UpdateInstaller.UpgradeLine(@"C:\Windows\System32\cmd.exe", @"C:\Windows\System32\msiexec.exe", @"C:\x\a&calc.msi", @"C:\a\GlassGames.exe", @"C:\a\ggd.exe") is null
-            && UpdateInstaller.UpgradeLine(@"C:\Windows\System32\cmd.exe", @"C:\Windows\System32\msiexec.exe", @"C:\x\a.msi", @"C:\a\%PATH%\GlassGames.exe", @"C:\a\ggd.exe") is null
-            && UpdateInstaller.UpgradeLine(@"C:\Windows\System32\cmd.exe", @"C:\Windows\System32\msiexec.exe", @"C:\x\a.exe", @"C:\a\GlassGames.exe", @"C:\a\ggd.exe") is null
-            && UpdateInstaller.UpgradeLine(@"cmd.exe", @"C:\Windows\System32\msiexec.exe", @"C:\x\a.msi", @"C:\a\GlassGames.exe", @"C:\a\ggd.exe") is null, "a path with cmd's own characters, a non-MSI, or a relative program is refused");
+        // The installer is ggd's: the app has no installer line of its own to get wrong, and the rollback marker keeps it from re-installing over a rollback.
+        var root = Path.Combine(Path.GetTempPath(), "gg-rb-" + Guid.NewGuid().ToString("N"));
+        T.Check(!UpdateInstaller.RolledBack(root), "no rollback marker: the app may refresh ggd");
+        Directory.CreateDirectory(Path.Combine(root, "glassgames", "update"));
+        File.WriteAllText(Path.Combine(root, "glassgames", "update", "rollback.json"), "{\"from\":\"0.3.0\",\"to\":\"0.2.8\"}");
+        T.Check(UpdateInstaller.RolledBack(root), "a rollback marker is seen, so the app leaves ggd alone");
+        Directory.Delete(root, true);
         T.Check(UpdateInstaller.CantSelfUpdate(@"C:\Users\a\AppData\Local\Programs\ggd\GlassGames.exe", @"C:\Users\a\AppData\Local") is null && UpdateInstaller.CantSelfUpdate(@"D:\build\GlassGames.exe", @"C:\Users\a\AppData\Local") is not null, "only an installed copy updates itself");
     }
 }

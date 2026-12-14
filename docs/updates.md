@@ -29,8 +29,17 @@ Nothing new is trusted. `ggd update` does what `install.sh` and `install.ps1` do
    Linux has the first two.
 4. The new ggd runs and says the version the signed `release.json` names.
 
+5. A signed list older than the newest one this computer has seen is refused (a replay or a frozen mirror); `release.json` carries a
+   signed `published` time for this.
+
+On Windows the signer must be exactly one organization, Drycraf Inc. (an escaped comma in another name can't pass for it); the
+signing service's issuer and the certificate's thumbprint can be pinned in `Trust` as well.
+
 It never goes backwards: a version lower than the one you run is refused, and `--rollback` is the one way down. The previous ggd
-is kept (in `~/.local/share/glassgames/update/previous`, `%LOCALAPPDATA%\glassgames\update\previous` on Windows).
+is kept (in `~/.local/share/glassgames/update/previous`, `%LOCALAPPDATA%\glassgames\update\previous` on Windows), with the signed list
+of its release. A hash stored beside a file proves nothing about who wrote it, so `--rollback` copies the kept ggd beside ggd and checks that
+copy before it is run or installed: Developer ID on a Mac, Authenticode on Windows, and on Linux the kept signed list against the release key.
+`--rollback` leaves a marker, and the apps then don't put their newer bundled ggd back over it (they say so).
 Downloads are https only, from GitHub's public release downloads: no token, no API.
 
 ## How the file is replaced
@@ -40,7 +49,8 @@ Downloads are https only, from GitHub's public release downloads: no token, no A
   one renamed back if that fails), and the leftover removed on a later run.
 - Then the bridge service is restarted (launchd, the scheduled task, or the systemd user unit) so it runs the new ggd, and a studio
   hosted here is rebuilt by the **new** ggd (`ggd host up`; its volumes stay). Rebuilding drops everyone in the studio for about a
-  minute, so it asks first (or `--yes`), and shows who is connected from the studio's presence. A non-interactive run without `--yes` updates
+  minute, so it asks first (or `--yes`), and shows who is connected from the studio's presence. Who is connected is read from the studio container in one step together with its own clock, again right before the bridge is restarted or the
+studio rebuilt, and anything unclear counts as "can't tell", never "nobody". A non-interactive run without `--yes` updates
   ggd and says the studio still runs the older code.
 - A ggd inside the Mac app, or beside `GlassGames.exe`, is the app's to update, and `ggd update` says so; ggd never edits a signed bundle.
 
@@ -52,8 +62,11 @@ The banner says "GlassGames X is available" with **What's new** (the release not
 - **Mac:** the app is checked again where it sits, copied beside the running one, swapped in with two renames (the old one is kept in
   `~/Library/Application Support/GlassGames/previous`), and GlassGames reopens; its first launch puts the newer bundled ggd in
   `~/.local/bin` (never over a newer one) and restarts the bridge. If the app's folder isn't yours to change, macOS asks for permission in
-  its own sheet. From the disk image, or a translocated copy, the app asks you to move it to Applications first.
-- **Windows:** the per-user MSI major upgrade runs quietly (`msiexec /i ... /qn`, no UAC), the bridge is restarted, and the app reopens.
+  its own sheet, and the script it runs as root copies the app itself, verifies that copy (Developer ID team, notarization, Gatekeeper) and
+  aborts if it fails, makes it root's, and swaps with every step checked, keeping the old app in `previous`. From the disk image, or a translocated copy, the app asks you to move it to Applications first.
+- **Windows:** the app runs `ggd update app --install`: ggd verifies the MSI (signature, hash, Authenticode) at the path msiexec will open, in its
+  own staging folder, and starts the per-user major upgrade itself (`msiexec /i ... /qn`, no UAC), then the bridge is restarted if nobody is in a
+  studio hosted here, and the app reopens. The app only quits.
 
 ## Settings
 

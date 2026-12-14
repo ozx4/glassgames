@@ -334,9 +334,15 @@ final class SetupModel {
         installedVersion = await Engine.version()
         // The app was just updated: its ggd is newer than the one in ~/.local/bin. Put it there (never sudo, and never an
         // older one over a newer), and start the bridge service again so it runs it.
-        if installedVersion != nil, SemVer.bundledIsNewer(bundled: bundledVersion, installed: installedVersion), (try? Installer.install()) != nil {
-            installedVersion = await Engine.version()
-            _ = await Runner.run(Installer.installed.path, ["bridge", "restart"])
+        if installedVersion != nil, SemVer.bundledIsNewer(bundled: bundledVersion, installed: installedVersion) {
+            if let m = AppUpdate.rollbackMarker() {
+                // The person rolled ggd back on purpose: say so, and leave it.
+                UpdateModel.shared.state = .failed("ggd was rolled back to \(m.to) on purpose, so GlassGames didn't put its newer ggd back. Run ggd update to go forward.")
+            } else if (try? Installer.install()) != nil {
+                installedVersion = await Engine.version()
+                // Only when nobody is in a studio hosted here (ggd checks).
+                _ = await Runner.run(Installer.installed.path, ["bridge", "restart", "--if-idle"])
+            }
         }
         tools = Tool.look(side: a.side)
         guard installedVersion != nil, a.side != nil, a.side == .join || gameOK, let r = try? await Engine.status(answerFlags) else { return }

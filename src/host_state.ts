@@ -74,39 +74,81 @@ export function ensureDir(dir: string, acl: AclOptions = {}): void {
   else fs.chmodSync(dir, 0o700);
 }
 
+/** Windows only: a rename that fails because something holds the target open (the container's mount of hub.json). */
+const heldOpen = (e: unknown): boolean => ["EPERM", "EBUSY", "EACCES"].includes((e as NodeJS.ErrnoException).code ?? "");
+
+export interface WriteOptions extends AclOptions {
+  /** Tests: the rename and the wait between tries. */
+  rename?: (from: string, to: string) => void;
+  sleep?: (ms: number) => void;
+}
+
+/** Write `bytes` to a new file beside `file`, locked to the user before any byte is in it. */
+function newPrivateFile(tmp: string, bytes: Buffer, win: boolean, acl: AclOptions): void {
+  const fd = fs.openSync(tmp, "w", 0o600);
+  try {
+    // Windows has no mode bits: the file is locked to the user (icacls) before any secret is in it.
+    if (win) restrictToUser(tmp, acl);
+    else fs.fchmodSync(fd, 0o600);
+    fs.writeSync(fd, bytes);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Write a file, 0600, whole or not at all: a new file (mode set before its bytes) renamed into place. The container
  * reads its config and key only when it starts, and a start finds the file by its path, so replacing it is safe.
+ *
+ * Windows can't replace a file something holds open (the container's bind mount of hub.json), so there, in order: the
+ * rename is tried again (5 times, 100 ms apart); then the bytes go to a second new file, locked first, and that is
+ * renamed; and only then the file is written in place, after being locked to the user, never before.
  */
-export function writePrivate(file: string, data: string | Buffer, acl: AclOptions = {}): void {
+export function writePrivate(file: string, data: string | Buffer, acl: WriteOptions = {}): void {
   const tmp = `${file}.${process.pid}.tmp`;
+  const tmp2 = `${file}.${process.pid}.2.tmp`;
   const win = (acl.platform ?? process.platform) === "win32";
+  const rename = acl.rename ?? fs.renameSync;
+  const sleep = acl.sleep ?? ((ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
   const bytes = typeof data === "string" ? Buffer.from(data) : data;
   try {
-    const fd = fs.openSync(tmp, "w", 0o600);
+    newPrivateFile(tmp, bytes, win, acl);
     try {
-      // Windows has no mode bits: the file is locked to the user (icacls) before any secret is in it.
-      if (win) restrictToUser(tmp, acl);
-      else fs.fchmodSync(fd, 0o600);
-      fs.writeSync(fd, bytes);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
-    try {
-      fs.renameSync(tmp, file);
+      rename(tmp, file);
     } catch (e) {
-      // Windows can't replace a file something holds open (the container's bind mount of hub.json): write it in
-      // place instead. The file already there carries the user-only ACL, which a write doesn't change.
-      const code = (e as NodeJS.ErrnoException).code;
-      if (!win || !(code === "EPERM" || code === "EBUSY" || code === "EACCES") || !fs.existsSync(file)) throw e;
-      fs.writeFileSync(file, bytes);
-      restrictToUser(file, acl);
-      fs.rmSync(tmp, { force: true });
+      if (!win || !heldOpen(e) || !fs.existsSync(file)) throw e;
+      let renamed = false;
+      for (let i = 0; i < 5 && !renamed; i++) {
+        sleep(100);
+        try {
+          rename(tmp, file);
+          renamed = true;
+        } catch (again) {
+          if (!heldOpen(again)) throw again;
+        }
+      }
+      if (!renamed) {
+        try {
+          newPrivateFile(tmp2, bytes, win, acl);
+          rename(tmp2, file);
+          renamed = true;
+        } catch (second) {
+          if (!heldOpen(second)) throw second;
+        }
+      }
+      if (!renamed) {
+        // The file itself, locked to the user first: whatever it was, nobody else can read the new bytes.
+        restrictToUser(file, acl);
+        fs.writeFileSync(file, bytes);
+        fs.rmSync(tmp, { force: true });
+      }
     }
   } catch (e) {
     fs.rmSync(tmp, { force: true });
     throw e;
+  } finally {
+    fs.rmSync(tmp2, { force: true });
   }
 }
 

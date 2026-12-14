@@ -24,6 +24,8 @@ import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, pol
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
 import { firstLine, openCommand } from "./host_run.ts";
+import { restrictToUser } from "./private.ts";
+import { winTool } from "./winsys.ts";
 import { CONTAINER, gameOf, parseInspect } from "./host_core.ts";
 import { makeShared } from "./shared_repo.ts";
 import { needsStandUp, starterFiles } from "./stage.ts";
@@ -181,6 +183,8 @@ function loadState(file: string): State {
 
 function saveState(file: string, s: State): void {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  // The state holds a join code's token: on Windows the folder is the user's alone (no mode bits there).
+  if (process.platform === "win32") restrictToUser(path.dirname(file), { dir: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writePrivate(tmp, `${JSON.stringify(s, null, 2)}\n`);
   fs.renameSync(tmp, file);
@@ -266,8 +270,9 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     say("This computer joins a studio (hosting one needs a Mac, Linux or Windows computer).");
     mode = "join";
   }
-  // A Windows PC nobody has said a side for, and nobody is at: it joins, as every Windows PC did before it could host
-  // (the installer's "Open when installed" runs this with no flags).
+  // A Windows PC nobody has said a side for and nobody is at (a script, a service): it joins, as every Windows PC did
+  // before it could host. At a terminal (the installer's "Open when installed" runs `ggd open` in an interactive
+  // PowerShell) it asks host or join below, like a Mac, and never hosts unless the person chooses.
   if (!mode && d.platform === "win32" && !interactive && sub !== "status") {
     say("No side chosen, so this computer joins a studio (to host one: ggd setup --host).");
     mode = "join";
@@ -1128,7 +1133,7 @@ async function githubInvites(c: Ctx): Promise<void> {
 }
 
 async function copyToClipboard(c: Ctx, text: string): Promise<boolean> {
-  const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : c.d.platform === "win32" ? [["clip", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
+  const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : c.d.platform === "win32" ? [[winTool("clip.exe", c.d.env), []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
   for (const [bin, args] of tools) if ((await c.d.run(bin, args, { input: text, timeoutMs: 5000 })).ok) return true;
   return false;
 }
@@ -1148,7 +1153,7 @@ async function tailscalePolicy(c: Ctx): Promise<void> {
     c.noteUrls(POLICY_PAGE);
     if (c.interactive) {
       if (await copyToClipboard(c, lines.join("\n"))) say("(The lines are on your clipboard.)");
-      if (!o.noOpen) await d.run(...openCommand(d.platform, POLICY_PAGE), { timeoutMs: 10_000 });
+      if (!o.noOpen) await d.run(...openCommand(d.platform, POLICY_PAGE, d.env), { timeoutMs: 10_000 });
       if (await confirm(c, "Have you added them?")) st.marks["tailscale-policy"] = "done";
     } else say("Once added: ggd setup --done tailscale-policy   (or give --tailscale-api-key-file PATH --apply-tailscale-policy)");
   };
@@ -1258,7 +1263,7 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       c.noteUrls(`${r.out}\n${r.err}`);
       if (c.urls.length) {
         say("Sign Tailscale in: open the link, then run setup again.");
-        if (c.interactive && !o.noOpen) await d.run(...openCommand(d.platform, c.urls[0]), { timeoutMs: 10_000 });
+        if (c.interactive && !o.noOpen) await d.run(...openCommand(d.platform, c.urls[0], d.env), { timeoutMs: 10_000 });
       } else say("Tailscale isn't signed in: sign in from its app or run tailscale up, then run setup again.");
       return;
     }
@@ -1307,7 +1312,7 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       const url = a.invite!;
       say("Accept the studio's invite: it shares the studio's machine with you.");
       if (c.interactive) {
-        const opened = o.noOpen ? false : (await d.run(...openCommand(d.platform, url), { timeoutMs: 10_000 })).ok;
+        const opened = o.noOpen ? false : (await d.run(...openCommand(d.platform, url, d.env), { timeoutMs: 10_000 })).ok;
         if (!opened) {
           say("Open this link in your browser and accept it:");
           c.noteUrls(url);

@@ -65,8 +65,8 @@ private struct Footer: View {
             Spacer()
             Button { m.next() } label: {
                 HStack(spacing: 8) {
-                    if m.installing || m.running == "all" || m.approving || m.waitingForTools || m.startingDocker { ProgressView().controlSize(.small).tint(GG.engraved) }
-                    Text(m.installing ? "Installing…" : (m.running == "all" || m.approving || m.waitingForTools || m.startingDocker) ? "Setting Up…" : m.continueTitle)
+                    if m.installing || m.running == "all" || m.approving || m.waitingForTools { ProgressView().controlSize(.small).tint(GG.engraved) }
+                    Text(m.installing ? "Installing…" : (m.running == "all" || m.approving || m.waitingForTools) ? "Setting Up…" : m.continueTitle)
                 }
             }
             .buttonStyle(SilverKey())
@@ -184,7 +184,7 @@ private struct SideStep: View {
         VStack(spacing: 0) {
             StepHead(step: .side, title: "Host or join?", line: "One Mac runs the team's studio. Everyone else joins it over your tailnet.")
             HStack(spacing: 16) {
-                card(.host, "server.rack", "Host a studio", "This Mac runs the shared studio and the game's build for your team.", "Needs Docker and Tailscale")
+                card(.host, "server.rack", "Host a studio", "This Mac runs the shared studio and the game's build for your team.", "Needs Tailscale")
                 card(.join, "person.badge.plus", "Join a team", "Someone hosts it already and sent you a line to run.", "Needs Tailscale")
             }
             .padding(.horizontal, 44)
@@ -565,7 +565,7 @@ private struct RunStep: View {
     var body: some View {
         @Bindable var m = m
         let complete = m.report?.complete == true
-        let busy = m.installing || m.running != nil || m.approving || m.waitingForTools || m.startingDocker
+        let busy = m.installing || m.running != nil || m.approving || m.waitingForTools
         VStack(spacing: 0) {
             StepHead(step: .run, title: complete ? "All set" : (m.failure != nil ? "Setup stopped" : "Setting up"),
                      line: complete ? "Your studio is ready." : "GlassGames sets everything up by itself. Anything that needs you shows up here.")

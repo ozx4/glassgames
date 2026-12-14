@@ -1,68 +1,93 @@
 import AppKit
 import SwiftUI
 
-/// GlassGames for the Mac: the setup window the disk image opens. It installs ggd and walks through `ggd setup`, the
-/// same steps the install script and the agent command take (src/setup.ts). Opened again later, it shows where
-/// setup stands, and opens the studio.
+/// GlassGames for the Mac: the setup window the disk image opens, and, once setup is complete, the Manage studio window
+/// as the app's home. Opened again later, it goes straight to Manage (setup status says it is complete); "Run Setup
+/// Again…" in the app menu brings the setup flow back for a change or a repair.
 @main
 struct GlassGamesApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = SetupModel()
     @State private var manage = ManageModel()
     @State private var upgrade = UpgradeModel.shared
-    @Environment(\.openWindow) private var openWindow
 
     init() { GG.registerFonts() }
 
     var body: some Scene {
         Window("GlassGames", id: "setup") {
-            Group {
-                // GG_STEP=manage: the picture of the Manage window, drawn in place of the setup window.
-                if Snapshot.manage { ManageView() } else if Snapshot.engine { UpgradeView() } else { SetupView() }
-            }
+            AppRoot()
                 .environment(model)
                 .environment(manage)
                 .environment(upgrade)
-                // The unlock link (glassgames://engine/unlock?...) brings the Upgrade window forward.
-                .onChange(of: upgrade.surface, initial: true) { _, n in
-                    if n > 0 { openWindow(id: "upgrade"); NSApp.activate(ignoringOtherApps: true) }
+                // The unlock link (glassgames://engine/unlock?...) brings the app forward.
+                .onChange(of: upgrade.surface) { _, n in
+                    if n > 0 { NSApp.activate(ignoringOtherApps: true) }
                 }
                 .task {
                     if Snapshot.active { Snapshot.seed(model) } else { await model.launch() }
                     await model.arrive()
                 }
+                .task { await upgrade.maintain() }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {}
-            ManageCommands()
-            UpgradeCommands()
+            HomeCommands(model: model)
+            UpgradeCommands(um: upgrade)
         }
-
-        Window("Manage studio", id: "manage") {
-            ManageView()
-                .environment(model)
-                .environment(manage)
-                .environment(upgrade)
-        }
-        .windowResizability(.contentSize)
-
-        Window("GlassGames Game Engine", id: "upgrade") {
-            UpgradeView()
-                .environment(upgrade)
-        }
-        .windowResizability(.contentSize)
     }
 }
 
-private struct ManageCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
+/// What the one window shows: nothing until the first look at setup is done, then Manage studio at home or the setup
+/// flow. The engine's sheet and the unlock animation sit over either.
+struct AppRoot: View {
+    @Environment(SetupModel.self) private var m
+    @Environment(UpgradeModel.self) private var um
+
+    var body: some View {
+        @Bindable var um = um
+        Group {
+            if m.launching {
+                SceneGround().frame(width: 620, height: 700)
+            } else if m.home {
+                ManageView()
+            } else {
+                SetupView()
+            }
+        }
+        // Over the window, never part of its size.
+        .overlay {
+            ZStack {
+                if Snapshot.active, um.showSheet {
+                    // A picture can't show a sheet (its own window): the same sheet is drawn over the window instead.
+                    Color.black.opacity(0.45)
+                    EngineSheet()
+                        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(hex: 0x17171a)))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.09)))
+                        .shadow(color: .black.opacity(0.6), radius: 30, y: 14)
+                }
+                if let p = um.unlocking { UnlockOverlay(plan: p) }
+            }
+        }
+        .sheet(isPresented: Binding(get: { um.showSheet && !Snapshot.active }, set: { if !$0 { um.closeSheet() } })) {
+            EngineSheet().background(Color(hex: 0x17171a))
+        }
+        .navigationTitle(m.home ? (m.a.side == .join ? "Your studio" : "Manage studio") : "GlassGames")
+    }
+}
+
+private struct HomeCommands: Commands {
+    var model: SetupModel
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
-            Button("Manage Studio…") { openWindow(id: "manage") }
+            Button("Manage Studio") { model.home = true }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(model.home || model.report?.complete != true)
+            Button("Run Setup Again…") { model.runSetupAgain() }
+                .disabled(model.launching)
+            Divider()
         }
     }
 }
@@ -97,15 +122,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// repo), gh-new-taken, gh-missing, gh-signin or gh-code; GG_LOCAL=1 a joiner's line for a local game; GG_STANDUP=1
 /// (done) a new game the agent stands up; GG_DELAY the seconds to wait before the picture (1.2).
 ///
-/// The Game Engine window, with no store and no license file: GG_STEP=engine GG_ENGINE=buy|waiting|unlocked|error.
+/// The Manage window, the app's home, with sample data (GG_FAKE=1 runs no program):
 ///
-/// The Manage window, with sample data (GG_FAKE=1 runs no program):
+///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_HOME=1 GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
 ///
-///     GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=invites|requests|people|studio|settings GG_FAKE=1 GlassGames.app/Contents/MacOS/GlassGames
+/// GG_SIDE=join is the joiner's reduced Manage (Studio and Settings); GG_STANDUP=1 adds the "Build it with your agent" card.
+/// The engine and membership, over Manage, with no store and no license file (a snapshot draws the sheet and the popovers
+/// in place, loads nothing, and stores no choice): GG_ENGINE=pill|pitch|sheet|plans|checkout|unlocking|unlocked|member|ended,
+/// and GG_POPOVER=1 draws the badge's status popover (unlocked, member, ended).
 enum Snapshot {
     static var active: Bool { Env.process["GG_SNAPSHOT"] != nil }
-    static var manage: Bool { active && Env.process["GG_STEP"] == "manage" }
-    static var engine: Bool { active && Env.process["GG_STEP"] == "engine" }
+    static var manage: Bool { active && (Env.process["GG_STEP"] == "manage" || Env.process["GG_HOME"] == "1") }
 
     @MainActor static func seed(_ m: SetupModel) {
         let side = Side(rawValue: Env.process["GG_SIDE"] ?? "host") ?? .host
@@ -146,12 +173,13 @@ enum Snapshot {
             m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         }
         let step = SetupModel.Step(rawValue: Env.process["GG_STEP"] ?? "welcome") ?? .welcome
-        if step == .run || step == .done { m.installedVersion = "ggd 0.2.6"; seedRun(m, side) }
-        m.step = step
+        if step == .run || step == .done || manage { m.installedVersion = "ggd 0.2.6"; seedRun(m, side, defaultState: manage ? "complete" : "waiting") }
+        m.step = manage ? .done : step
+        m.home = manage
     }
 
-    @MainActor private static func seedRun(_ m: SetupModel, _ side: Side) {
-        let state = Env.process["GG_STATE"] ?? "waiting"
+    @MainActor private static func seedRun(_ m: SetupModel, _ side: Side, defaultState: String) {
+        let state = Env.process["GG_STATE"] ?? defaultState
         typealias S = SetupReport.Step
         func s(_ id: String, _ title: String, _ status: String, _ detail: String, outward: Bool = false) -> S {
             S(id: id, title: title, status: status, detail: detail, command: nil, outward: outward)

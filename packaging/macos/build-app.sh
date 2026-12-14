@@ -50,7 +50,7 @@ if [ -n "${GG_LICENSE_KEY:-}" ]; then
   src="$work/src"
   echo "== license key baked in"
 fi
-swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit \
+swiftc -O -parse-as-library -swift-version 5 -target "$target" -framework SwiftUI -framework AppKit -framework WebKit \
   "$src"/*.swift -o "$app/Contents/MacOS/GlassGames"
 
 echo "== ggd ($ggd)"

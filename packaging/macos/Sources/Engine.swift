@@ -717,15 +717,21 @@ enum EngineLicense {
 
     // MARK: Checking
 
-    /// The payload, when the license is well formed, signed by `key`, and for this product. Otherwise nil.
-    static func verify(_ license: String, key: Curve25519.Signing.PublicKey) -> Payload? {
+    /// The signed body of a license with this prefix: well formed and signed by `key`. Nothing is read from it here.
+    static func open(_ license: String, prefix: String, key: Curve25519.Signing.PublicKey) -> Data? {
         let text = license.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix(prefix) else { return nil }
         let parts = text.dropFirst(prefix.count).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 2, let body = unb64url(parts[0]), let sig = unb64url(parts[1]), sig.count == 64 else { return nil }
         let signed = Data((prefix + parts[0]).utf8)
         guard key.isValidSignature(sig, for: signed) else { return nil }
-        guard let p = try? JSONDecoder().decode(Payload.self, from: body),
+        return body
+    }
+
+    /// The payload, when the license is well formed, signed by `key`, and for this product. Otherwise nil.
+    static func verify(_ license: String, key: Curve25519.Signing.PublicKey) -> Payload? {
+        guard let body = open(license, prefix: prefix, key: key),
+              let p = try? JSONDecoder().decode(Payload.self, from: body),
               p.v == 1, p.product == "glassgames-engine", p.sku == "engine", isPurchaseID(p.purchase), p.iat > 0 else { return nil }
         return p
     }
@@ -775,4 +781,117 @@ enum EngineLicense {
     }
 
     static func remove(at url: URL = file) { try? FileManager.default.removeItem(at: url) }
+}
+
+// MARK: - The membership license
+
+/// The membership's license: `ggm1.` + base64url(JSON payload) + `.` + base64url(Ed25519 signature over `ggm1.` +
+/// base64url(payload)), signed with the engine license's key. It is good only while now < exp, and a valid one also
+/// counts as the engine being unlocked. The app asks the store for a fresh one when exp is near.
+enum Membership {
+    static let prefix = "ggm1."
+    static let plans = ["monthly", "annual"]
+    /// A license within this long of its end is refreshed, at most once a day.
+    static let refreshWindow: TimeInterval = 7 * 86_400
+    static let refreshEvery: TimeInterval = 86_400
+
+    struct Payload: Codable, Equatable {
+        var v: Int
+        var product: String
+        var plan: String
+        var member: String
+        var iat: Int
+        var exp: Int
+        var ends: Date { Date(timeIntervalSince1970: TimeInterval(exp)) }
+    }
+
+    /// The payload when the text is a well formed membership license signed by `key`, expired or not.
+    static func read(_ license: String, key: Curve25519.Signing.PublicKey) -> Payload? {
+        guard let body = EngineLicense.open(license, prefix: prefix, key: key),
+              let p = try? JSONDecoder().decode(Payload.self, from: body),
+              p.v == 1, p.product == "glassgames-membership", plans.contains(p.plan), EngineLicense.isPurchaseID(p.member),
+              p.iat > 0, p.exp > p.iat else { return nil }
+        return p
+    }
+
+    /// Valid only while now < exp.
+    static func verify(_ license: String, key: Curve25519.Signing.PublicKey, now: Date = Date()) -> Payload? {
+        guard let p = read(license, key: key), now.timeIntervalSince1970 < TimeInterval(p.exp) else { return nil }
+        return p
+    }
+
+    /// Whether to ask the store for a fresh license: exp is within the window (or past), and the last ask was a day ago or never.
+    static func refreshDue(exp: Int, lastAsked: Date?, now: Date = Date()) -> Bool {
+        guard TimeInterval(exp) - now.timeIntervalSince1970 <= refreshWindow else { return false }
+        guard let last = lastAsked else { return true }
+        return now.timeIntervalSince(last) >= refreshEvery
+    }
+
+    static var file: URL {
+        if let f = Env.process["GG_MEMBERSHIP_FILE"], !f.isEmpty { return URL(fileURLWithPath: f) }
+        return Env.home.appendingPathComponent("Library/Application Support/GlassGames/membership-license")
+    }
+}
+
+// MARK: - What the store sends back
+
+/// The page a purchase ends on, and what the app takes from it. The app's own checkout window watches for it and cancels
+/// the navigation: only the configured site's origin, only that path, only a Stripe session id.
+enum StoreLink {
+    enum Kind {
+        case engine, membership
+        var thanksPath: String { self == .engine ? "/engine/thanks" : "/membership/thanks" }
+        var checkoutPath: String { self == .engine ? "api/engine/checkout" : "api/membership/checkout" }
+        var licensePath: String { self == .engine ? "api/engine/license" : "api/membership/license" }
+    }
+
+    /// The Checkout session id (cs_test_… or cs_live_…) in the thanks page's address, or nil for anything else.
+    static func session(from url: URL, kind: Kind, origin: URL = EngineLicense.storeURL) -> String? {
+        guard sameOrigin(url, origin),
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.user == nil, c.password == nil,
+              c.path == kind.thanksPath || c.path == kind.thanksPath + "/" else { return nil }
+        let ids = (c.queryItems ?? []).filter { $0.name == "session_id" }
+        guard ids.count == 1, let id = ids[0].value, isSession(id) else { return nil }
+        return id
+    }
+
+    static func isSession(_ s: String) -> Bool {
+        guard s.hasPrefix("cs_test_") || s.hasPrefix("cs_live_"), s.utf8.count <= 200 else { return false }
+        let rest = s.dropFirst(8)
+        return rest.utf8.count >= 8 && rest.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x61 && $0 <= 0x7a) }
+    }
+
+    private static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
+        func key(_ u: URL) -> String? {
+            guard let s = u.scheme?.lowercased(), s == "https" || s == "http", let h = u.host?.lowercased() else { return nil }
+            return "\(s)://\(h):\(u.port ?? (s == "https" ? 443 : 80))"
+        }
+        guard let x = key(a), let y = key(b) else { return false }
+        return x == y
+    }
+}
+
+// MARK: - The buy offer's reminder
+
+/// "Buy GlassGames Engine" in the sidebar can be put away for a week, or for good. A snapshot (a picture for review)
+/// never stores a choice.
+enum EnginePrompt {
+    static let snoozeDays = 7
+
+    struct Choice: Equatable {
+        var never = false
+        /// Epoch seconds before which the pill stays away.
+        var until: Double = 0
+    }
+
+    static func showsPill(_ c: Choice, now: Date = Date()) -> Bool {
+        !c.never && now.timeIntervalSince1970 >= c.until
+    }
+
+    /// The choice after "No Thanks": away for 7 days, or for good with "Never ask again". Unchanged in a snapshot.
+    static func putAway(_ c: Choice, never: Bool, now: Date = Date(), snapshot: Bool) -> Choice {
+        if snapshot { return c }
+        if never { return Choice(never: true, until: c.until) }
+        return Choice(never: c.never, until: now.addingTimeInterval(Double(snoozeDays) * 86_400).timeIntervalSince1970)
+    }
 }

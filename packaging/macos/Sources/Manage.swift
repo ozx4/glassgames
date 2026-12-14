@@ -37,7 +37,7 @@ final class ManageModel {
 
     /// No program is run in a snapshot or demo (GG_FAKE=1): the sample data below stands in, and actions change it.
     let fake = Env.process["GG_FAKE"] == "1"
-    var section: Section = .invites
+    var section: Section = .studio
     /// One plain line per section, shown under it: "Couldn't approve: ...".
     var errors: [Section: String] = [:]
     var working: Set<String> = []
@@ -249,16 +249,24 @@ final class ManageModel {
 
 // MARK: - Views
 
+/// The app's home: the Manage studio window. A host has every section; someone who joined a studio has the two that
+/// apply to them, Studio and Settings.
 struct ManageView: View {
     @Environment(ManageModel.self) private var mm
+    @Environment(SetupModel.self) private var setup
+
+    private var joined: Bool { setup.a.side == .join }
+    private var sections: [ManageModel.Section] { joined ? [.studio, .settings] : ManageModel.Section.allCases }
+    private var current: ManageModel.Section { sections.contains(mm.section) ? mm.section : .studio }
 
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar()
-                .frame(width: 200)
+            Sidebar(sections: sections, current: current, title: joined ? "YOUR STUDIO" : "MANAGE STUDIO")
+                .frame(width: 216)
+                .zIndex(1)
             Rectangle().fill(Color.white.opacity(0.06)).frame(width: 1)
             Group {
-                switch mm.section {
+                switch current {
                 case .invites: InvitesSection()
                 case .requests: RequestsSection()
                 case .people: PeopleSection()
@@ -266,10 +274,10 @@ struct ManageView: View {
                 case .settings: SettingsSection()
                 }
             }
-            .id(mm.section)
+            .id(current)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(width: 920, height: 560)
+        .frame(width: 936, height: 640)
         .background { SceneGround() }
         .preferredColorScheme(.dark)
         .tint(GG.sage)
@@ -278,16 +286,18 @@ struct ManageView: View {
 
 private struct Sidebar: View {
     @Environment(ManageModel.self) private var mm
-    @Environment(\.openWindow) private var openWindow
+    var sections: [ManageModel.Section]
+    var current: ManageModel.Section
+    var title: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("MANAGE STUDIO")
+            Text(title)
                 .font(.system(size: 10.5, weight: .semibold)).kerning(1.2)
                 .foregroundStyle(GG.ink3)
                 .padding(.leading, 12).padding(.bottom, 8)
-            ForEach(ManageModel.Section.allCases) { s in
-                let on = mm.section == s
+            ForEach(sections) { s in
+                let on = current == s
                 Button { mm.section = s } label: {
                     HStack(spacing: 9) {
                         Image(systemName: s.symbol).font(.system(size: 13, weight: .medium)).frame(width: 18)
@@ -310,20 +320,10 @@ private struct Sidebar: View {
                 .buttonStyle(.plain)
             }
             Spacer()
-            Button { openWindow(id: "upgrade"); NSApp.activate(ignoringOtherApps: true) } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: "gamecontroller").font(.system(size: 13, weight: .medium)).frame(width: 18).foregroundStyle(GG.ink3)
-                    Text("Game Engine…").font(.system(size: 13)).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(GG.ink2)
-                .padding(.horizontal, 12).frame(height: 32)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.bottom, 14)
+            EngineFoot()
+                .padding(.bottom, 16)
         }
-        .padding(.horizontal, 12).padding(.top, 28)
+        .padding(.horizontal, 12).padding(.top, 34)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 }
@@ -331,6 +331,7 @@ private struct Sidebar: View {
 /// A section's frame: title, one line about it, its content, then the one-line failure.
 private struct Pane<Content: View>: View {
     @Environment(ManageModel.self) private var mm
+    @Environment(SetupModel.self) private var setup
     var section: ManageModel.Section
     var line: String
     @ViewBuilder var content: Content
@@ -349,7 +350,7 @@ private struct Pane<Content: View>: View {
             }
         }
         .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 22)
-        .task { await mm.refresh(section) }
+        .task { if !(setup.a.side == .join && section == .studio) { await mm.refresh(section) } }
     }
 }
 
@@ -635,10 +636,21 @@ private struct StudioSection: View {
     @Environment(ManageModel.self) private var mm
     @Environment(SetupModel.self) private var setup
 
+    private var joined: Bool { setup.a.side == .join }
+
     var body: some View {
-        Pane(section: .studio, line: "How the shared studio is doing, from ggd host status.") {
+        Pane(section: .studio, line: joined ? "Your workspace on the shared studio." : "How the shared studio is doing, from ggd host status.") {
             VStack(alignment: .leading, spacing: 16) {
-                if let lines = mm.status {
+                // A new game is empty until the person's agent builds it with them.
+                if !joined, setup.report?.standUp == true { BuildWithAgent() }
+                if joined {
+                    HStack(alignment: .firstTextBaseline, spacing: 9) {
+                        Circle().fill(GG.sage).frame(width: 6, height: 6).offset(y: -1)
+                        Text("You're in. Your workspace opens the studio on \(setup.join?.host ?? "the shared studio") beside your copy of the game.")
+                            .font(.system(size: 13)).foregroundStyle(GG.ink).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16).raised()
+                } else if let lines = mm.status {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(lines) { l in
                             HStack(alignment: .firstTextBaseline, spacing: 9) {
@@ -653,11 +665,32 @@ private struct StudioSection: View {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 40)
                 }
                 HStack(spacing: 10) {
-                    Button("Open the studio") { setup.openStudio() }.buttonStyle(SilverKey())
-                    Button("Check again") { Task { await mm.refresh(.studio) } }.buttonStyle(GraphiteKey())
+                    Button(joined ? "Open the workspace" : "Open the studio") { setup.openStudio() }.buttonStyle(SilverKey())
+                    if !joined { Button("Check again") { Task { await mm.refresh(.studio) } }.buttonStyle(GraphiteKey()) }
                 }
             }
         }
+    }
+}
+
+/// A new game is empty until the person's agent builds it with them, from the brief setup put in it (AGENTS.md).
+private struct BuildWithAgent: View {
+    @Environment(SetupModel.self) private var m
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            MetalTile(symbol: "sparkles", size: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Build it with your agent").font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink)
+                Text("Your game is empty. Your agent asks what you want to make, then sets it up with you.")
+                    .font(.system(size: 12)).foregroundStyle(GG.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("Open your agent") { m.openAgent() }.buttonStyle(GraphiteKey(compact: true))
+        }
+        .padding(16)
+        .raised()
     }
 }
 

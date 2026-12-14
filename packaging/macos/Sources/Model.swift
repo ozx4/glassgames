@@ -53,6 +53,10 @@ final class SetupModel {
     }
 
     var step: Step = .welcome
+    /// Setup is complete and the Manage studio window is the app's home; false while setup runs (or runs again).
+    var home = false
+    /// The first look at where setup stands, before anything is drawn.
+    var launching = Env.process["GG_FAKE"] != "1"
     var a = Answers() { didSet { save() } }
 
     // Install
@@ -122,7 +126,7 @@ final class SetupModel {
     /// Only what a person chooses has a screen: the side, the game (or the co-dev's line). Installing ggd and every step of
     /// setup run by themselves on the Setting up screen (owner, 2026-12-13: "this should all be done on install, and only
     /// things that need a manual input should be on the setup").
-    var flow: [Step] { [.welcome, .side, a.side == .join ? .invite : .game, .run, .done] }
+    var flow: [Step] { [.welcome, .side, a.side == .join ? .invite : .game, .run] }
     var at: Int { flow.firstIndex(of: step) ?? 0 }
 
     var join: JoinLine? { JoinLine.parse(a.joinLine) }
@@ -162,6 +166,12 @@ final class SetupModel {
     }
 
     func back() { go(flow[max(at - 1, 0)]) }
+
+    /// "Run Setup Again…": the setup flow from its start, for a change or a repair. It ends at home again.
+    func runSetupAgain() {
+        home = false
+        go(.welcome)
+    }
 
     // MARK: The host's game
 
@@ -290,20 +300,20 @@ final class SetupModel {
         switch step {
         case .welcome: "Get Started"
         case .run: report?.complete == true ? "Continue" : (failure != nil || stuck ? "Try Again" : "Setting Up…")
-        case .done: a.side == .join ? "Open Workspace" : "Open the Studio"
         default: "Continue"
         }
     }
 
-    /// Where the app opens: at the end when setup is complete, else at the start.
+    /// Where the app opens: at home (Manage studio) when setup is complete, else at the start.
     func launch() async {
+        defer { launching = false }
         if fake { return }
         bundledVersion = await Installer.bundledVersion()
         installedVersion = await Engine.version()
         tools = Tool.look(side: a.side)
         guard installedVersion != nil, a.side != nil, a.side == .join || gameOK, let r = try? await Engine.status(answerFlags) else { return }
         report = r
-        if r.complete { step = .done }
+        if r.complete { step = .done; home = true }
     }
 
     /// What each step looks at when it is shown.
@@ -464,6 +474,7 @@ final class SetupModel {
     func finished() {
         guard step == .run else { return }
         go(.done)
+        home = true
         if openWhenInstalled, !openedWhenInstalled {
             openedWhenInstalled = true
             openStudio()

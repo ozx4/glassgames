@@ -54,7 +54,7 @@ export function readAsset(key: string): Buffer | undefined {
 export const STARTER_GUIDES = ["README.md", "languages-and-engines.md", "platform-pc.md", "platform-web.md", "platform-mobile.md", "platform-console.md", "agent-routing.md"] as const;
 
 /** License texts shipped beside pinned downloads (src/tools.ts names them per tool: its test checks this list covers them). */
-export const LICENSE_FILES = ["colima-LICENSE.txt", "lima-LICENSE.txt", "docker-cli-LICENSE.txt", "docker-cli-NOTICE.txt"] as const;
+export const LICENSE_FILES = ["colima-LICENSE.txt", "lima-LICENSE.txt", "docker-cli-LICENSE.txt", "docker-cli-NOTICE.txt", "podman-LICENSE.txt", "wsl-LICENSE.txt"] as const;
 
 /** The files a packaged build embeds (the build script reads this list). */
 export const ASSET_FILES = ["src/cli.ts", "assets/emblem/mark-sage.png", "web/app.js", "web/index.html", "web/style.css", ...STARTER_GUIDES.map((g) => `assets/starter/guides/${g}`), ...LICENSE_FILES.map((f) => `assets/licenses/${f}`)] as const;

@@ -75,6 +75,27 @@ export const TOOLS: Record<string, ToolSpec> = {
       "darwin-x64": { url: "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz", sha256: "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d", format: "tar.gz", exe: "docker/docker" },
     },
   },
+  // Windows: the Podman client (podman.exe) with gvproxy.exe and win-sshproxy.exe beside it. podman looks for its helpers
+  // in its own folder on Windows (containers/common config_windows.go: helper_binaries_dir = $BINDIR), so the release zip
+  // runs `podman machine init` as it is, with no installer, no registry entry and no admin rights. The hashes are the
+  // `shasums` file of the v6.2.1 release.
+  podman: {
+    name: "podman", version: "6.2.1", license: "Apache-2.0", licenseFiles: ["podman-LICENSE.txt"], homepage: `${GH}/containers/podman`,
+    assets: {
+      "win32-x64": { url: `${GH}/containers/podman/releases/download/v6.2.1/podman-remote-release-windows_amd64.zip`, sha256: "a42468966997bade4e161b8a5aac96f757f4f88e5d5aa8a4ccaa4e3c089bd55d", format: "zip", exe: "podman-6.2.1/usr/bin/podman.exe" },
+      "win32-arm64": { url: `${GH}/containers/podman/releases/download/v6.2.1/podman-remote-release-windows_arm64.zip`, sha256: "56fc19da947fbc62deaaf55ff09acb8607c017ee068f2cee879122a5d02bd15d", format: "zip", exe: "podman-6.2.1/usr/bin/podman.exe" },
+    },
+  },
+  // Windows: Microsoft's own WSL installer (Microsoft-signed), for a host whose PC lacks WSL. The inbox `wsl --install
+  // --no-distribution` refuses on a PC without WSL, and this MSI is the one step that needs admin (src/engine_win.ts).
+  // Large (about 350 MB), so it is streamed to disk. The hashes are the digests GitHub shows for the 3.0.5 release assets.
+  wsl: {
+    name: "wsl", version: "3.0.5", license: "MIT", licenseFiles: ["wsl-LICENSE.txt"], homepage: `${GH}/microsoft/WSL`,
+    assets: {
+      "win32-x64": { url: `${GH}/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.x64.msi`, sha256: "2313efc5873e3f8552f42e77f950fabd913c0289078fa89d2100f3421a525eaa", format: "binary", exe: "wsl.msi" },
+      "win32-arm64": { url: `${GH}/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.arm64.msi`, sha256: "0596d4e3f4df1d7c78eed39ac83576863a9fd663c90fac35f76ba7d2c8d79157", format: "binary", exe: "wsl.msi" },
+    },
+  },
 };
 
 /** Every license file the table names (the build embeds them: src/self.ts, ASSET_FILES). */
@@ -148,6 +169,8 @@ function specOf(name: string, table: Record<string, ToolSpec> = TOOLS): ToolSpec
 export interface FetchDeps {
   /** The file's bytes; progress as bytes done of the total (0 when unknown). */
   download: (url: string, onProgress: (done: number, total: number) => void) => Promise<Buffer>;
+  /** The same, streamed to a file (nothing held in memory): the SHA-256 of what was written. Used when `download` isn't given. */
+  downloadFile: (url: string, dest: string, onProgress: (done: number, total: number) => void) => Promise<string>;
   /** Unpack an archive into an existing folder. */
   unpack: (file: string, format: "tar.gz" | "zip", into: string) => Promise<void>;
 }
@@ -178,6 +201,29 @@ export const realDownload: FetchDeps["download"] = async (url, onProgress) => {
   return Buffer.concat(parts);
 };
 
+/** The real downloader for a large file: streamed to `dest`, hashed as it goes. */
+export const realDownloadFile: FetchDeps["downloadFile"] = async (url, dest, onProgress) => {
+  const r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(60 * 60_000) });
+  if (!r.ok || !r.body) throw new Error(`${url}: HTTP ${r.status}`);
+  const total = Number(r.headers.get("content-length")) || 0;
+  const hash = crypto.createHash("sha256");
+  const out = fs.createWriteStream(dest, { mode: 0o600 });
+  let done = 0;
+  try {
+    for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+      hash.update(chunk);
+      if (!out.write(chunk)) await new Promise<void>((res) => out.once("drain", res));
+      done += chunk.byteLength;
+      onProgress(done, total);
+    }
+    await new Promise<void>((res, rej) => out.end((e?: Error | null) => (e ? rej(e) : res())));
+  } catch (e) {
+    out.destroy();
+    throw e;
+  }
+  return hash.digest("hex");
+};
+
 /** The system's own bsdtar (macOS, and Windows 10+ as System32\tar.exe) reads both formats; the archive's hash was checked first, and bsdtar refuses `..` and absolute names. */
 export const realUnpack: FetchDeps["unpack"] = (file, format, into) =>
   new Promise((resolve, reject) => {
@@ -203,28 +249,31 @@ export async function ensureTool(name: string, o: EnsureOptions = {}): Promise<I
   const out = o.out ?? (() => undefined);
   out(`Fetching ${spec.name} ${spec.version} (${spec.license}, ${spec.homepage})...`);
   let shown = -1;
-  const bytes = await (o.download ?? realDownload)(asset.url, (done, total) => {
+  const progress = (done: number, total: number): void => {
     const pct = total ? Math.floor((done / total) * 100) : -1;
     if (pct >= 0 && pct >= shown + 25) {
       shown = pct - (pct % 25);
       out(`  ${spec.name}: ${shown}%`);
     }
-  });
-  const got = sha256(bytes);
-  if (got !== asset.sha256) throw new Error(`${spec.name} ${spec.version} from ${asset.url} has the SHA-256 ${got}, not the pinned ${asset.sha256}: nothing was installed`);
+  };
 
   fs.mkdirSync(path.dirname(dir), { recursive: true, mode: 0o700 });
   const stage = `${dir}.staging-${process.pid}`;
   fs.rmSync(stage, { recursive: true, force: true });
   fs.mkdirSync(stage, { recursive: true, mode: 0o700 });
   try {
-    if (asset.format === "binary") {
-      const f = path.join(stage, asset.exe);
-      fs.mkdirSync(path.dirname(f), { recursive: true });
-      fs.writeFileSync(f, bytes, { mode: 0o755 });
-    } else {
-      const archive = path.join(stage, `.download.${asset.format === "zip" ? "zip" : "tgz"}`);
-      fs.writeFileSync(archive, bytes);
+    // The download lands in the staging folder, and its hash is checked before anything is unpacked or kept. A test's
+    // own `download` hands over bytes; the real one streams to the file, so a 350 MB installer is never held in memory.
+    const archive = path.join(stage, asset.format === "binary" ? asset.exe : `.download.${asset.format === "zip" ? "zip" : "tgz"}`);
+    fs.mkdirSync(path.dirname(archive), { recursive: true });
+    let got: string;
+    if (o.download) {
+      const bytes = await o.download(asset.url, progress);
+      got = sha256(bytes);
+      fs.writeFileSync(archive, bytes, { mode: 0o755 });
+    } else got = await (o.downloadFile ?? realDownloadFile)(asset.url, archive, progress);
+    if (got !== asset.sha256) throw new Error(`${spec.name} ${spec.version} from ${asset.url} has the SHA-256 ${got}, not the pinned ${asset.sha256}: nothing was installed`);
+    if (asset.format !== "binary") {
       await (o.unpack ?? realUnpack)(archive, asset.format, stage);
       fs.rmSync(archive, { force: true });
     }
@@ -250,4 +299,9 @@ export async function ensureTool(name: string, o: EnsureOptions = {}): Promise<I
   }
   out(`${spec.name} ${spec.version} is in place.`);
   return { path: path.join(dir, asset.exe), dir, version: spec.version };
+}
+
+/** Delete an installed tool's folder (a large installer that has done its job). Nothing if it isn't there. */
+export function forgetTool(name: string, o: { root?: string; table?: Record<string, ToolSpec> } = {}): void {
+  fs.rmSync(dirOf(specOf(name, o.table), o.root ?? toolsRoot()), { recursive: true, force: true });
 }

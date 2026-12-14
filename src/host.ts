@@ -19,7 +19,7 @@ import readline from "node:readline/promises";
 import { ensure as ensureService, linuxSocket, mirrorRoot, PORT_BUSY, probe, type Probe } from "./bridge_service.ts";
 import { loadConfig, parseConfig, type HubConfig } from "./config.ts";
 import {
-  buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
+  bareId, buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
   runArgs, runKey, TAILSCALE_VOLUME, validLogin, validRole, validTag, type Inspected, type RunSettings, type StatusReport, type TailscaleView,
 } from "./host_core.ts";
 import { bindSources, parseKind, type EngineRecord } from "./engine.ts";
@@ -61,8 +61,10 @@ export interface HostOptions {
   check?: string;
   /** `ggd host invite ROLE --hours N`: how long a code is good for (24 unless given; a week at most). */
   hours?: number;
-  /** `--engine colima|docker`: the container engine for a new host (the Mac default is GlassGames' own Colima). */
+  /** `--engine colima|podman|docker`: the container engine for a new host (the Mac default is GlassGames' own Colima, Windows' is its own Podman). */
   engine?: string;
+  /** `--allow-wsl`: a Windows PC without WSL may have it installed (the one Windows admin prompt, for a host). */
+  allowWsl?: boolean;
   /** `ggd host invite ROLE --link`: the older Tailscale link that adds whoever accepts it, instead of a code. */
   link?: boolean;
 }
@@ -171,8 +173,12 @@ async function inspect(d: RunDeps): Promise<Inspected> {
  * started here, whatever else is or isn't installed. On the person's own Docker, a Docker Desktop that isn't running
  * is started (Mac, Windows).
  */
-async function ensureDocker(d: HostDeps, sources: { path: string; dir?: boolean }[]): Promise<void> {
-  if (d.engine?.engine().managed) return d.engine.start(sources, d.out);
+async function ensureDocker(d: HostDeps, sources: { path: string; dir?: boolean }[], o: Pick<HostOptions, "allowWsl"> = {}): Promise<void> {
+  if (d.engine?.engine().managed) {
+    // Windows: WSL missing needs one admin prompt, only with the person's say-so: the flag, or a yes at the terminal.
+    const allowWsl = o.allowWsl ? async () => true : d.tty ? async () => /^y/i.test((await d.ask("This PC has no WSL, which a studio host needs. Install it now? Windows will ask once for permission. [y/N] ")).trim()) : undefined;
+    return d.engine.start(sources, d.out, allowWsl ? { allowWsl } : {});
+  }
   const first = await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 });
   if (first.ok) return;
   if (first.missing) {
@@ -250,6 +256,7 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
 
   // The engine: a new Mac host gets GlassGames' own Colima; one made before engines were recorded stays on Docker.
   const choice = d.engine?.choose(parseKind(o.engine));
+  if (choice?.record.kind === "podman") d.out("Container engine: Podman, GlassGames' own (free and open source; it runs in WSL, and never touches your own Podman machines or Docker Desktop).");
   if (choice?.record.kind === "colima") d.out(`Container engine: Colima, GlassGames' own (free and open source; it never touches your docker context or your own Colima profiles).`);
   const tokenFile = path.join(cfg.dataDir, "bridge.token");
   const root = d.mirrorRoot;
@@ -257,7 +264,7 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(cfg.dataDir, { recursive: true, mode: 0o700 });
   const bindFiles = bindSources({ mirrorRoot: root, hubJson: files(dir).hubJson, tokenFile, authKeyFile: files(dir).authKey });
-  await ensureDocker(d, bindFiles);
+  await ensureDocker(d, bindFiles, o);
 
   // The background service: the bridge, which also keeps this container up.
   const ensured = await d.service.ensure({ config: o.config, game: game.name });
@@ -278,7 +285,7 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
     d.out("Building the studio's image (the first build takes a few minutes)...");
     must(await d.run("docker", buildArgs({ image, context: d.context.dir(), contextHash: d.context.hash(), platform: d.platform, uid: d.uid, ...(cfg.hosting ? { hosting: cfg.hosting } : {}) }), { inherit: true }), "docker build");
   }
-  const imageId = (await d.run("docker", ["image", "inspect", "--format", "{{.Id}}", image])).out.trim();
+  const imageId = bareId((await d.run("docker", ["image", "inspect", "--format", "{{.Id}}", image])).out);
 
   // The config, and the auth key if the owner gave one (never printed; mounted as a file only root in the container sees).
   // The service may have let someone in while Docker and the build ran: they stay.
@@ -329,6 +336,7 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
  * DOCKER_HOST), so a later `docker context use` doesn't move the studio's service to another engine.
  */
 async function engineToKeep(d: HostDeps, r: EngineRecord, sources: { path: string; dir?: boolean }[]): Promise<EngineRecord> {
+  if (r.kind === "podman") return r;
   if (r.kind === "colima") {
     const mounts = d.engine!.mountsFor(sources);
     return { ...r, ...(mounts.length ? { mounts } : {}) };
@@ -341,7 +349,7 @@ async function engineToKeep(d: HostDeps, r: EngineRecord, sources: { path: strin
 /** Make the container run with these settings: made when missing or stale, started when stopped, restarted for a new config. */
 async function makeItRun(d: HostDeps, settings: RunSettings, configChanged: boolean, imageId: string): Promise<void> {
   const now = await inspect(d);
-  const stale = now.state !== "missing" && (now.key !== runKey(settings) || (imageId !== "" && now.imageId !== imageId));
+  const stale = now.state !== "missing" && (now.key !== runKey(settings) || (imageId !== "" && bareId(now.imageId ?? "") !== imageId));
   if (now.state === "missing" || stale) {
     if (stale) {
       d.out(`Recreating ${CONTAINER} (its image or settings changed; the volumes stay)...`);

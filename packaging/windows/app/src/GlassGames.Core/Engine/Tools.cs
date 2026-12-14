@@ -35,9 +35,6 @@ public static class Tools
     public static string? Tailscale(string path, Func<string, bool>? exists = null) =>
         Which("tailscale", path, [Pf(@"Tailscale\tailscale.exe")], exists);
 
-    public static string? Docker(string path, Func<string, bool>? exists = null) =>
-        Which("docker", path, [Pf(@"Docker\Docker\resources\bin\docker.exe")], exists);
-
     public static string? Gh(string path, Func<string, bool>? exists = null) =>
         Which("gh", path, [Pf(@"GitHub CLI\gh.exe")], exists);
 
@@ -53,22 +50,9 @@ public static class Tools
         {
             new("git", "Git", Tool.Needs.Required, "reads and clones the game's repo", Git(path, exists) is not null, "https://git-scm.com/download/win"),
             new("tailscale", "Tailscale", Tool.Needs.Required, "your team's private network", Tailscale(path, exists) is not null, "https://tailscale.com/download/windows"),
-            new("docker", "Docker", Tool.Needs.Host, "runs the shared studio", Docker(path, exists) is not null, "https://www.docker.com/products/docker-desktop/"),
             new("gh", "GitHub CLI", Tool.Needs.Optional, "picks your game from your GitHub repos", Gh(path, exists) is not null, "https://cli.github.com/"),
             new("claude", "Claude Code", Tool.Needs.Optional, "the agent beside the studio", Claude(path, exists) is not null, "https://claude.com/product/claude-code"),
         };
         return side == Setup.Side.Join ? tools.Where(t => t.Need != Tool.Needs.Host).ToList() : tools;
     }
-}
-
-/// <summary>Docker for a host's studio: started when it's installed but not running, so setup doesn't stop at "Docker isn't running" (Docker Desktop).</summary>
-public static class DockerEngine
-{
-    public static string? Cli => Tools.Docker(WinPath.Current());
-
-    public static async Task<bool> RunningAsync() =>
-        Cli is { } d && (await Runner.RunAsync(d, ["info", "--format", "{{.ServerVersion}}"], timeout: TimeSpan.FromSeconds(20))).Code == 0;
-
-    /// <summary>Opens the app that runs it, in the background: Docker Desktop.</summary>
-    public static void Start() => Opener.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Docker\Docker\Docker Desktop.exe"));
 }

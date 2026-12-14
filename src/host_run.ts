@@ -4,7 +4,7 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { DOCKER_APP_BIN, dockerSearchDirs, type Engine } from "./engine.ts";
+import { DOCKER_APP_BIN, dockerSearchDirs, engineArgs, type Engine } from "./engine.ts";
 import { winTool } from "./winsys.ts";
 
 export { DOCKER_APP_BIN };
@@ -110,6 +110,7 @@ export function makeRun(engineOf: () => Engine | undefined): Run {
         if (engine && engine.cli !== "docker") {
           if (!fs.existsSync(engine.cli)) return resolve({ ok: false, out: "", err: `${engine.label}: ${engine.cli} isn't installed yet`, missing: true });
           cmd = engine.cli;
+          args = engineArgs(engine, args);
         } else if (process.platform === "win32") {
           const exe = findDocker(env);
           if (!exe) return resolve({ ok: false, out: "", err: "docker.exe isn't on the PATH or in Docker Desktop's folder", missing: true });

@@ -19,16 +19,19 @@ const bad = (err = "no"): RunResult => ({ ok: false, out: "", err });
 
 // ---------- which engine ----------
 
-test("a new Mac host gets GlassGames' own Colima, a new Linux or Windows host the docker it has; --engine docker keeps Docker Desktop or OrbStack available", () => {
+test("a new Mac host gets GlassGames' own Colima, a new Windows host its own Podman, a new Linux host the docker it has; --engine docker keeps Docker Desktop or OrbStack available", () => {
   assert.deepEqual(chooseEngine({ platform: "darwin", hasHost: false }), { record: { kind: "colima", profile: "glassgames" }, why: "new host" });
   assert.equal(chooseEngine({ platform: "linux", hasHost: false }).record.kind, "docker");
-  assert.equal(chooseEngine({ platform: "win32", hasHost: false }).record.kind, "docker");
+  assert.deepEqual(chooseEngine({ platform: "win32", hasHost: false }), { record: { kind: "podman", machine: "glassgames" }, why: "new host" });
+  assert.equal(chooseEngine({ platform: "win32", hasHost: false, flag: "docker" }).record.kind, "docker", "--engine docker keeps Docker Desktop on Windows");
   assert.deepEqual(chooseEngine({ platform: "darwin", hasHost: false, flag: "docker" }), { record: { kind: "docker" }, why: "chosen" });
   for (const v of ["docker", "desktop", "orbstack", "Docker"]) assert.equal(parseKind(v), "docker");
   assert.equal(parseKind("colima"), "colima");
   assert.equal(parseKind(undefined), undefined);
-  assert.throws(() => parseKind("podman"), /colima .* or docker/);
+  assert.equal(parseKind("podman"), "podman");
+  assert.throws(() => parseKind("kubernetes"), /colima .* podman .* or docker/);
   assert.throws(() => chooseEngine({ platform: "linux", hasHost: false, flag: "colima" }), /for a Mac/);
+  assert.throws(() => chooseEngine({ platform: "darwin", hasHost: false, flag: "podman" }), /for Windows/);
 });
 
 test("a host made before engines were recorded (0.2.x) stays on Docker; a recorded engine wins; moving a host to another engine is refused, never done", () => {
@@ -55,7 +58,8 @@ test("the host state keeps the engine: written, read back, and a host file witho
   assert.deepEqual(recordedEngine(dir), { record: rec, hasHost: true });
   assert.deepEqual(recordedEngine(tmp()), { hasHost: false }, "no state at all: a new host");
   // Junk is dropped, never trusted.
-  assert.equal(cleanEngine({ kind: "podman" }), undefined);
+  assert.deepEqual(cleanEngine({ kind: "podman", machine: "Bad Name", profile: "x" }), { kind: "podman" });
+  assert.equal(cleanEngine({ kind: "kubernetes" }), undefined);
   assert.deepEqual(cleanEngine({ kind: "colima", profile: "Bad Name", mounts: ["rel", "/ok", "/a:b", 3] }), { kind: "colima", mounts: ["/ok"] });
   assert.deepEqual(cleanEngine({ kind: "docker", context: "desktop-linux", profile: "x" }), { kind: "docker", context: "desktop-linux" });
 });
@@ -415,6 +419,18 @@ test("host up on a new Mac host starts GlassGames' own engine, records it, and n
   assert.match(t.out.join("\n"), /"engine": "Colima/);
 });
 
+test("host up on a new Windows host chooses its own Podman and records the machine (the engine answers: no WSL step, no prompt); --engine docker keeps Docker Desktop", async () => {
+  const t = hostSetup("win32");
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.deepEqual(readState(t.dir).engine, { kind: "podman", machine: "glassgames" });
+  assert.match(t.out.join("\n"), /Podman, GlassGames' own/);
+  assert.ok(t.calls.some((c) => c[0] === "docker" && c[1] === "run"));
+  assert.ok(!t.calls.some((c) => c[0] === "docker" && c[1] === "context"), "no docker context call");
+  const d = hostSetup("win32");
+  assert.equal(await hostCommand(["up"], { config: d.configFile, engine: "docker" }, d.deps), 0, d.out.join("\n"));
+  assert.equal(readState(d.dir).engine?.kind, "docker");
+});
+
 test("host up for a folder outside the home folder shares it with the VM (a config home outside $HOME)", async () => {
   const outside = tmp();
   const t = hostSetup("darwin", { XDG_CONFIG_HOME: path.join(outside, "cfg") });
@@ -449,7 +465,7 @@ test("--engine docker on a new Mac host chooses Docker Desktop or OrbStack: no V
   assert.equal(await hostCommand(["up"], { config: t.configFile, engine: "docker" }, t.deps), 0, t.out.join("\n"));
   assert.ok(!t.calls.some((c) => c[0] === "colima"));
   assert.equal(readState(t.dir).engine?.kind, "docker");
-  await assert.rejects(hostCommand(["up"], { config: t.configFile, engine: "podman" }, t.deps), /--engine podman/);
+  await assert.rejects(hostCommand(["up"], { config: t.configFile, engine: "kubernetes" }, t.deps), /--engine kubernetes/);
 });
 
 // ---------- the programs (src/tools.ts) ----------

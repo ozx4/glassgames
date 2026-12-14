@@ -21,7 +21,6 @@ public static class Demo
         [
             new("git", "Git", Tool.Needs.Required, "reads and clones the game's repo", true, null),
             new("tailscale", "Tailscale", Tool.Needs.Required, "your team's private network", true, null),
-            new("docker", "Docker", Tool.Needs.Host, "runs the shared studio", false, "https://www.docker.com/"),
             new("gh", "GitHub CLI", Tool.Needs.Optional, "picks your game from your GitHub repos", true, null),
             new("claude", "Claude Code", Tool.Needs.Optional, "the agent beside the studio", true, null),
         ];
@@ -93,7 +92,7 @@ public static class Demo
             m.Log.AddRange(["$ ggd setup", "", "== Write hub.json", "Wrote ~/.config/glassgames/hub.json (project my-game)."]);
         }
         if (state == "tools") { m.Report = null; m.WaitingForTools = true; }
-        if (state == "failed") m.Failure = "host-up failed: Docker isn't running: open Docker, then try again";
+        if (state == "failed") m.Failure = "host-up failed: the studio's engine didn't start: try again";
         if (state == "waiting" && side == Side.Host)
         {
             m.ShowLog = true;

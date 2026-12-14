@@ -20,6 +20,16 @@ struct CheckEngine {
     static func main() async {
         let tmp = URL(fileURLWithPath: Env.process["GG_CHECK_DIR"]!)
 
+        // Manage billing: only Stripe's portal host is ever shown, and the return page closes the panel.
+        let bsite = URL(string: "https://glassgames.dev")!
+        check(BillingLink.isPortalURL(URL(string: "https://billing.stripe.com/p/session/test_abc")!), "the portal address on billing.stripe.com is accepted")
+        check(!BillingLink.isPortalURL(URL(string: "http://billing.stripe.com/p/x")!) && !BillingLink.isPortalURL(URL(string: "https://evil.example/p/x")!) && !BillingLink.isPortalURL(URL(string: "https://billing.stripe.com.evil.example/x")!) && !BillingLink.isPortalURL(URL(string: "https://u@billing.stripe.com/x")!) && !BillingLink.isPortalURL(URL(string: "https://billing.stripe.com:8443/x")!), "http, another host, a lookalike host, userinfo and another port are refused")
+        check(StoreLink.allowsNavigation(URL(string: "https://billing.stripe.com/p/session/test_abc")!, site: bsite, mainFrame: true), "the purchase panel's navigation rule lets the main frame go to billing.stripe.com (https, port 443)")
+        check(BillingLink.isReturn(URL(string: "https://glassgames.dev/membership/?billing=done")!, site: bsite) && !BillingLink.isReturn(URL(string: "https://glassgames.dev/membership/")!, site: bsite) && !BillingLink.isReturn(URL(string: "https://evil.example/membership/?billing=done")!, site: bsite), "Stripe's return to the site is the cue to close, and only on the site's own origin")
+        check((try? BillingLink.parse(status: 200, body: Data("{\"url\":\"https://billing.stripe.com/p/session/x\"}".utf8))) != nil && (try? BillingLink.parse(status: 200, body: Data("{\"url\":\"https://evil.example/x\"}".utf8))) == nil && (try? BillingLink.parse(status: 404, body: Data())) == nil, "the store's answer is used only when it is a portal address")
+        check(EngineInstall.percent("Downloading 40%") == 40 && EngineInstall.percent("Download verified") == nil, "ggd's progress line is read")
+        check(EngineStatus.parse("{\"installed\":true,\"version\":\"0.1.0\",\"latest\":\"0.2.0\",\"updateAvailable\":true,\"mcp\":false}") == EngineStatus(installed: true, version: "0.1.0", latest: "0.2.0", updateAvailable: true, mcp: false), "ggd engine status --json is read")
+
         // The host's line and the PowerShell one carry the same flags; a bare name is a studio's name.
         let unix = JoinLine.parse("curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join GlassGames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbC123")
         check(unix == JoinLine(host: "glassgames", repo: "example/my-game", invite: "https://login.tailscale.com/admin/invite/AbC123"), "the host's line: studio, repo and invite")

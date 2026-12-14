@@ -479,6 +479,8 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         copy.Margin = new Thickness(10, 0, 0, 0);
         var well = G.Well(Parts.Cols("* auto", key, copy), 10, new Thickness(12));
         var s = Parts.VStack(12, top, well, G.Text("We also emailed this to you.", 12, G.Ink3));
+        DeliveryRows.Engine(um, s);
+        DeliveryRows.Billing(um, s);
         var card = G.Raised(s, 14, pad: new Thickness(16));
         // The card's gold rim.
         return new Border { CornerRadius = new CornerRadius(15), BorderBrush = G.Br(0xf0c15c, 0.5), BorderThickness = new Thickness(1), Child = card };

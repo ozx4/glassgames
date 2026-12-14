@@ -68,6 +68,26 @@ internal static class Store
         T.Check(um.Engine is { Purchase: "0123456789abcdef" } && File.Exists(ef) && um.Pending.Count == 0 && !um.PanelOpen && um.Error is null, "a completed purchase is fetched, verified, saved and its pending entry removed");
         T.Check(EngineLicense.Stored(ef) == Vectors.Engine, "the saved license is the one the store sent");
 
+        // Manage billing: only Stripe's portal host is shown, and the store's answer is read strictly.
+        T.Check(BillingLink.IsPortalUrl("https://billing.stripe.com/p/session/test_abc") && !BillingLink.IsPortalUrl("http://billing.stripe.com/p/x") && !BillingLink.IsPortalUrl("https://evil.example/p/x") &&
+                !BillingLink.IsPortalUrl("https://billing.stripe.com.evil.example/x") && !BillingLink.IsPortalUrl("https://u@billing.stripe.com/x") && !BillingLink.IsPortalUrl("https://billing.stripe.com:8443/x"),
+                "the portal address on billing.stripe.com is accepted; http, other hosts, lookalikes, userinfo and other ports are not");
+        T.Check(StoreLink.AllowsNavigation("https://billing.stripe.com/p/session/test_abc", new Uri("https://glassgames.dev"), mainFrame: true), "the purchase panel's navigation rule lets the main frame go to billing.stripe.com");
+        var site = new Uri("https://glassgames.dev");
+        T.Check(BillingLink.IsReturn("https://glassgames.dev/membership/?billing=done", site) && !BillingLink.IsReturn("https://glassgames.dev/membership/", site) && !BillingLink.IsReturn("https://evil.example/membership/?billing=done", site), "Stripe's return to the site is the cue to close, on the site's own origin only");
+        T.Check(BillingLink.ParsePortal(200, """{"url":"https://billing.stripe.com/p/session/x"}""") == "https://billing.stripe.com/p/session/x", "the store's portal address is used");
+        foreach (var (code, body) in new[] { (200, """{"url":"https://evil.example/x"}"""), (200, "nope"), (404, "{}"), (401, "{}"), (429, "{}"), (0, "") })
+        {
+            try { BillingLink.ParsePortal(code, body); T.Check(false, $"portal {code} refused"); } catch (StoreException) { T.Check(true, $"portal answer {code} refused"); }
+        }
+        var posts = new FakeStore(r => Task.FromResult(r.Method == HttpMethod.Post ? FakeStore.Json(200, """{"url":"https://billing.stripe.com/p/session/y"}""") : FakeStore.Json(404, "{}")));
+        StoreClient.Http = new HttpClient(posts);
+        T.Check(await BillingLink.PortalUrlAsync(Vectors.Member, new Uri("https://store.test")) == "https://billing.stripe.com/p/session/y" && posts.Urls[0] == "/api/billing/portal", "the portal is asked for on the store's billing route");
+        T.Check(!await BillingLink.AvailableAsync(Vectors.Engine, new Uri("https://store.test")), "an engine license with no customer shows no billing button (404)");
+        T.Check(EngineInstall.Percent("Downloading 40%") == 40 && EngineInstall.Percent("Download verified") is null, "ggd's progress line is read");
+        T.Check(EngineStatus.Parse("""{"installed":true,"version":"0.1.0","latest":"0.2.0","updateAvailable":true,"mcp":false}""") == new EngineStatus(true, "0.1.0", "0.2.0", true, false), "ggd engine status --json is read");
+        T.Check(EngineInstall.Result("""{"ok":true,"action":"installed"}""", "") is null && EngineInstall.Result("""{"ok":false,"message":"REFUSED: x"}""", "") == "REFUSED: x", "ggd engine install's result is read");
+
         // A late completion from an earlier purchase (an older token) is ignored.
         var calls = new FakeStore(_ => Task.FromResult(FakeStore.Json(200, $$"""{"license":"{{Vectors.Engine}}"}""")));
         StoreClient.Http = new HttpClient(calls);

@@ -76,7 +76,7 @@ internal sealed class PurchaseHost
         else if (_shown && !_closing)
         {
             if (_um.Stage != _stage) { _stage = _um.Stage; Fit(true); Content(); }
-            else if (_stage != Stage.Paying) Content();
+            else if (_stage != Stage.Paying && _stage != Stage.Billing) Content();
         }
     }
 
@@ -130,8 +130,8 @@ internal sealed class PurchaseHost
 
     private void Content()
     {
-        if (_um.Stage != Stage.Paying) DisposeWeb();
-        _panel.Child = _um.Stage switch { Stage.Offer => Offer(), Stage.Paying => Paying(), _ => Finishing() };
+        if (_um.Stage != Stage.Paying && _um.Stage != Stage.Billing) DisposeWeb();
+        _panel.Child = _um.Stage switch { Stage.Offer => Offer(), Stage.Paying => Paying(), Stage.Billing => Billing(), _ => Finishing() };
     }
 
     // MARK: Pieces
@@ -422,6 +422,97 @@ internal sealed class PurchaseHost
 
     /// <summary>Called when the window closes: the web view and its folder go.</summary>
     public void Shutdown() => DisposeWeb();
+
+    // MARK: Billing
+
+    /// <summary>Stripe's billing portal (cancel, switch monthly or annual, update the card) in the same panel; closing it refreshes the license.</summary>
+    private FrameworkElement Billing()
+    {
+        var title = G.TwoTone("GlassGames ", _um.Member is not null || _um.Ended is not null ? "Membership" : "Engine", 14);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        var close = G.Bare(new Grid { Width = 28, Height = 28, Children = { new Border { CornerRadius = new CornerRadius(14), Background = G.Br(0xffffff, 0.07) }, G.Icon("", 10, G.Ink2) } }, _um.ClosePanel, 14);
+        ((FrameworkElement)((Grid)((Button)close).Content).Children[1]).HorizontalAlignment = HorizontalAlignment.Center;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(close, "Close billing");
+        var l = G.Text("Billing", 12.5, G.Ink2);
+        l.VerticalAlignment = VerticalAlignment.Center;
+        l.Margin = new Thickness(10, 0, 0, 0);
+        var header = new Grid { Height = 52, Padding = new Thickness(20, 0, 20, 0) };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition());
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(title);
+        Grid.SetColumn(l, 1);
+        header.Children.Add(l);
+        Grid.SetColumn(close, 2);
+        header.Children.Add(close);
+
+        var g = new Grid();
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1) });
+        g.RowDefinitions.Add(new RowDefinition());
+        g.Children.Add(header);
+        var rule = new Border { Background = G.Br(0xffffff, 0.07) };
+        Grid.SetRow(rule, 1);
+        g.Children.Add(rule);
+        var host = new Grid { Background = G.WellFill };
+        if (_um.Portal is { } url && BillingLink.IsPortalUrl(url) && !Mode.Snapshot)
+        {
+            var wv = new WebView2 { DefaultBackgroundColor = G.C(0x0a0a0c) };
+            host.Children.Add(wv);
+            DisposeWeb();
+            _web = wv;
+            _ = StartPortalAsync(wv, url, _webGen);
+        }
+        else host.Children.Add(G.Text("No billing page.", 13, G.Amber));
+        Grid.SetRow(host, 2);
+        g.Children.Add(host);
+        return g;
+    }
+
+    private async Task StartPortalAsync(WebView2 wv, string url, int gen)
+    {
+        try
+        {
+            _ = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            var folder = Path.Combine(Path.GetTempPath(), "GlassGames-web-" + Guid.NewGuid().ToString("N"));
+            if (gen != _webGen) return;
+            _profile = folder;
+            s_live = folder;
+            var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, folder, new CoreWebView2EnvironmentOptions());
+            var options = env.CreateCoreWebView2ControllerOptions();
+            options.IsInPrivateModeEnabled = true;
+            if (gen != _webGen) { Discard(folder); return; }
+            await wv.EnsureCoreWebView2Async(env, options);
+            if (gen != _webGen) { try { wv.Close(); } catch (Exception e) when (e is InvalidOperationException or System.Runtime.InteropServices.COMException) { } Discard(folder); return; }
+            var core = wv.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            var site = EngineLicense.SiteUrl;
+            // Stripe's "Return" goes to the site: that is the cue to close. Everything else stays on Stripe's domains (the
+            // purchase panel's rule); the site's own pages are not loaded here.
+            core.NavigationStarting += (_, e) =>
+            {
+                if (BillingLink.IsReturn(e.Uri, site)) { e.Cancel = true; _um.ClosePanel(); return; }
+                if (StoreLink.AllowsNavigation(e.Uri, site, mainFrame: true) && !StoreLink.SameOrigin(e.Uri, site)) return;
+                e.Cancel = true;
+                if (e.IsUserInitiated) Opener.Url(e.Uri);
+            };
+            core.FrameNavigationStarting += (_, e) => { if (!StoreLink.AllowsNavigation(e.Uri, site, mainFrame: false)) e.Cancel = true; };
+            core.NewWindowRequested += (_, e) => { e.Handled = true; if (e.IsUserInitiated) Opener.Url(e.Uri); };
+            core.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
+            core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+            core.Navigate(url);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _um.BillingFailed(e is System.Runtime.InteropServices.COMException or FileNotFoundException ? "the Microsoft Edge WebView2 runtime isn't installed" : e.Message.Trim());
+        }
+    }
 
     // MARK: Finishing
 

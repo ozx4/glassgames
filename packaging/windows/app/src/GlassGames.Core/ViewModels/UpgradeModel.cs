@@ -7,7 +7,7 @@ namespace GlassGames.ViewModels;
 /// <summary>The key, shown in a card at the top of the section after a purchase.</summary>
 public sealed record LicenseNote(Plan Plan, string Key, string? MemberPlan = null, DateTimeOffset? Ends = null);
 
-public enum Stage { Offer, Paying, Finishing }
+public enum Stage { Offer, Paying, Finishing, Billing }
 
 /// <summary>
 /// GlassGames Engine and Membership, bought inside the Manage window (the Mac's UpgradeModel): the panel's stages, the saved
@@ -57,6 +57,17 @@ public sealed class UpgradeModel
     public Plan? Unlocking { get; private set; }
     public double? UnlockFrozen { get; private set; }
     public LicenseNote? Note { get; private set; }
+
+    /// <summary>Billing and the engine's install (Licensing/Delivery.cs): the portal page while the panel is on it, whether the Manage billing button shows, and the install.</summary>
+    public string? Portal { get; private set; }
+    public bool BillingAvailable { get; private set; }
+    public bool BillingBusy { get; private set; }
+    public string? BillingError { get; private set; }
+    public EngineStatus? EngineState { get; private set; }
+    public bool Installing { get; private set; }
+    public string InstallLine { get; private set; } = "";
+    public int? InstallPercent { get; private set; }
+    public string? InstallError { get; private set; }
 
     /// <summary>Each time a payment page is started, a new token: a late message from an earlier page is ignored.</summary>
     public int Token { get; private set; }
@@ -150,17 +161,106 @@ public sealed class UpgradeModel
 
     public void ClosePanel()
     {
+        var wasBilling = Stage == Stage.Billing;
         Error = null;
         PanelOpen = false;
         Token++;
         Notify();
         _ = ResetStageLater(Token);
+        // A cancel or a plan switch in the portal changes the subscription: ask the store for the license it now allows.
+        if (wasBilling && !Mode.Fake) _ = Task.Run(async () => { await SyncAsync(); await RefreshBillingAsync(); });
     }
 
     private async Task ResetStageLater(int token)
     {
         await StoreClient.Delay(TimeSpan.FromSeconds(0.7));
-        if (!PanelOpen && token == Token) { Stage = Stage.Offer; Notify(); }
+        if (!PanelOpen && token == Token) { Stage = Stage.Offer; Portal = null; Notify(); }
+    }
+
+    private string? _billingFor;
+    private bool _engineAsked;
+
+    /// <summary>Asks once per saved license (the views call this on every draw).</summary>
+    public void EnsureBilling()
+    {
+        var l = BillingLink.License();
+        if (Mode.Fake || l == _billingFor) return;
+        _billingFor = l;
+        _ = RefreshBillingAsync();
+    }
+
+    public void EnsureEngineState()
+    {
+        if (Mode.Fake || _engineAsked) return;
+        _engineAsked = true;
+        _ = RefreshEngineAsync();
+    }
+
+    public void BillingFailed(string why)
+    {
+        PanelOpen = false;
+        BillingError = $"The billing page didn't load: {why}";
+        Token++;
+        Notify();
+    }
+
+    /// <summary>The Manage billing button's visibility: a membership always; an engine license only when the store has a customer for it.</summary>
+    public async Task RefreshBillingAsync()
+    {
+        if (Mode.Fake || BillingLink.License() is not { } l) { if (BillingAvailable) { BillingAvailable = false; Notify(); } return; }
+        var now = Member is not null || Ended is not null || await BillingLink.AvailableAsync(l);
+        if (now != BillingAvailable) { BillingAvailable = now; Notify(); }
+    }
+
+    /// <summary>Stripe's billing portal in the same inset panel the purchase uses.</summary>
+    public async Task OpenBillingAsync()
+    {
+        if (BillingBusy || BillingLink.License() is not { } l) return;
+        BillingBusy = true;
+        BillingError = null;
+        Notify();
+        try
+        {
+            Portal = await BillingLink.PortalUrlAsync(l);
+            BadgePopover = false;
+            Error = null;
+            Stage = Stage.Billing;
+            PanelOpen = true;
+            Token++;
+        }
+        catch (StoreException e) { BillingError = e.Message; }
+        finally { BillingBusy = false; Notify(); }
+    }
+
+    public async Task RefreshEngineAsync()
+    {
+        if (Mode.Fake) return;
+        var st = await EngineInstall.StatusAsync();
+        if (st != EngineState) { EngineState = st; Notify(); }
+    }
+
+    /// <summary>"Install the engine" (or "Update"): one press is the yes; ggd does the verified download.</summary>
+    public async Task InstallEngineAsync(bool update)
+    {
+        if (Installing) return;
+        Installing = true;
+        InstallError = null;
+        InstallPercent = null;
+        InstallLine = update ? "Updating…" : "Starting…";
+        Notify();
+        var failure = await EngineInstall.RunAsync(update ? "update" : "install", line =>
+        {
+            if (EngineInstall.Percent(line) is { } p) { InstallPercent = p; InstallLine = $"Downloading {p}%"; Notify(); }
+        });
+        InstallError = failure;
+        Installing = false;
+        await RefreshEngineAsync();
+    }
+
+    public async Task ConnectAgentAsync()
+    {
+        InstallError = await EngineInstall.RegisterAsync();
+        await RefreshEngineAsync();
     }
 
     /// <summary>"Continue to payment": the panel grows into the checkout page. A new token starts this page's purchase.</summary>

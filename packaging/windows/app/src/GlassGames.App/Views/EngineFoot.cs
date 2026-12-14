@@ -210,15 +210,16 @@ internal sealed class EngineFoot(UpgradeModel um)
             s.Children.Add(G.TwoTone("GlassGames ", "Member", 14));
             s.Children.Add(Parts.VStack(7, R("Plan", m.Plan == "annual" ? "Annual" : "Monthly"), R(um.Stopping ? "Ends" : "Renews", Words.Date(m.Ends))));
             if (um.RenewalNote is { } n) s.Children.Add(G.Text(n, 12, G.Amber, wrap: true));
-            var manage = G.Key("Manage subscription (coming next)", () => { }, G.KeyKind.Graphite, false);
-            s.Children.Add(manage);
+            DeliveryRows.Engine(um, s);
+            DeliveryRows.Billing(um, s);
             s.Children.Add(G.Key("Remove membership", () => { um.BadgePopover = false; um.RemoveMembership(); }, G.KeyKind.Quiet));
         }
         else if (um.Engine is { } e)
         {
             s.Children.Add(G.TwoTone("GlassGames ", "Engine", 14));
             s.Children.Add(Parts.VStack(7, R("Purchase", e.Purchase, true), R("Date", Words.Date(e.Date))));
-            s.Children.Add(G.Key("Install the engine (coming next)", () => { }, G.KeyKind.Graphite, false));
+            DeliveryRows.Engine(um, s);
+            DeliveryRows.Billing(um, s);
             s.Children.Add(G.Key("Become a member", () => { um.BadgePopover = false; um.Open(Plan.Annual); }, G.KeyKind.Graphite));
             s.Children.Add(G.Key("Remove license", () => { um.BadgePopover = false; um.Remove(); }, G.KeyKind.Quiet));
         }

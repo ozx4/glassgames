@@ -37,6 +37,11 @@ skips what is done, so it is always safe to run again after the person did somet
 
 - Never paste a secret into chat, and never pass one as a flag value. Keys go in files the person makes themselves
   (mode 600) and you pass the path: \`--tailscale-api-key-file PATH\`, \`--auth-key-file PATH\`. Never read or print them.
+- Never install anything on someone's computer without asking them first. Setup can fetch what is missing (the GitHub
+  CLI, Tailscale, git's developer tools, Docker Engine on Linux); it does that only with \`--install-missing\`, and you
+  pass that only after the person has said yes to installing it. \`--yes\` never installs anything. A program that asks
+  for an administrator password (Docker, Tailscale on Linux) is installed only in a terminal where the person can type
+  it, and \`ggd deps\` shows the exact command first.
 - Never run an OUTWARD step without the person's explicit yes in this conversation. Outward means it reaches outside
   this computer or changes another tool's configuration: GitHub collaborator invites, Tailscale policy writes,
   adding the MCP server to Claude Code. Each has its own flag (below); without the flag setup doesn't do it. Say what

@@ -27,6 +27,9 @@ does the same and registers the MCP server:
 ```
 
 `ggd setup --yes` takes every answer as a flag, so an agent can run it without prompts; `ggd skill show` lists the flags.
+`--yes` never installs software. Never install anything on someone's computer without asking them first: setup fetches what is
+missing (the GitHub CLI, Tailscale, git's developer tools, Docker Engine on Linux) only with `--install-missing`, which an agent
+passes only after the person says yes (`ggd deps` lists what each install does).
 Setup is resumable, so running it again after the person did something by hand is safe. Steps that reach outside the
 computer (GitHub invites, Tailscale policy writes, adding the MCP server to an agent) need their own flag, and an
 agent uses them only after the person says yes. Never paste a secret into chat or pass one as a flag: keys go in files

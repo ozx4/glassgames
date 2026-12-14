@@ -104,7 +104,7 @@ export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, 
  * passes a flag it doesn't know is told so, instead of setup going on without it (found live, 2026-12-13: an older ggd
  * ran past --new-github and made no game).
  */
-export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "engine", "allow-wsl", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
+export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "engine", "allow-wsl", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "install-missing", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
 
 export function checkSetupOptions(opt: Record<string, string | true>, ggdVersion: string): void {
   const unknown = Object.keys(opt).find((k) => !SETUP_OPTIONS.includes(k));
@@ -355,7 +355,7 @@ export async function main(argv: string[]): Promise<number> {
       host: opt.host === true, join: str(opt.join), ...(str(opt.code) ? { code: str(opt.code) } : {}), noWait: opt["no-wait"] === true, yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),
       assetCommand: str(opt["asset-command"]), tasks: str(opt.tasks), people: str(opt.people), githubUsers: str(opt["github-users"]), hostname: str(opt.hostname), tags: str(opt.tags), authKeyFile: str(opt["auth-key-file"]), engine: str(opt.engine), allowWsl: opt["allow-wsl"] === true,
       noOpen: opt["no-open"] === true, inviteGithub: opt["invite-github"] === true, applyTailscalePolicy: opt["apply-tailscale-policy"] === true, tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), tailnet: str(opt.tailnet),
-      invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, newWorkspace: opt["new-workspace"] === true, name: str(opt.name), newGithub: str(opt["new-github"]), public: opt.public === true,
+      invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, installMissing: opt["install-missing"] === true, newWorkspace: opt["new-workspace"] === true, name: str(opt.name), newGithub: str(opt["new-github"]), public: opt.public === true,
       openStudio: cmd === "open" || opt["open-studio"] === true,
     };
     // `--join` without a name is a typo, not "ask me": it would swallow the next flag.

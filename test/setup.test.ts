@@ -371,6 +371,7 @@ test("a missing gh: on Windows the installer carries it (so it says to run the i
   assert.ok(!win.detail.includes("cli.github.com"), "nobody is sent to download it on Windows");
   const mac = plan(j("darwin")).find((s) => s.id === "clone")!;
   assert.match(mac.detail, /ggd deps install gh/);
+  assert.doesNotMatch(mac.detail, /ggd setup --yes/);
 });
 
 test("the join plan: tailscale, the share, the clone, the workspace, the check", () => {
@@ -1429,14 +1430,17 @@ function lacking(platform: NodeJS.Platform, o: { tty?: boolean; answers?: string
   return { h, installs };
 }
 
-test("setup fetches a missing gh for a GitHub game only with --yes, and says how when it isn't told yes", async () => {
+test("setup fetches a missing gh for a GitHub game only with --install-missing (never --yes alone), and says how when it isn't told yes", async () => {
   const withYes = lacking("darwin", { gone: ["gh"] });
-  await setupCommand(undefined, { host: true, yes: true, github: "o/r", repo: withYes.h.repo, config: withYes.h.config, noOpen: true, json: true, noAgent: true }, withYes.h.deps);
-  assert.ok(withYes.installs.includes("ensure:gh"), "yes: the pinned gh is fetched");
+  await setupCommand(undefined, { host: true, yes: true, installMissing: true, github: "o/r", repo: withYes.h.repo, config: withYes.h.config, noOpen: true, json: true, noAgent: true }, withYes.h.deps);
+  assert.ok(withYes.installs.includes("ensure:gh"), "--install-missing: the pinned gh is fetched");
+  const onlyYes = lacking("darwin", { gone: ["gh"] });
+  await setupCommand(undefined, { host: true, yes: true, github: "o/r", repo: onlyYes.h.repo, config: onlyYes.h.config, noOpen: true, json: true, noAgent: true }, onlyYes.h.deps);
+  assert.deepEqual(onlyYes.installs, [], "--yes alone installs nothing");
   const noYes = lacking("darwin", { gone: ["gh"] });
   await setupCommand(undefined, { host: true, yes: false, github: "o/r", repo: noYes.h.repo, config: noYes.h.config, noOpen: true, json: true, noAgent: true }, noYes.h.deps);
   assert.deepEqual(noYes.installs, [], "no yes, no terminal: nothing is fetched");
-  assert.match(noYes.h.say(), /GitHub CLI isn't installed\. ggd setup --yes installs it \(or ggd deps install gh\)/);
+  assert.match(noYes.h.say(), /GitHub CLI isn't installed\. ggd setup --install-missing installs it once the person says yes \(or ggd deps install gh\)/);
   const local = lacking("darwin", { gone: ["gh"] });
   await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, name: "g", config: local.h.config, noOpen: true, json: true, noAgent: true }, local.h.deps);
   assert.deepEqual(local.installs, [], "a local game doesn't need gh, so nothing is fetched");
@@ -1458,7 +1462,7 @@ test("a Mac without developer tools has Apple's dialog started with --yes, and T
     return cmd === "/usr/bin/xcode-select" && args[0] === "--install" ? ok() : cmd === "/usr/sbin/pkgutil" ? ok("Developer ID Installer: Tailscale Inc. (W5364U7YZB)\nNotarization: trusted by the Apple notary service") : cmd === "/usr/bin/open" ? ok() : inner(cmd, args, o);
   };
   h.deps.deps = { ...h.deps.deps, run: h.deps.run };
-  await setupCommand(undefined, { join: "studio", yes: true, noAgent: true, noOpen: true, json: true, newWorkspace: true, name: "g" }, h.deps);
+  await setupCommand(undefined, { join: "studio", yes: true, installMissing: true, noAgent: true, noOpen: true, json: true, newWorkspace: true, name: "g" }, h.deps);
   assert.ok(calls.includes("/usr/bin/xcode-select --install"));
   assert.ok(installs.includes("fetch:https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg"));
   assert.ok(calls.some((c) => c.startsWith("/usr/bin/open ")));
@@ -1466,7 +1470,7 @@ test("a Mac without developer tools has Apple's dialog started with --yes, and T
 
 test("Docker Engine on Linux is offered to a host, and an administrator step is refused with no terminal even with --yes", async () => {
   const { h, installs } = lacking("linux", { tty: false, gone: ["docker"] });
-  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, name: "g", config: h.config, noOpen: true, json: true, noAgent: true }, h.deps);
+  await setupCommand(undefined, { host: true, yes: true, installMissing: true, newWorkspace: true, name: "g", config: h.config, noOpen: true, json: true, noAgent: true }, h.deps);
   assert.deepEqual(installs, [], "nothing was fetched: sudo needs a terminal");
   assert.match(h.say(), /needs administrator rights/);
 });

@@ -60,6 +60,7 @@ Packaging checks, when you change them:
   the bug. Tests use stand-ins for Docker, Tailscale and GitHub rather than the real ones.
 - **Check input at the edge.** Anything from a person, a repo, a studio or a game is validated for type, size and
   characters. Programs the hub runs go through `src/run.ts`, never straight through a shell.
+- **Nothing installs without a yes.** Setup and `ggd deps` put software on a person's computer only after they say yes (`--install-missing`, a click, or a terminal answer); `--yes` means "no prompts" and never installs. An agent never passes `--install-missing` before asking.
 - **Docs travel with code.** A new command or tool is added to the header of `src/cli.ts` or to `src/mcp.ts`, and
   described in the README or `docs/`. `ggd skill show` is generated from the setup steps, so it can't drift.
 - **Git.** Branch off `main`, an imperative commit subject ("Fix the claim key for viewers") with one or two sentences

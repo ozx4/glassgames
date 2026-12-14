@@ -51,6 +51,8 @@ export interface SetupOptions {
   /** With a code: knock and stop, instead of waiting for the host to answer. */
   noWait?: boolean;
   yes?: boolean;
+  /** The person said yes to installing what setup needs and the computer lacks (the GitHub CLI, Tailscale, git's tools, Docker Engine). `--yes` alone never installs software. */
+  installMissing?: boolean;
   json?: boolean;
   only?: string;
   done?: string;
@@ -492,10 +494,10 @@ async function provideMissing(c: Ctx): Promise<void> {
   for (const id of want) {
     const dep = DEPS[id];
     const plan = dep.plan({ platform: d.platform, arch: e.arch, exists: e.exists });
-    let yes = c.o.yes === true;
+    let yes = c.o.installMissing === true;
     if (!yes && c.interactive) yes = await confirm(c, `${dep.name} isn't installed. ${plan.summary[0].toUpperCase()}${plan.summary.slice(1)}. Go ahead?`, true);
     if (!yes) {
-      say(`${dep.name} isn't installed. ggd setup --yes installs it (or ggd deps install ${id}): ${plan.summary}.`);
+      say(`${dep.name} isn't installed. ggd setup --install-missing installs it once the person says yes (or ggd deps install ${id}): ${plan.summary}.`);
       continue;
     }
     const r = await installDep(id, e, { consent: true });

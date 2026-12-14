@@ -430,5 +430,20 @@ test("setup offers Tailscale to a joiner on Windows too: the prompt can appear f
   assert.equal(DEPS.tailscale.plan({ platform: "win32", arch: "x64" }).kind, "msi");
   const { plan } = await import("../src/setup_steps.ts");
   const j = plan({ mode: "join", answers: { host: "studio", cloneRepo: "o/r" }, marks: {}, config: "missing", claude: false, tailscale: "missing", platform: "win32" }).find((s) => s.id === "tailscale")!;
-  assert.match(j.detail, /ggd setup --yes installs it from Tailscale's signed installer \(one Windows prompt/);
+  assert.match(j.detail, /ggd setup --install-missing installs it from Tailscale's signed installer, after the person says yes \(one Windows prompt/);
+});
+
+test("agents are told: never install without asking; --install-missing only after a yes; --yes never installs", async () => {
+  const { skillText } = await import("../src/skill.ts");
+  const text = skillText();
+  assert.match(text, /Never install anything on someone's computer without asking them first/);
+  assert.match(text, /--install-missing/);
+  assert.match(text, /--yes\\? never installs anything|`--yes` never installs anything|--yes never installs anything/);
+  const { FLAGS } = await import("../src/setup_steps.ts");
+  assert.ok(FLAGS.some((f) => f.flag === "--install-missing" && /after they have said yes/.test(f.text)));
+  assert.ok(!FLAGS.find((f) => f.flag.startsWith("--yes"))!.text.includes("install"), "--yes means no prompts and nothing more");
+  const { SETUP_OPTIONS } = await import("../src/cli.ts");
+  assert.ok(SETUP_OPTIONS.includes("install-missing"));
+  const doc = fs.readFileSync(path.join(import.meta.dirname, "..", "docs", "agents.md"), "utf8");
+  assert.match(doc, /--yes` never installs software/);
 });

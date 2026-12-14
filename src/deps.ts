@@ -15,14 +15,15 @@
 //   os      The operating system's own installer (Apple's Command Line Tools dialog): started for them.
 //
 // Nothing here runs by itself: every install takes `consent` (a click in an app, `--yes`, or a yes in a terminal), and an agent
-// must get that from the person first. Windows' Tailscale installer is not here: its UAC step must reuse the one reviewed
-// elevation path the WSL install uses (the win-podman work), not a second one.
+// must get that from the person first. Windows' Tailscale installer (kind msi) runs as administrator through src/engine_win.ts
+// runElevatedMsi, the same reviewed path the WSL install uses: one UAC prompt, for joiners as well as hosts.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
-import { ensureTool, installed, toolPath, toolsRoot, type EnsureOptions, type InstalledTool } from "./tools.ts";
+import { runElevatedMsi, type ElevatedOutcome } from "./engine_win.ts";
+import { ensureTool, forgetTool, installed, toolPath, toolsRoot, TOOLS, type EnsureOptions, type InstalledTool } from "./tools.ts";
 
 export const DEP_IDS = ["gh", "git", "tailscale", "docker", "claude", "codex", "gemini", "opencode", "hermes", "antigravity"] as const;
 export type DepId = (typeof DEP_IDS)[number];
@@ -35,6 +36,7 @@ export type Plan =
   | { kind: "tool"; tools: string[]; summary: string }
   | { kind: "os"; command: string[]; summary: string }
   | { kind: "pkg"; url: string; hosts: string[]; signer: string; teamId: string; summary: string }
+  | { kind: "msi"; tool: string; summary: string }
   | { kind: "script"; url: string; hosts: string[]; interpreter: "sh" | "bash"; args: string[]; sudo: boolean; after?: string[]; summary: string }
   | { kind: "sudo"; command: string[]; summary: string }
   | { kind: "npm"; pkg: string; version: string; summary: string }
@@ -82,9 +84,8 @@ export const DEPS: Record<DepId, Dep> = {
     plan: (t) => {
       if (t.platform === "darwin") return { kind: "pkg", ...VENDOR("https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg"), signer: "Tailscale Inc.", teamId: "W5364U7YZB", summary: "download Tailscale's signed installer package and open it with Apple's Installer (it asks for your password, then macOS asks you to approve Tailscale's network extension)" };
       if (t.platform === "linux") return { kind: "script", ...VENDOR("https://tailscale.com/install.sh"), interpreter: "sh", args: [], sudo: true, summary: "run Tailscale's own install script as administrator (it adds Tailscale's package source and installs it)" };
-      // TODO(win-podman): the Windows MSI needs UAC. Do it through the reviewed WSL elevation path (data-not-code arguments,
-      // absolute System32 paths, hash re-check while the file is held open, locale-proof decline detection) once that merges.
-      return { kind: "manual", url: "https://tailscale.com/download/windows", summary: "install Tailscale from its Windows installer" };
+      // Windows: the vendor's signed MSI, pinned and checked, run through the WSL install's reviewed elevation path.
+      return { kind: "msi", tool: "tailscale", summary: "download Tailscale's signed installer (checked against the SHA-256 Tailscale publishes) and run it once as administrator: Windows asks you once, and you choose Yes" };
     },
   },
   docker: {
@@ -133,6 +134,8 @@ export interface DepsEnv {
   fetchVendor: (url: string, hosts: string[]) => Promise<Buffer>;
   ensure: (name: string, o?: EnsureOptions) => Promise<InstalledTool>;
   exists: (f: string) => boolean;
+  /** Run a verified MSI as administrator (tests replace it). */
+  elevate?: typeof runElevatedMsi;
   /** A private scratch folder (mode 700). */
   scratch: () => string;
   toolsRoot?: string;
@@ -190,6 +193,10 @@ export function find(id: DepId, e: Pick<DepsEnv, "platform" | "arch" | "home" | 
     if (e.exists(g)) return g;
   }
   const dirs = (e.env.PATH ?? "").split(e.platform === "win32" ? ";" : ":").filter((d) => d && path.isAbsolute(d));
+  if (id === "tailscale" && e.platform === "win32") {
+    const tsw = path.win32.join(e.env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe");
+    if (e.exists(tsw)) return tsw;
+  }
   for (const d of [...dirs, ...(e.platform === "win32" ? [] : extraDirs(e.home)), ...(id === "tailscale" && e.platform === "darwin" ? ["/Applications/Tailscale.app/Contents/MacOS"] : [])]) {
     const p = path.join(d, id === "tailscale" && d.endsWith("MacOS") ? "Tailscale" : exe);
     if (e.exists(p)) return p;
@@ -285,6 +292,7 @@ export async function installDep(id: DepId, e: DepsEnv, o: InstallOptions): Prom
       return done({ ok: false, pending: true, message: "Apple's dialog is open: click Install there. This continues once it finishes." });
     }
     if (plan.kind === "pkg") return await installPkg(dep, plan, e);
+    if (plan.kind === "msi") return await installMsi(dep, plan, e, root, target);
     if (plan.kind === "script") return await installScript(dep, plan, e);
     if (plan.kind === "sudo") return await installSudo(dep, plan.command, e);
     if (plan.kind === "npm") return await installNpm(dep, plan, e, root);
@@ -347,6 +355,35 @@ async function installScript(dep: Dep, plan: Extract<Plan, { kind: "script" }>, 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * Tailscale's MSI on Windows: the pinned file is downloaded and its SHA-256 checked first (no prompt yet), then the one elevated
+ * step runs it. The prompt is shown for anyone without Tailscale, a joiner as much as a host. The caller has the person's yes.
+ */
+async function installMsi(dep: Dep, plan: Extract<Plan, { kind: "msi" }>, e: DepsEnv, root: string, target: { platform: NodeJS.Platform; arch: string }): Promise<InstallResult> {
+  if (e.platform !== "win32") return { id: dep.id, ok: false, message: "an MSI install is only for Windows" };
+  const spec = TOOLS[plan.tool];
+  const asset = spec.assets[`win32-${target.arch === "arm64" ? "arm64" : "x64"}`];
+  if (!asset) return { id: dep.id, ok: false, message: `${dep.name} has no pinned installer for ${target.arch}` };
+  const t = await e.ensure(plan.tool, { root, target, out: e.out });
+  e.out(`Allow GlassGames to install ${dep.name}: Windows will ask once for permission; choose Yes.`);
+  const out: ElevatedOutcome = await (e.elevate ?? runElevatedMsi)({ run: e.run, env: e.env, msi: { path: t.path, sha256: asset.sha256 }, logPrefix: "tailscale-install" });
+  // A "no" at the prompt, or a restart, leaves the checked download as it was; any other failure drops it, so the next try fetches a fresh one.
+  if (out.kind !== "declined" && out.kind !== "restart") forget(plan.tool, root);
+  switch (out.kind) {
+    case "done": {
+      const p = find(dep.id, e);
+      return { id: dep.id, ok: true, ...(p ? { path: p } : {}), message: `${dep.name} is installed. Sign in from its tray icon (or run tailscale up).` };
+    }
+    case "restart": return { id: dep.id, ok: false, pending: true, message: `${dep.name} is installed, but Windows has to restart to finish it. Restart this PC, then run setup again.` };
+    case "declined": return { id: dep.id, ok: false, message: `${dep.name} wasn't installed: the Windows prompt was declined. Run it again and choose Yes (joining a studio needs Tailscale).` };
+    case "tampered": return { id: dep.id, ok: false, message: `the ${dep.name} installer on disk isn't the file that was checked, so nothing was installed and the file was deleted: run it again to fetch a fresh one` };
+    case "timeout": return { id: dep.id, ok: false, message: `installing ${dep.name} timed out (no answer to the Windows prompt, or the installer didn't finish): run it again` };
+    default: return { id: dep.id, ok: false, message: `installing ${dep.name} failed (code ${out.code}${out.stderr ? `: ${out.stderr}` : ""}).${out.log ? ` The installer's log ends:\n${out.log}` : ""}` };
+  }
+}
+
+const forget = (name: string, root: string): void => forgetTool(name, { root });
 
 /** One package-manager command, as administrator, in a terminal, shown first. */
 async function installSudo(dep: Dep, command: string[], e: DepsEnv): Promise<InstallResult> {

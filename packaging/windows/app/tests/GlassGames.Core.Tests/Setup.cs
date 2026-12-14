@@ -33,11 +33,34 @@ internal static class Setup
         T.Check(SetupLines.SignInUrl("Sign the studio's machine in to your tailnet: https://evil.example/a/abc") is null, "a sign-in link that isn't Tailscale's is refused");
         T.Check(SetupLines.JoinLine("  curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game") is not null, "the line to send is read from setup's output");
 
+        // The studio's engine, from the lines ggd host up prints.
+        T.Check(SetupLines.EnginePhase("Setting up the studio's engine: fetching its programs once (free and open source: Podman).") == "Setting up the studio's engine (once)", "the engine's first setup is named");
+        T.Check(SetupLines.EnginePhase("Fetching podman 6.2.1 (Apache-2.0, https://github.com/containers/podman)...") == "Downloading podman for the studio's engine", "a download is named");
+        T.Check(SetupLines.EnginePhase("  podman: 50%") == "Downloading podman for the studio's engine (50%)", "a download's percent is shown");
+        T.Check(SetupLines.EnginePhase("Allow GlassGames to install WSL: Windows will ask once for permission; choose Yes.") == "Allow GlassGames to install WSL: Windows asks once", "WSL's one prompt is announced");
+        T.Check(SetupLines.EnginePhase("Starting the studio's engine for the first time (this fetches a Linux image and takes a few minutes)...") == "Starting the studio's engine for the first time (a few minutes)", "the first start says it takes minutes");
+        T.Check(SetupLines.EnginePhase("Starting the studio's engine...") == "Starting the studio's engine" && SetupLines.EnginePhase("Building the studio's image (the first build takes a few minutes)...")!.StartsWith("Building"), "later starts and the image build are named");
+        T.Check(SetupLines.EnginePhase("Wrote hub.json") is null, "any other line says nothing about the engine");
+        T.Check(SetupLines.NeedsWslConsent("error: hosting needs WSL, and installing it needs your permission (one Windows prompt): run ggd host up --allow-wsl, or choose Allow in the GlassGames window.") && !SetupLines.NeedsWslConsent("error: Docker isn't running"), "the window knows setup stopped to ask for WSL");
+        T.Check(SetupLines.NeedsRestart("Windows has to restart to finish turning on WSL (the Linux part Windows hosts use). Restart this PC, then start hosting again: nothing else is needed."), "the window knows Windows has to restart");
+        var model = new SetupModel(new AppSettings(null));
+        model.A.Side = Side.Host;
+        T.Check(!model.AnswerFlags.Contains("--allow-wsl"), "a host does not allow WSL before it is asked");
+        model.AllowWsl = true;
+        T.Check(model.AnswerFlags.Contains("--allow-wsl"), "after Allow, setup runs with --allow-wsl");
+        model.Watch("Wrote hub.json");
+        model.RunEnded();
+        T.Check(model.AllowWsl, "a run that never reached the prompt keeps the Allow answer for the retry it was given for");
+        model.Watch("Allow GlassGames to install WSL: Windows will ask once for permission; choose Yes.");
+        model.RunEnded();
+        T.Check(!model.AllowWsl && !model.AnswerFlags.Contains("--allow-wsl"), "a run that reached the prompt (Yes or No) uses the Allow answer up: the next run asks again");
+        T.Check(!Tools.Look(Side.Host, "", _ => false).Any(t => t.Id == "docker"), "a host is not asked to install Docker: its engine is automatic");
+
         // Programs, found the way a terminal would find them.
         static bool Has(string p) => p.EndsWith("git.exe") || p.EndsWith("tailscale.exe") || p.EndsWith("claude.cmd");
         var tools = Tools.Look(Side.Host, @"C:\bin;C:\other", Has);
-        T.Check(tools.Count == 4 && tools.Single(t => t.Id == "git").Found && tools.Single(t => t.Id == "claude").Found && !tools.Single(t => t.Id == "docker").Found, "tools are found by name on the PATH, with .exe, .cmd or .bat");
-        T.Check(Tools.Look(Side.Join, "", _ => false).All(t => t.Need != Tool.Needs.Host), "a joiner is not asked for Docker");
+        T.Check(tools.Count == 3 && tools.Single(t => t.Id == "git").Found && tools.Single(t => t.Id == "claude").Found && !tools.Any(t => t.Id == "docker"), "tools are found by name on the PATH, with .exe, .cmd or .bat");
+        T.Check(Tools.Look(Side.Join, "", _ => false).All(t => t.Need != Tool.Needs.Host), "a joiner is asked for nothing only a host needs");
         T.Check(Tools.Which("x", @"C:\a;C:\b", [@"C:\fallback\x.exe"], p => p == @"C:\fallback\x.exe") == @"C:\fallback\x.exe", "a program is looked for at its usual place when it isn't on the PATH");
 
         // PATH edits.

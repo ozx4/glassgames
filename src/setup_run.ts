@@ -12,7 +12,7 @@ export interface SetupRunOptions {
   /** Text for the program's input. */
   input?: string;
   /** Environment variables added to this process's own (never a secret). */
-  env?: Record<string, string>;
+  env?: Record<string, string | undefined>;
 }
 
 export type SetupRun = (cmd: string, args: string[], o?: SetupRunOptions) => Promise<RunResult>;

@@ -5,8 +5,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chooseEngine, colimaStartArgs, planMounts, resolveEngine, resourcesFor, socketPathProblem, type ChoiceInput, type Engine, type EngineKind, type EngineRecord, type Resources } from "./engine.ts";
-import { ensureTool, installed, toolsRoot, type EnsureOptions } from "./tools.ts";
+import { chooseEngine, colimaStartArgs, engineHome, planMounts, resolveEngine, resourcesFor, socketPathProblem, type ChoiceInput, type Engine, type EngineKind, type EngineRecord, type Resources } from "./engine.ts";
+import { assetFor, ensureTool, forgetTool, installed, toolsRoot, TOOLS, type EnsureOptions } from "./tools.ts";
+import { ensureMachine, ensureWsl, machineInfo, type MachineDeps, type RestartNote } from "./engine_win.ts";
 import { firstLine, type Run } from "./host_run.ts";
 import { withLock, type LockOptions } from "./lock.ts";
 
@@ -26,6 +27,8 @@ export function nativeArch(platform: NodeJS.Platform, arch: string, translated: 
 
 /** The pinned programs (src/tools.ts) the managed engine runs on. */
 export const ENGINE_TOOLS = ["lima", "colima", "docker"] as const;
+/** The pinned programs the Windows engine runs on: podman.exe, with its helpers beside it. (WSL's own installer is fetched only when a host's PC lacks WSL.) */
+export const WIN_ENGINE_TOOLS = ["podman"] as const;
 
 const VZ = "com.apple.security.virtualization";
 const ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
@@ -82,9 +85,21 @@ export interface EngineManagerDeps {
   resources?: Resources;
   /** Tests keep their engine folders in long temp paths: skip the check that Lima's sockets fit. */
   noSocketCheck?: boolean;
+  /** Windows: seconds since Windows started (os.uptime), for noticing a restart; tests fake it. */
+  uptime?: () => number;
   /** How long to wait for the engine to answer after it was started. */
   waitMs?: number;
   pollMs?: number;
+}
+
+export interface StartOptions {
+  /**
+   * Windows: may WSL be installed (the one admin prompt) if this PC lacks it? Asked only when it does, after the
+   * installer has been downloaded and checked. Absent: never (the supervisor, `ggd host remove`, anything unattended).
+   */
+  allowWsl?: () => Promise<boolean>;
+  /** Windows: make the machine if it isn't there. Only `ggd host up` says so; the supervisor reports a missing machine instead. */
+  create?: boolean;
 }
 
 export interface BindSource {
@@ -105,13 +120,15 @@ export interface EngineManager {
    * the home folder and every folder a bind comes from outside it shared) or restarted when a folder is missing from
    * it; one the person runs is only checked. `docker info` is the test.
    */
-  start(sources: BindSource[], out: (line: string) => void): Promise<void>;
+  start(sources: BindSource[], out: (line: string) => void, o?: StartOptions): Promise<void>;
   /** Of these host paths, the ones the engine can't see (always none for an engine that shares the whole disk). */
   missingInside(paths: string[]): Promise<string[]>;
   /** Stop the managed engine's VM (`ggd host down`, `remove`): it holds 4 to 6 GiB while it runs. Nothing for an engine the person runs. */
   stop(out: (line: string) => void): Promise<void>;
   /** Delete the managed engine's VM and its disk (`ggd host remove --purge`): the studio's volumes go with it. Nothing for an engine the person runs. */
   destroy(out: (line: string) => void): Promise<void>;
+  /** Whether there is an engine to start (Podman: its program and its machine; any other managed one: yes). */
+  present(): Promise<boolean>;
   /** The folders the VM has to share for these sources (and no others). */
   mountsFor(sources: BindSource[]): string[];
 }
@@ -129,12 +146,13 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
     const r = d.recorded();
     return chooseEngine({ platform: d.platform, ...(r.record ? { recorded: r.record } : {}), hasHost: r.hasHost, env: d.env }).record;
   };
-  const engine = (): Engine => resolveEngine(record(), { platform: d.platform, home: d.home, env: d.env });
+  const engine = (): Engine => resolveEngine(record(), { platform: d.platform, home: d.home, env: d.env, ...(d.arch ? { arch: d.arch } : {}) });
   const plan = (sources: BindSource[]) => planMounts(sources, d.realpath);
   const toolsRootOf = (): string => record().toolsHome ?? toolsRoot({}, d.home);
   /** One start, stop or delete of the VM at a time, across processes: `ggd host up`, a second `up`, the service's supervisor. */
+  const engineHomeOf = (): string => record().engineHome ?? engineHome({}, d.home);
   const locked = <T>(e: Engine, out: (l: string) => void, fn: () => Promise<T>): Promise<T> =>
-    withLock(path.join(e.colima!.dir, "engine.lock"), fn, { onWait: (pid) => out(`Another ggd${pid ? ` (process ${pid})` : ""} is starting or stopping the studio's engine: waiting for it.`), ...(d.lock ?? {}) });
+    withLock(path.join(e.colima?.dir ?? e.podman!.dir, "engine.lock"), fn, { onWait: (pid) => out(`Another ggd${pid ? ` (process ${pid})` : ""} is starting or stopping the studio's engine: waiting for it.`), ...(d.lock ?? {}) });
 
   /** colima's own commands: its programs at ggd's folder, the engine's environment. */
   const colima = (e: Engine, args: string[], o: { timeoutMs?: number; inherit?: boolean } = {}) => d.run(e.colima!.colima, args, { ...o, env: e.env });
@@ -143,13 +161,54 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
 
   async function missingInside(paths: string[]): Promise<string[]> {
     const e = engine();
-    if (!e.managed) return [];
+    // A Podman machine on WSL sees every Windows drive (under /mnt), so a source is never missing inside it.
+    if (!e.managed || e.kind === "podman") return [];
     const missing: string[] = [];
     for (const p of paths) {
       const r = await colima(e, ["ssh", "--profile", e.profile!, "--", "test", "-e", p], { timeoutMs: 60_000 });
       if (!r.ok) missing.push(p);
     }
     return missing;
+  }
+
+  /** Windows: WSL (a host's one admin prompt, only if missing), podman.exe, the machine. See src/engine_win.ts. */
+  async function startPodman(e: Engine, out: (line: string) => void, o: StartOptions): Promise<void> {
+    if (d.platform !== "win32") throw new Error("the Podman engine is for Windows: use --engine docker here");
+    // Already answering: nothing to do (the supervisor and every `ggd host up` come through here).
+    if ((await d.run("docker", infoArgs, { timeoutMs: 20_000 })).ok) return;
+    const target = { platform: d.platform, arch: d.arch ?? process.arch };
+    const root = toolsRootOf();
+    const ensure = d.ensure ?? ensureTool;
+    const home = engineHomeOf();
+
+    let fetched = false;
+    const restartNote: RestartNote = { file: path.join(home, "wsl-restart-pending"), now, uptime: d.uptime ?? os.uptime };
+    await ensureWsl({
+      run: d.run, env: d.env, exists, out, restartNote,
+      installer: async () => {
+        fetched = true;
+        const t = await ensure("wsl", { root, target, out });
+        return { path: t.path, sha256: wslHash(target) };
+      },
+      forget: () => forgetTool("wsl", { root }),
+      consent: o.allowWsl ?? (async () => false),
+    });
+    // The installer is large and has done its job.
+    if (fetched) forgetTool("wsl", { root });
+
+    const have = d.installed ?? ((n: string) => installed(n, { root, target, ...(d.exists ? { exists: d.exists } : {}) }) !== undefined);
+    const missing = WIN_ENGINE_TOOLS.filter((n) => !have(n));
+    if (missing.length) {
+      out("Setting up the studio's engine: fetching its programs once (free and open source: Podman).");
+      for (const n of missing) await ensure(n, { root, target, out });
+    }
+    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const md: MachineDeps = { run: d.run, engine: e, out, now, sleep, waitMs: d.waitMs ?? 180_000, pollMs: d.pollMs ?? 2_000 };
+    // One start of the machine at a time, across processes (`ggd host up`, the service's supervisor, a second ggd).
+    await locked(e, out, async () => {
+      if ((await d.run("docker", infoArgs, { timeoutMs: 20_000 })).ok) return; // another ggd finished the start while this waited
+      await ensureMachine(md, answers, { create: o.create === true });
+    });
   }
 
   return {
@@ -169,8 +228,22 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
       return p.mounts;
     },
     missingInside,
+    async present() {
+      const e = engine();
+      if (e.kind !== "podman") return true;
+      if (!exists(e.cli)) return false;
+      return (await machineInfo({ run: d.run, engine: e, out: () => undefined, now, sleep, waitMs: 0, pollMs: 0 })).exists;
+    },
     async stop(out) {
       const e = engine();
+      if (e.kind === "podman") {
+        if (!exists(e.cli)) return;
+        await locked(e, out, async () => {
+          const r = await d.run(e.cli, ["machine", "stop", e.podman!.machine], { timeoutMs: 5 * 60_000, env: e.env });
+          out(r.ok ? "Stopped the studio's engine (ggd host up starts it again)." : /not running|already stopped/i.test(r.err) ? "" : `Couldn't stop the engine: ${firstLine(r.err)}`);
+        });
+        return;
+      }
       if (!e.managed || !exists(e.colima!.colima)) return;
       await locked(e, out, async () => {
         if (!(await colima(e, ["status", "--profile", e.profile!], { timeoutMs: 30_000 })).ok) return;
@@ -180,15 +253,24 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
     },
     async destroy(out) {
       const e = engine();
+      if (e.kind === "podman") {
+        if (!exists(e.cli)) return;
+        await locked(e, out, async () => {
+          const r = await d.run(e.cli, ["machine", "rm", "--force", e.podman!.machine], { timeoutMs: 5 * 60_000, env: e.env });
+          out(r.ok ? "Deleted the studio's engine (its Podman machine and disk)." : `Couldn't delete the engine: ${firstLine(r.err)}`);
+        });
+        return;
+      }
       if (!e.managed || !exists(e.colima!.colima)) return;
       await locked(e, out, async () => {
         const r = await colima(e, ["delete", "--force", "--profile", e.profile!], { timeoutMs: 5 * 60_000 });
         out(r.ok ? "Deleted the studio's engine (its VM and disk)." : `Couldn't delete the engine: ${firstLine(r.err)}`);
       });
     },
-    async start(sources, out) {
+    async start(sources, out, o = {}) {
       const e = engine();
       if (!e.managed) return;
+      if (e.kind === "podman") return startPodman(e, out, o);
       const c = e.colima!;
       const profile = e.profile!;
       const mp = plan(sources);
@@ -245,3 +327,6 @@ export function makeEngineManager(d: EngineManagerDeps): EngineManager {
     },
   };
 }
+
+/** The pinned hash of the WSL installer for this computer: what the elevated step checks again, in its own process. */
+const wslHash = (t: { platform: NodeJS.Platform; arch: string }): string => assetFor(TOOLS.wsl, t).sha256;

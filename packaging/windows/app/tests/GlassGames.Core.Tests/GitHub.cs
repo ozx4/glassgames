@@ -54,6 +54,12 @@ internal static class GitHub
         T.Check(Tools.Gh(@"C:\Tools", _ => false) is null, "github: no gh anywhere is null");
         T.Check(Tools.Look(Side.Host, @"C:\Tools", _ => false).All(t => t.Id != "gh"), "github: gh is not in the tools list (it comes with GlassGames)");
 
+        // ggd deps install's answer: ok, pending (finishing in the person's hands) or ggd's own words when it failed before printing JSON.
+        var okDep = Ggd.ParseDep(new RunResult(0, "{\"id\":\"tailscale\",\"ok\":true,\"message\":\"Tailscale is installed.\"}\n", ""));
+        var pendDep = Ggd.ParseDep(new RunResult(0, "{\"ok\":false,\"pending\":true,\"message\":\"Apple\"}\n", ""));
+        var badDep = Ggd.ParseDep(new RunResult(1, "", "error: no\n"));
+        T.Check(okDep.Ok && !okDep.Pending && okDep.Message == "Tailscale is installed." && pendDep.Pending && !pendDep.Ok && !badDep.Ok && badDep.Message == "error: no", "deps: ggd deps install's answer is read, and a failure before the JSON keeps ggd's words");
+
         // Run with an array of arguments, never from the current folder, no positional taken from a person's words.
         var psi = GitHubCli.Login.Start(@"C:\Tools\gh.exe");
         T.Check(psi.ArgumentList.SequenceEqual(["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"]) && psi.Arguments.Length == 0, "github: the sign-in's arguments are an array");

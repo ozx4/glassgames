@@ -74,8 +74,8 @@ test("a plan names its source, and a script's host is the vendor's own", () => {
   assert.equal(p("git", "darwin").kind, "os");
   assert.equal(p("gh", "linux").kind, "tool");
   assert.equal(p("gemini", "linux").kind, "npm");
-  // Windows' Tailscale installer waits for the reviewed elevation path: it is a link, never a second elevation here.
-  assert.equal(p("tailscale", "win32").kind, "manual");
+  // Windows' Tailscale installer is a pinned MSI run through the one reviewed elevation path, never a second one here.
+  assert.equal(p("tailscale", "win32").kind, "msi");
   for (const id of DEP_IDS) for (const platform of ["darwin", "linux"] as const) {
     const pl = p(id, platform);
     if (pl.kind === "script" || pl.kind === "pkg") for (const h of pl.hosts) assert.ok(new URL(pl.url).hostname === h && pl.url.startsWith("https://"), `${id}: ${pl.url}`);
@@ -314,4 +314,121 @@ test("installing from the selector shows the plan, asks, and does nothing on a n
 test("show quotes what a shell would split", () => {
   assert.equal(show(["sudo", "sh", "/tmp/a b/x.sh"]), "sudo sh '/tmp/a b/x.sh'");
   assert.equal(choices(() => false).filter((c) => c.installed).length, 1);
+});
+
+// ---------- Tailscale on Windows: the same elevation path as WSL ----------
+
+import { elevateCommand, elevatedScript, runElevatedMsi, CANCELLED, TAMPERED, TIMED_OUT } from "../src/engine_win.ts";
+import type { Run, RunResult } from "../src/host_run.ts";
+
+const TS_SHA = TOOLS.tailscale.assets["win32-x64"]!.sha256;
+const WIN = { SystemRoot: "C:\\Windows", ProgramFiles: "C:\\Program Files" };
+const MSI = "C:\\Users\\Jane Doe\\.glassgames\\tools\\tailscale\\1.106.5\\tailscale.msi";
+const exit = (code: number, err = ""): RunResult => ({ ok: code === 0, out: "", err, code });
+
+test("the Tailscale installer is pinned to the SHA-256 Tailscale publishes, from its own domain", () => {
+  const a = TOOLS.tailscale.assets;
+  assert.deepEqual(Object.keys(a).sort(), ["win32-arm64", "win32-x64"]);
+  for (const x of Object.values(a)) assert.ok(x!.url.startsWith("https://pkgs.tailscale.com/stable/tailscale-setup-1.106.5-") && x!.url.endsWith(".msi"));
+  assert.equal(a["win32-x64"]!.sha256, "d1ac89d55bbc069f17edc3b8f6cb5f22c279b91b39bec9b6c3bda0de9e9aeb9d");
+  assert.equal(a["win32-arm64"]!.sha256, "159420fbec0c1df5c3b60680e8b29c70053ec41053cb3e2538290f93a8f5159a");
+});
+
+test("the one elevated script is shared: Tailscale's job is the same text as WSL's, only its data (and log name) differ, and the log name is vetted", () => {
+  const base = { sha256: TS_SHA, msiexec: "C:\\Windows\\System32\\msiexec.exe", dism: "C:\\Windows\\System32\\dism.exe", msi: MSI, enableVmp: false };
+  const ts = elevatedScript({ ...base, logPrefix: "tailscale-install" });
+  const wsl = elevatedScript(base);
+  const strip = (s: string) => s.replace(/FromBase64String\('[^']*'\)/, "X");
+  assert.equal(strip(ts), strip(wsl));
+  const data = JSON.parse(Buffer.from(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(ts)![1], "base64").toString("utf8"));
+  assert.deepEqual(data, { msi: MSI, sha: TS_SHA, msiexec: base.msiexec, dism: base.dism, vmp: false, lp: "tailscale-install" });
+  for (const bad of ["../x", "a b", "x'; calc; '", "A", "", "x_y"]) assert.throws(() => elevatedScript({ ...base, logPrefix: bad }), /not a log name/, bad);
+});
+
+test("Tailscale's elevated job parses in PowerShell's own parser as the same statements as WSL's", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = tmp();
+  const parse = (name: string, script: string) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, script);
+    return JSON.parse(execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", `$t=$null;$e=$null;$ast=[System.Management.Automation.Language.Parser]::ParseFile('${f}',[ref]$t,[ref]$e);$cmds=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst]},$true) | ForEach-Object { $_.GetCommandName() };@{count=$ast.EndBlock.Statements.Count;errors=$e.Count;commands=@($cmds)} | ConvertTo-Json -Compress`], { encoding: "utf8" }));
+  };
+  const job = { sha256: TS_SHA, msiexec: "C:\\Windows\\System32\\msiexec.exe", dism: "C:\\Windows\\System32\\dism.exe", enableVmp: false };
+  const wsl = parse("wsl.ps1", elevatedScript({ ...job, msi: "C:\\x\\wsl.msi" }));
+  assert.equal(wsl.errors, 0);
+  for (const msi of [MSI, "C:\\Users\\O\u2019Brien\\t.msi", "C:\\Users\\a'; calc; '\\t.msi", "C:\\Users\\$(calc)\\t.msi", "C:\\Users\\a`b\\t.msi"]) {
+    assert.deepEqual(parse("ts.ps1", elevatedScript({ ...job, msi, logPrefix: "tailscale-install" })), wsl, msi);
+    const { args } = elevateCommand(WIN, elevatedScript({ ...job, msi, logPrefix: "tailscale-install" }));
+    assert.equal(parse("outer.ps1", Buffer.from(args.at(-1)!, "base64").toString("utf16le")).errors, 0);
+  }
+});
+
+test("runElevatedMsi reads the elevated exit code the one way: done, restart, a declined prompt (1223), a changed file, a timeout, or a failure with the installer's log", async () => {
+  const msi = { path: MSI, sha256: TS_SHA };
+  const calls: { cmd: string; args: string[] }[] = [];
+  const go = (r: RunResult) => runElevatedMsi({ run: (async (cmd: string, args: string[]) => (calls.push({ cmd, args }), r)) as Run, env: WIN, msi, logPrefix: "tailscale-install", readLog: () => "the log's tail" });
+  assert.deepEqual(await go(exit(0)), { kind: "done" });
+  assert.deepEqual(await go(exit(3010)), { kind: "restart" });
+  assert.deepEqual(await go(exit(1641)), { kind: "restart" });
+  assert.deepEqual(await go(exit(CANCELLED)), { kind: "declined" });
+  assert.deepEqual(await go(exit(TAMPERED)), { kind: "tampered" });
+  assert.deepEqual(await go(exit(TIMED_OUT)), { kind: "timeout" });
+  assert.deepEqual(await go(exit(1603, "fatal\nmore")), { kind: "failed", code: 1603, stderr: "fatal", log: "the log's tail" });
+  assert.ok(calls.every((c) => c.cmd === "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" && c.args.includes("-EncodedCommand")), "absolute System32 PowerShell, a fixed encoded script");
+  await assert.rejects(runElevatedMsi({ run: (async () => exit(0)) as Run, env: WIN, msi: { path: "C:\\x\\a\"b.msi", sha256: TS_SHA } }), /isn't one GlassGames will run as administrator/);
+});
+
+function winFake(elevate: NonNullable<DepsEnv["elevate"]>, o: { arch?: string; found?: () => boolean } = {}) {
+  const f = fake({ platform: "win32", arch: o.arch ?? "x64" });
+  f.e.env = { ...WIN };
+  f.e.exists = (p) => (o.found?.() === true && p === "C:\\Program Files\\Tailscale\\tailscale.exe");
+  f.e.ensure = async (name) => (f.ensured.push(name), { path: MSI, dir: path.win32.dirname(MSI), version: "1.106.5" });
+  f.e.elevate = elevate;
+  return f;
+}
+
+test("Tailscale on Windows: nothing runs without a yes; with one the pinned installer is fetched and checked first, then the one elevated step runs it", async () => {
+  const no = winFake(async () => ({ kind: "done" }));
+  const refused = await installDep("tailscale", no.e, { consent: false });
+  assert.equal(refused.ok, false);
+  assert.deepEqual(no.ensured, [], "no download without a yes");
+
+  const seen: { msi?: { path: string; sha256: string }; logPrefix?: string }[] = [];
+  let there = false;
+  const f = winFake(async (d) => (seen.push({ ...(d.msi ? { msi: d.msi } : {}), ...(d.logPrefix ? { logPrefix: d.logPrefix } : {}) }), (there = true), { kind: "done" }), { found: () => there });
+  const r = await installDep("tailscale", f.e, { consent: true });
+  assert.deepEqual(f.ensured, ["tailscale"], "fetched and hash-checked before the prompt");
+  assert.deepEqual(seen, [{ msi: { path: MSI, sha256: TS_SHA }, logPrefix: "tailscale-install" }]);
+  assert.ok(f.said.some((l) => /Windows will ask once for permission/.test(l)));
+  assert.equal(r.ok, true);
+  assert.equal(r.path, "C:\\Program Files\\Tailscale\\tailscale.exe");
+  // arm64 takes its own pinned installer.
+  const a = winFake(async (d) => (seen.push({ msi: d.msi!, logPrefix: "x" }), { kind: "done" }), { arch: "arm64" });
+  await installDep("tailscale", a.e, { consent: true });
+  assert.equal(seen.at(-1)!.msi!.sha256, TOOLS.tailscale.assets["win32-arm64"]!.sha256);
+});
+
+test("Tailscale on Windows: a declined prompt keeps the checked download and says so; a changed file or a failure drops it", async () => {
+  for (const [kind, keeps, words] of [["declined", true, /prompt was declined/], ["restart", true, /restart/], ["tampered", false, /isn't the file that was checked/], ["timeout", false, /timed out/]] as const) {
+    const f = winFake(async () => ({ kind }));
+    const root = path.join(f.e.home, "tools");
+    f.e.toolsRoot = root;
+    const dir = path.join(root, "tailscale", "1.106.5");
+    f.e.ensure = async () => (fs.mkdirSync(dir, { recursive: true }), fs.writeFileSync(path.join(dir, "tailscale.msi"), "x"), { path: MSI, dir, version: "1.106.5" });
+    const r = await installDep("tailscale", f.e, { consent: true });
+    assert.equal(r.ok, false);
+    assert.match(r.message, words);
+    assert.equal(fs.existsSync(dir), keeps, kind);
+  }
+  const g = winFake(async () => ({ kind: "failed", code: 1603, stderr: "boom", log: "log tail" }));
+  const r = await installDep("tailscale", g.e, { consent: true });
+  assert.match(r.message, /failed \(code 1603: boom\)\. The installer's log ends:\nlog tail/);
+});
+
+test("setup offers Tailscale to a joiner on Windows too: the prompt can appear for anyone without it, and only after --yes", async () => {
+  const { DEPS } = await import("../src/deps.ts");
+  assert.equal(DEPS.tailscale.plan({ platform: "win32", arch: "x64" }).kind, "msi");
+  const { plan } = await import("../src/setup_steps.ts");
+  const j = plan({ mode: "join", answers: { host: "studio", cloneRepo: "o/r" }, marks: {}, config: "missing", claude: false, tailscale: "missing", platform: "win32" }).find((s) => s.id === "tailscale")!;
+  assert.match(j.detail, /ggd setup --yes installs it from Tailscale's signed installer \(one Windows prompt/);
 });

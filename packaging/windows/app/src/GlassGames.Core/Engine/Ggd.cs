@@ -26,6 +26,33 @@ public static class Ggd
     public static async Task<SetupReport> RunAsync(IEnumerable<string> args, Action<string> line) =>
         Decode(await Runner.RunAsync(Exe, ["setup", "--yes", "--json", .. args], line: line, timeout: TimeSpan.FromMinutes(30)));
 
+    /// <summary>What <c>ggd deps install ID --yes --json</c> says: whether it is in place, whether it is finishing in the person's hands, and in words.</summary>
+    public sealed record DepResult(bool Ok, bool Pending, string Message);
+
+    /// <summary>
+    /// Installs a program through ggd (src/deps.ts), after the person's click: on Windows only Tailscale (the vendor's signed MSI, checked
+    /// against its published SHA-256, run through the one reviewed UAC step). The click is the yes, so this passes --yes.
+    /// </summary>
+    public static async Task<DepResult> InstallDepAsync(string id) =>
+        ParseDep(await Runner.RunAsync(Exe, ["deps", "install", id, "--yes", "--json"], timeout: TimeSpan.FromMinutes(40)));
+
+    public static DepResult ParseDep(RunResult r)
+    {
+        var line = r.Out.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith('{'));
+        try
+        {
+            if (line is not null)
+            {
+                using var doc = JsonDocument.Parse(line);
+                var o = doc.RootElement;
+                bool Flag(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
+                return new DepResult(Flag("ok"), Flag("pending"), o.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "");
+            }
+        }
+        catch (JsonException) { }
+        return new DepResult(false, false, r.Err.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? $"ggd ended with code {r.Code}");
+    }
+
     public static SetupReport Decode(RunResult r)
     {
         // The report is the JSON on stdout; a failure before it says why on stderr.

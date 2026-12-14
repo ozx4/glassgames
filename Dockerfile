@@ -5,7 +5,7 @@
 # Co-devs `ssh studio@glassgames` and land in the studio (the web viewers on 8790 only with HUB_WEB=1). The SSH server is
 # the studio's own (docker/sshd_config), over the tailnet only. What only the host's computer has (the project's tasks,
 # GitHub, BuildTime, the repo mirror) comes through the bridge (src/bridge.ts).
-FROM node:26-slim
+FROM docker.io/library/node:26-slim
 
 # git for the sources, OpenSSH for the studio's door, Tailscale for the tailnet, from Tailscale's own packages.
 RUN apt-get update \

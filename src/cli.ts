@@ -23,7 +23,7 @@
 //   ggd live [HOST:PORT]                                 watch a running game's stream in this terminal
 //   ggd view [--open ASSET]                              the asset viewer, in this terminal
 //   ggd bridge install|status|uninstall                  on the owner's Mac: the shared studio's bridge, as a service
-//   ggd host up [--people LOGIN=ROLE,…] [--devices TAG=LOGIN,…] [--auth-key-file F] [--hostname N] [--tags tag:x] [--engine colima|docker] [--no-open]
+//   ggd host up [--people LOGIN=ROLE,…] [--devices TAG=LOGIN,…] [--auth-key-file F] [--hostname N] [--tags tag:x] [--engine colima|podman|docker] [--allow-wsl] [--no-open]
 //                      host the shared studio in the background: the service, the container, the Tailscale sign-in
 //   ggd host status [--json]                             the service, the engine, the container, Tailscale, the mirror, who may join
 //   ggd host down|logs [--follow]|remove [--purge]       stop the container; its log; remove it (--purge: its data too)
@@ -80,7 +80,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -104,7 +104,7 @@ export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, 
  * passes a flag it doesn't know is told so, instead of setup going on without it (found live, 2026-12-13: an older ggd
  * ran past --new-github and made no game).
  */
-export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "engine", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
+export const SETUP_OPTIONS = ["host", "join", "code", "no-wait", "yes", "json", "only", "done", "repo", "github", "dir", "config", "asset-command", "tasks", "people", "github-users", "hostname", "tags", "auth-key-file", "engine", "allow-wsl", "no-open", "invite-github", "apply-tailscale-policy", "tailscale-api-key-file", "tailnet", "invite", "add-claude-mcp", "no-agent", "claim-devices", "new-workspace", "name", "new-github", "public", "open-studio"];
 
 export function checkSetupOptions(opt: Record<string, string | true>, ggdVersion: string): void {
   const unknown = Object.keys(opt).find((k) => !SETUP_OPTIONS.includes(k));
@@ -305,7 +305,7 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "host") {
     // Hosting the shared studio on this computer: the background service, its Docker container, its Tailscale sign-in.
     const { hostCommand } = await import("./host.ts");
-    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), engine: str(opt.engine), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), check: str(opt.check), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
+    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), engine: str(opt.engine), allowWsl: opt["allow-wsl"] === true, noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), check: str(opt.check), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
   }
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
   // `ggd manage [--popout]`: the host's management screen; in Rex, --popout floats it over the workspace.
@@ -353,7 +353,7 @@ export async function main(argv: string[]): Promise<number> {
     const { realDeps, setupCommand } = await import("./setup.ts");
     const setupOpt = {
       host: opt.host === true, join: str(opt.join), ...(str(opt.code) ? { code: str(opt.code) } : {}), noWait: opt["no-wait"] === true, yes: opt.yes === true, json: opt.json === true, only: str(opt.only), done: str(opt.done), repo: str(opt.repo), github: str(opt.github), dir: str(opt.dir), config: str(opt.config),
-      assetCommand: str(opt["asset-command"]), tasks: str(opt.tasks), people: str(opt.people), githubUsers: str(opt["github-users"]), hostname: str(opt.hostname), tags: str(opt.tags), authKeyFile: str(opt["auth-key-file"]), engine: str(opt.engine),
+      assetCommand: str(opt["asset-command"]), tasks: str(opt.tasks), people: str(opt.people), githubUsers: str(opt["github-users"]), hostname: str(opt.hostname), tags: str(opt.tags), authKeyFile: str(opt["auth-key-file"]), engine: str(opt.engine), allowWsl: opt["allow-wsl"] === true,
       noOpen: opt["no-open"] === true, inviteGithub: opt["invite-github"] === true, applyTailscalePolicy: opt["apply-tailscale-policy"] === true, tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), tailnet: str(opt.tailnet),
       invite: str(opt.invite), addClaudeMcp: opt["add-claude-mcp"] === true, noAgent: opt["no-agent"] === true, claimDevices: opt["claim-devices"] === true, newWorkspace: opt["new-workspace"] === true, name: str(opt.name), newGithub: str(opt["new-github"]), public: opt.public === true,
       openStudio: cmd === "open" || opt["open-studio"] === true,

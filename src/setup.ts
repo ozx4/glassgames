@@ -67,6 +67,8 @@ export interface SetupOptions {
   authKeyFile?: string;
   /** `--engine colima|docker`: the container engine for a new host (src/engine.ts). */
   engine?: string;
+  /** `--allow-wsl`: this Windows PC may have WSL installed (one admin prompt) for hosting. */
+  allowWsl?: boolean;
   noOpen?: boolean;
   inviteGithub?: boolean;
   applyTailscalePolicy?: boolean;
@@ -484,7 +486,7 @@ async function provideMissing(c: Ctx): Promise<void> {
   if (d.platform === "darwin" ? (await d.run("/usr/bin/xcode-select", ["-p"], { timeoutMs: 10_000 })).ok === false : await missing("git", ["--version"])) {
     if (d.platform === "darwin" || d.platform === "linux") want.push("git");
   }
-  if ((await tailscale(c, ["version"])).missing && (d.platform === "darwin" || d.platform === "linux")) want.push("tailscale");
+  if ((await tailscale(c, ["version"])).missing) want.push("tailscale");
   if (needsGh(c) && (await missing(d.env.GH_BIN ?? "gh", ["--version"]))) want.push("gh");
   if (c.mode === "host" && d.platform === "linux" && (await missing("docker", ["--version"]))) want.push("docker");
   for (const id of want) {
@@ -791,7 +793,7 @@ async function hostAction(c: Ctx, id: string): Promise<void> {
     case "host-up": {
       const people = serializePeople(a.people ?? {});
       const devices = Object.entries(a.devices ?? {}).map(([t, l]) => `${t}=${l}`).join(",");
-      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), ...(o.engine ? { engine: o.engine } : {}), noOpen: o.noOpen === true || !c.interactive };
+      const ho: HostOptions = { config: c.configFile, ...(st.marks["tailscale-policy"] === "done" ? { policyDone: true } : {}), ...(people ? { people } : {}), ...(devices ? { devices } : {}), ...(a.hostname ? { hostname: a.hostname } : {}), ...(a.tags ? { tags: a.tags } : {}), ...(o.authKeyFile ? { authKeyFile: o.authKeyFile } : {}), ...(o.engine ? { engine: o.engine } : {}), ...(o.allowWsl ? { allowWsl: true } : {}), noOpen: o.noOpen === true || !c.interactive };
       const rc = await d.host.up(ho, { out: (l) => (say(l), c.noteUrls(l)), tty: c.interactive });
       if (rc !== 0) say("The studio isn't fully up yet (a sign-in link above, or the container engine): ggd host status says what is left, and running setup again carries on.");
       return;

@@ -261,7 +261,7 @@ export function plan(f: Facts): Step[] {
 
   // join
   if (f.tailscale === "ok") add("tailscale", "done", "Tailscale is signed in");
-  else if (f.tailscale === "missing") add("tailscale", "blocked", f.platform === "win32" || f.platform === undefined ? "Tailscale isn't installed: https://tailscale.com/download" : "Tailscale isn't installed: ggd setup --yes starts its official installer (or ggd deps install tailscale)");
+  else if (f.tailscale === "missing") add("tailscale", "blocked", f.platform === undefined ? "Tailscale isn't installed: https://tailscale.com/download" : f.platform === "win32" ? "Tailscale isn't installed: ggd setup --yes installs it from Tailscale's signed installer (one Windows prompt; or ggd deps install tailscale)" : "Tailscale isn't installed: ggd setup --yes starts its official installer (or ggd deps install tailscale)");
   else add("tailscale", "needed", "Tailscale isn't signed in", "tailscale up");
 
   if (f.hostReachable) add("host-reachable", "done", `${a.host} is on your tailnet`);

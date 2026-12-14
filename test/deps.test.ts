@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -234,7 +235,7 @@ test("Tailscale's package on a Mac is opened only if Tailscale's Developer ID an
   const f = fake({ platform: "darwin", fetch: () => Buffer.from("pkgbytes"), run: (cmd) => (cmd === "/usr/sbin/pkgutil" ? { ok: true, out: good } : undefined) });
   const r = await installDep("tailscale", f.e, { consent: true });
   assert.deepEqual(f.fetched, [{ url: "https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg", hosts: ["pkgs.tailscale.com"] }]);
-  assert.deepEqual(f.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil", "/usr/bin/open"]);
+  assert.deepEqual(f.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil", "/usr/sbin/pkgutil", "/usr/bin/open"]);
   assert.equal(r.pending, true);
   for (const bad of [good.replace("W5364U7YZB", "AAAAAAAAAA"), good.replace("Notarization: trusted by the Apple notary service\n", ""), good.replace("Tailscale Inc.", "Somebody Else")]) {
     const g = fake({ platform: "darwin", fetch: () => Buffer.from("pkgbytes2"), run: (cmd) => (cmd === "/usr/sbin/pkgutil" ? { ok: true, out: bad } : undefined) });
@@ -446,4 +447,81 @@ test("agents are told: never install without asking; --install-missing only afte
   assert.ok(SETUP_OPTIONS.includes("install-missing"));
   const doc = fs.readFileSync(path.join(import.meta.dirname, "..", "docs", "agents.md"), "utf8");
   assert.match(doc, /--yes` never installs software/);
+});
+
+// ---------- the Tailscale package check, with forged pkgutil output ----------
+
+import { pkgSignatureOk } from "../src/deps.ts";
+
+const PKG_OK = ["Package \"x.pkg\":", "   Status: signed by a developer certificate issued by Apple for distribution", "   Notarization: trusted by the Apple notary service", "   Signed with a trusted timestamp on: 2026-12-11 23:13:06 +0000", "   Certificate Chain:", "    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)", "       Expires: 2028-12-12 15:02:21 +0000", "    2. Developer ID Certification Authority", "    3. Apple Root CA", ""].join("\n");
+
+test("the package's signature is read line by line: the vendor's name must be the leaf certificate's whole line", () => {
+  assert.equal(pkgSignatureOk(PKG_OK, "Tailscale Inc.", "W5364U7YZB"), true);
+  const forged = [
+    PKG_OK.replace("1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)", "1. Evil Developer ID Installer: Tailscale Inc. (W5364U7YZB) (REALTEAM)"),
+    PKG_OK.replace("Tailscale Inc. (W5364U7YZB)", "Tailscale Inc. (W5364U7YZB) (REALTEAM)"),
+    PKG_OK.replace("1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)", "1. Somebody Else\n    2. Developer ID Installer: Tailscale Inc. (W5364U7YZB)"),
+    PKG_OK.replace("   Status: signed by a developer certificate issued by Apple for distribution\n", ""),
+    PKG_OK.replace("Status: signed", "Status: not signed"),
+    PKG_OK.replace("   Notarization: trusted by the Apple notary service\n", ""),
+    PKG_OK.replace("Notarization: trusted by the Apple notary service", "Notarization: none, Notarization: trusted by the Apple notary service"),
+    PKG_OK.replace("   Certificate Chain:\n", ""),
+    // the good lines hidden inside another line's text
+    "Package x: Status: signed by a developer certificate issued by Apple Notarization: trusted by the Apple notary service\n   Certificate Chain:\n    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n",
+    // the vendor's line only after the chain's start, but as a later certificate
+    PKG_OK.replace("    1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n", "    1. Developer ID Application: Other\n    2. Developer ID Installer: Tailscale Inc. (W5364U7YZB)\n"),
+  ];
+  for (const [i, t] of forged.entries()) assert.equal(pkgSignatureOk(t, "Tailscale Inc.", "W5364U7YZB"), false, `forged ${i}`);
+});
+
+function pkgFake(out: string | (() => string)) {
+  const f = fake({ platform: "darwin", fetch: () => Buffer.from("pkgbytes"), run: (cmd) => (cmd === "/usr/sbin/pkgutil" ? { ok: true, out: typeof out === "string" ? out : out() } : undefined) });
+  return f;
+}
+
+test("a forged pkgutil answer that only contains the vendor's name somewhere is refused, and the file is removed unopened", async () => {
+  const f = pkgFake(PKG_OK.replace("1. Developer ID Installer: Tailscale Inc. (W5364U7YZB)", "1. Evil Developer ID Installer: Tailscale Inc. (W5364U7YZB) (REALTEAM)"));
+  const r = await installDep("tailscale", f.e, { consent: true });
+  assert.equal(r.ok, false);
+  assert.deepEqual(f.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil"]);
+  assert.deepEqual(fs.readdirSync(path.join(f.e.home, ".glassgames", "downloads")), []);
+});
+
+test("the package is checked again immediately before it is opened, and a second answer that differs stops it", async () => {
+  let n = 0;
+  const f = pkgFake(() => (++n === 1 ? PKG_OK : PKG_OK.replace("Tailscale Inc.", "Evil Inc.")));
+  const r = await installDep("tailscale", f.e, { consent: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /isn't signed and notarized|changed after/);
+  assert.deepEqual(f.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil", "/usr/sbin/pkgutil"], "checked twice, never opened");
+  const g = pkgFake(PKG_OK);
+  const ok = await installDep("tailscale", g.e, { consent: true });
+  assert.equal(ok.pending, true);
+  assert.deepEqual(g.runs.map((x) => x.cmd), ["/usr/sbin/pkgutil", "/usr/sbin/pkgutil", "/usr/bin/open"], "the check just before open");
+});
+
+test("the package is written new and read-only, never through a planted link, in a folder only this user can use", async () => {
+  const f = pkgFake(PKG_OK);
+  const dir = path.join(f.e.home, ".glassgames", "downloads");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const victim = path.join(f.e.home, "victim");
+  fs.writeFileSync(victim, "keep me");
+  const name = `tailscale-${crypto.createHash("sha256").update("pkgbytes").digest("hex").slice(0, 12)}.pkg`;
+  fs.symlinkSync(victim, path.join(dir, name));
+  await installDep("tailscale", f.e, { consent: true });
+  assert.equal(fs.readFileSync(victim, "utf8"), "keep me", "the planted link was not written through");
+  const st = fs.lstatSync(path.join(dir, name));
+  assert.ok(st.isFile() && (st.mode & 0o777) === 0o400);
+  // A folder others can enter, or a link where the folder should be, is refused before anything is written.
+  const g = pkgFake(PKG_OK);
+  fs.mkdirSync(path.join(g.e.home, ".glassgames", "downloads"), { recursive: true, mode: 0o755 });
+  fs.chmodSync(path.join(g.e.home, ".glassgames", "downloads"), 0o755);
+  const r = await installDep("tailscale", g.e, { consent: true });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /isn't a folder only you can use/);
+  assert.deepEqual(g.runs, []);
+  const h = pkgFake(PKG_OK);
+  fs.mkdirSync(path.join(h.e.home, ".glassgames"), { mode: 0o700 });
+  fs.symlinkSync(os.tmpdir(), path.join(h.e.home, ".glassgames", "downloads"));
+  assert.match((await installDep("tailscale", h.e, { consent: true })).message, /isn't a folder only you can use/);
 });

@@ -304,22 +304,61 @@ export async function installDep(id: DepId, e: DepsEnv, o: InstallOptions): Prom
 
 const firstLine = (s: string): string => s.trim().split(/\r?\n/)[0]?.slice(0, 200) ?? "";
 
+/**
+ * What `pkgutil --check-signature` must say, read line by line: the status line (signed by a developer certificate issued by
+ * Apple), notarization, and the FIRST certificate of the chain (the leaf) being the vendor's Developer ID Installer. Anything
+ * on a line of its own, never a substring of a longer line: a certificate whose name merely contains the vendor's is refused.
+ */
+export function pkgSignatureOk(text: string, signer: string, teamId: string): boolean {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const chain = lines.findIndex((l) => l.trim() === "Certificate Chain:");
+  if (chain < 0) return false;
+  const head = lines.slice(0, chain).map((l) => l.trim());
+  if (!head.some((l) => /^Status: signed by a developer certificate issued by Apple( for distribution)?$/.test(l))) return false;
+  if (!head.includes("Notarization: trusted by the Apple notary service")) return false;
+  const leaf = lines.slice(chain + 1).find((l) => /^\s*\d+\.\s/.test(l));
+  return leaf !== undefined && /^\s*1\.\s+/.test(leaf) && leaf.replace(/^\s*1\.\s+/, "").trimEnd() === `Developer ID Installer: ${signer} (${teamId})`;
+}
+
+/**
+ * A folder only this user can use: made 0700 if new, and refused when it is a link, belongs to someone else, or lets anyone else in.
+ * (A planted link or a shared folder could swap the installer between the check and its opening.)
+ */
+function privateFolder(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  const uid = process.getuid?.();
+  if (!st.isDirectory() || st.isSymbolicLink() || (uid !== undefined && st.uid !== uid) || (st.mode & 0o777) !== 0o700) {
+    throw new Error(`${dir} isn't a folder only you can use (owned by you, mode 700, not a link): remove it and run this again`);
+  }
+}
+
 /** Tailscale's package on a Mac: fetched over https from its own domain, its Developer ID signature and notarization checked, then opened. */
 async function installPkg(dep: Dep, plan: Extract<Plan, { kind: "pkg" }>, e: DepsEnv): Promise<InstallResult> {
   if (e.platform !== "darwin") return { id: dep.id, ok: false, message: "a package install is only for a Mac" };
   const bytes = await e.fetchVendor(plan.url, plan.hosts);
   const dir = path.join(e.home, ".glassgames", "downloads");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  privateFolder(path.join(e.home, ".glassgames"));
+  privateFolder(dir);
   const file = path.join(dir, `${dep.id}-${sha(bytes).slice(0, 12)}.pkg`);
-  fs.writeFileSync(file, bytes, { mode: 0o600 });
-  const sig = await e.run("/usr/sbin/pkgutil", ["--check-signature", file], { timeoutMs: 60_000 });
-  const text = `${sig.out}${sig.err}`;
-  const signedBy = text.includes(`Developer ID Installer: ${plan.signer} (${plan.teamId})`);
-  if (!sig.ok || !signedBy || !/Notarization: trusted by the Apple notary service/.test(text)) {
+  // Never write through whatever is already there (a planted link): remove it, then create it new, read-only.
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, bytes, { flag: "wx", mode: 0o400 });
+  fs.chmodSync(file, 0o400);
+  const verify = async (): Promise<boolean> => {
+    const sig = await e.run("/usr/sbin/pkgutil", ["--check-signature", file], { timeoutMs: 60_000 });
+    return sig.ok && pkgSignatureOk(`${sig.out}${sig.err}`, plan.signer, plan.teamId);
+  };
+  if (!(await verify())) {
     fs.rmSync(file, { force: true });
-    return { id: dep.id, ok: false, message: `${dep.name}'s package isn't signed and notarized by its vendor (team ${plan.teamId}): not opened` };
+    return { id: dep.id, ok: false, message: `${dep.name}'s package isn't signed and notarized by its vendor (${plan.signer}, team ${plan.teamId}): not opened` };
   }
   e.out(`Checked: signed by ${dep.name}'s Developer ID (${plan.teamId}) and notarized by Apple (sha256 ${sha(bytes)}).`);
+  // Again, immediately before it is opened: the file is read-only in a folder only this user can use, and still has to be what was checked.
+  if (!(await verify()) || sha(fs.readFileSync(file)) !== sha(bytes)) {
+    fs.rmSync(file, { force: true });
+    return { id: dep.id, ok: false, message: `${dep.name}'s package changed after it was checked: deleted, not opened. Run this again.` };
+  }
   const open = await e.run("/usr/bin/open", [file], { timeoutMs: 30_000 });
   if (!open.ok) return { id: dep.id, ok: false, message: `Couldn't open the installer: ${firstLine(open.err)}. It is at ${file}` };
   return { id: dep.id, ok: false, pending: true, message: `Apple's Installer is open with ${dep.name}: follow it (it asks for your password), then approve the network extension in System Settings if macOS asks, and sign in.` };

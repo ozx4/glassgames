@@ -339,7 +339,7 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "manage") {
     const config = path.resolve(str(opt.config) ?? defaultConfig());
     if (opt.popout === true && process.env.REX_BLOCK) return rexPopout(selfArgv(["manage", "--config", config]), "GlassGames manage");
-    const { runManage } = await import("./manage.ts");
+    const { runManage, realExtras } = await import("./manage.ts");
     const { hostCommand, realDeps } = await import("./host.ts");
     const { settingsCommand } = await import("./workspace/saved.ts");
     const { hostDir, readState } = await import("./host_state.ts");
@@ -351,6 +351,7 @@ export async function main(argv: string[]): Promise<number> {
       },
       settings: (p) => settingsCommand(p),
       hosting: () => !!readState(hostDir()).run,
+      ...realExtras(config),
     });
   }
   // `ggd settings [set KEY VALUE]`: the workspace's settings (what ggd manage and the Mac app's Manage window change).

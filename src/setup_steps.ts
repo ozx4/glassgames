@@ -16,6 +16,8 @@ export interface StepDef {
   flags?: string;
   /** Reaches outside this computer (an invite, a policy write, a tool's configuration): it needs its own explicit flag, or a yes in a terminal. */
   outward?: boolean;
+  /** Setup is complete without it: it stays "needed" until it is done or left out, but never holds the finish step back. */
+  optional?: boolean;
 }
 
 export const STEPS: StepDef[] = [
@@ -23,20 +25,18 @@ export const STEPS: StepDef[] = [
   { id: "tasks", mode: "host", title: "Choose where tasks live", ask: "Keep tasks in GlassGames' built-in list (the default), or in GlassWitness (only if it is installed)?", flags: "--tasks list|glasswitness" },
   { id: "config", mode: "host", title: "Write hub.json", ask: "Does the game have a command that prints its art manifest? (optional)", flags: "[--asset-command \"CMD {repo}\"] [--config FILE]" },
   { id: "service", mode: "host", title: "Install the background service (the bridge)" },
-  { id: "people", mode: "host", title: "Choose who may join", ask: "Whose studio is it? (The person running setup, when this computer's Tailscale login is known; co-devs are added later.)", flags: "[--people login=role,login=role] [--github-users login=ghuser,...]" },
+  { id: "people", mode: "host", title: "Choose who may join", ask: "Whose studio is it? (The person running setup, when this computer's Tailscale login is known; co-devs are added later.)", flags: "[--people login=role,login=role]" },
   { id: "devices", mode: "host", title: "Let this computer count as its owner", ask: "This computer is tagged on the tailnet, so the studio can't tell whose it is. Claim it for the owner, so they can join the studio from it? (Every machine carrying the tag would count as them; the step says how many others do. A server nobody joins from needs no claim.)", flags: "--claim-devices   (or, for a server nobody joins from: --done devices)" },
   { id: "tailscale-policy", mode: "host", title: "Add the tailnet policy lines (a tagged studio only)", ask: "Apply the policy with a Tailscale API key file, or add the printed lines in the admin console yourself?", flags: "--tailscale-api-key-file PATH --apply-tailscale-policy [--tailnet NAME]   (or, once added by hand: --done tailscale-policy)", outward: true },
   { id: "host-up", mode: "host", title: "Start the shared studio (ggd host up)", flags: "[--hostname NAME] [--tags tag:glassgames] [--auth-key-file PATH] [--engine colima|docker] [--no-open]" },
-  { id: "github-invites", mode: "host", title: "Invite each person to the game repo on GitHub", ask: "Invite each person to the repo on GitHub (push for a dev, pull for a viewer)? One yes or no each.", flags: "--invite-github", outward: true },
-  { id: "tailscale-share", mode: "host", title: "Share the studio's machine with each person", ask: "Send each co-dev an invite link (ggd host invite ROLE, with --github USER when the game is on GitHub; Tailscale's own share email is the other way: admin console, Machines, the studio's machine, Share). Have you sent them?", flags: "--done tailscale-share   (an invite link: ggd host invite dev|viewer [--github USER] --tailscale-api-key-file PATH)" },
-  { id: "agent", mode: "host", title: "Add the GlassGames MCP server to Claude Code", flags: "--add-claude-mcp (or --no-agent if the plugin is installed)", outward: true },
-  { id: "finish", mode: "host", title: "Check the studio and get the line to send each co-dev" },
+  { id: "agent", mode: "host", title: "Connect your coding agent (the GlassGames MCP server in Claude Code)", flags: "--add-claude-mcp (or --no-agent if the plugin is installed, or to leave it for later)", outward: true, optional: true },
+  { id: "finish", mode: "host", title: "Check the studio is ready" },
   { id: "tailscale", mode: "join", title: "Tailscale installed and signed in", ask: "Is Tailscale installed and signed in on this computer?" },
   { id: "host-reachable", mode: "join", title: "The studio's machine is visible on your tailnet", ask: "Did you accept the Tailscale share the host sent? (check your email)", flags: "[--invite URL]   (the Tailscale invite link the host sent)" },
   { id: "approval", mode: "join", title: "Ask the host to let you in", ask: "With an invite code: the host approves you in their studio (you show them a four-character check value if they ask)." },
   { id: "clone", mode: "join", title: "Clone the game's repo", ask: "Which GitHub repo (owner/name), and into which folder? (or a new local workspace, when the game isn't on GitHub)", flags: "--repo OWNER/NAME [--dir PATH]   (or --repo PATH for a clone you already have, or --new-workspace)" },
   { id: "workspace", mode: "join", title: "Save the workspace settings for the shared studio" },
-  { id: "agent", mode: "join", title: "Add the GlassGames MCP server to Claude Code", flags: "--add-claude-mcp (or --no-agent if the plugin is installed)", outward: true },
+  { id: "agent", mode: "join", title: "Connect your coding agent (the GlassGames MCP server in Claude Code)", flags: "--add-claude-mcp (or --no-agent if the plugin is installed, or to leave it for later)", outward: true, optional: true },
   { id: "ssh-check", mode: "join", title: "Check the studio answers over SSH" },
   { id: "finish", mode: "join", title: "Open the workspace" },
 ];
@@ -48,7 +48,7 @@ export const FLAGS: { flag: string; text: string }[] = [
   { flag: "--install-missing", text: "install what setup needs and this computer lacks (the GitHub CLI, Tailscale, git's developer tools, Docker Engine on Linux; ggd deps says what each does). OUTWARD: software lands on the person's computer, so pass it only after they have said yes; --yes alone never installs anything" },
   { flag: "--json", text: "print the result as JSON (setup status --json too); URLs a person must open are in \"urls\"" },
   { flag: "--only STEP", text: "run just one step (its id is in setup status)" },
-  { flag: "--done STEP[,STEP]", text: "record a manual step as done (tailscale-policy, tailscale-share, people)" },
+  { flag: "--done STEP[,STEP]", text: "record a manual step as done (tailscale-policy, people)" },
   { flag: "--repo PATH|OWNER/NAME", text: "host: the game's checkout; join: the GitHub repo to clone, or an existing clone" },
   { flag: "--invite URL", text: "join: the Tailscale invite link the host sent (https://login.tailscale.com/admin/invite/...): in a terminal setup opens it; an agent shows it to the person from \"urls\"" },
   { flag: "--dir PATH", text: "join: the folder to clone into" },
@@ -59,8 +59,8 @@ export const FLAGS: { flag: string; text: string }[] = [
   { flag: "--public", text: "host, with --new-github: the new repo is public (it is private without it)" },
   { flag: "--config FILE", text: "host: the hub.json to use or write" },
   { flag: "--people login=role,...", text: "host: who may join (roles viewer, dev, owner)" },
-  { flag: "--github-users login=ghuser,...", text: "host: GitHub names for logins that aren't name@github" },
   { flag: "--tailscale-api-key-file PATH", text: "host: a file holding a Tailscale API key (never the key itself, never in chat)" },
+  { flag: "--invite-github, --github-users", text: "DEPRECATED, and they do nothing: host setup sends no invites. Invites (and the GitHub access that goes with them) come from the Studio Manager's Invites page, or from your coding agent (make_invite, approve_join)." },
   { flag: "--claim-devices", text: "host: claim this computer's Tailscale tags for the studio's one owner (the devices step), after asking them" },
 ];
 
@@ -74,7 +74,6 @@ export interface Answers {
   people?: Record<string, Role>;
   /** Tagged devices claimed for a person before the studio is up (ggd host up then keeps them). */
   devices?: Record<string, string>;
-  githubUsers?: Record<string, string>;
   hostname?: string;
   tags?: string;
   host?: string;
@@ -126,7 +125,6 @@ export interface Facts {
   gh?: "missing" | "signed-out" | "ok";
   /** The computer's platform (process.platform), where what setup says to do differs by it. */
   platform?: NodeJS.Platform;
-  invited?: string[];
   /** Both sides. */
   claude?: boolean;
   mcpAdded?: boolean;
@@ -147,10 +145,9 @@ export interface Step {
   /** The exact command that does it (or what to do, where no command does). */
   command?: string;
   outward: boolean;
+  /** Setup is complete without it (see StepDef.optional). */
+  optional?: boolean;
 }
-
-/** People who get a GitHub invite: the owner has the repo already. */
-export const invitees = (people: Record<string, Role>): string[] => Object.entries(people).filter(([, r]) => r !== "owner").map(([l]) => l);
 
 /** One argument as a POSIX shell reads it: bare when it is safe, else single-quoted. */
 export const quote = (s: string): string => (/^[\w@./:=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
@@ -162,6 +159,9 @@ export const quote = (s: string): string => (/^[\w@./:=,-]+$/.test(s) ? s : `'${
 export const ghMissing = (f: Pick<Facts, "platform">): string =>
   f.platform === "win32" ? "gh is missing: the GlassGames installer carries it, so run GlassGames Setup (or its .msi) again to put it back" : "gh isn't installed: ggd setup --install-missing fetches the GitHub CLI itself, after the person says yes (or ggd deps install gh)";
 
+/** How many steps still hold setup back: needed or blocked, an optional one (the coding agent's) never counted. */
+const openSteps = (steps: Step[]): number => steps.filter((s) => (s.status === "needed" || s.status === "blocked") && !s.optional).length;
+
 export function plan(f: Facts): Step[] {
   const a = f.answers;
   const base = f.mode === "host" ? "ggd setup --host --yes" : `ggd setup --join ${quote(a.host ?? "HOST")} --yes`;
@@ -170,7 +170,7 @@ export function plan(f: Facts): Step[] {
   const mark = (id: string): string | undefined => f.marks[id];
   const add = (id: string, status: Status, detail: string, command?: string): void => {
     const def = STEPS.find((s) => s.id === id && s.mode === f.mode)!;
-    out.push({ id, title: def.title, status, detail, ...(command ? { command } : {}), outward: def.outward === true });
+    out.push({ id, title: def.title, status, detail, ...(command ? { command } : {}), outward: def.outward === true, ...(def.optional ? { optional: true } : {}) });
   };
   const done = (id: string): boolean => out.some((s) => s.id === id && (s.status === "done" || s.status === "skipped"));
   const agent = (): void => {
@@ -178,7 +178,7 @@ export function plan(f: Facts): Step[] {
     else if (!f.claude) add("agent", "skipped", "Claude Code isn't installed here");
     else if (f.mode === "join" && f.config === "missing") add("agent", "skipped", "the MCP server reads a hub.json, which a co-dev's computer doesn't have (the studio's panes come over SSH, and the plugin's setup command still works)");
     else if (f.mcpAdded) add("agent", "done", "Claude Code has the glassgames MCP server");
-    else add("agent", "needed", "Claude Code doesn't have the glassgames MCP server (the plugin has its own: then skip this)", cmd("agent", "--add-claude-mcp"));
+    else add("agent", "needed", "optional: Claude Code doesn't have the glassgames MCP server yet (the Studio Manager's \"Connect your coding agent\" card adds it; the plugin has its own)", cmd("agent", "--add-claude-mcp"));
   };
 
   if (f.mode === "host") {
@@ -235,28 +235,9 @@ export function plan(f: Facts): Step[] {
     else if (tags.length && !f.authKey && !done("tailscale-policy")) add("host-up", "blocked", `waits for the tailnet policy: Tailscale refuses the studio's sign-in as ${tags[0]} until the policy names an owner for it`, cmd("tailscale-policy", "--tailscale-api-key-file <path> --apply-tailscale-policy"));
     else add("host-up", "needed", "the studio isn't started", cmd("host-up"));
 
-    const todo = invitees(who).filter((l) => !(f.invited ?? []).includes(l));
-    if (mark("github-invites") === "skipped") add("github-invites", "skipped", "left out");
-    else if (!invitees(who).length) add("github-invites", "done", "nobody to invite");
-    else if (!todo.length) add("github-invites", "done", "every person is invited");
-    else if (!f.githubKnown) add("github-invites", "skipped", "local: the game isn't on GitHub");
-    else if (f.gh !== "ok") add("github-invites", "blocked", f.gh === "missing" ? ghMissing(f) : "gh isn't signed in: gh auth login", "gh auth login");
-    else add("github-invites", "needed", `to invite: ${todo.join(", ")} (outward: needs --invite-github, or a yes each in a terminal)`, cmd("github-invites", "--invite-github"));
-
-    // A share is for people on other tailnets: co-devs. Owners, like the GitHub invites, get none.
-    // An untagged studio is an ordinary machine on the tailnet: sharing it is Tailscale's business, not a setup step.
-    if (!tags.length) add("tailscale-share", "skipped", "not a setup step");
-    else if (mark("tailscale-share") === "done") add("tailscale-share", "done", "the machine is shared");
-    else if (!invitees(who).length) add("tailscale-share", "done", Object.keys(who).length ? "nobody to share with (owners get no share)" : "nobody to share with yet");
-    else {
-      // A game without GitHub invites no one there: the invite link brings only the share.
-      const gh = f.githubKnown ? " --github GHUSER" : "";
-      add("tailscale-share", "needed", `bring each co-dev in with an invite link: ggd host invite ROLE${gh} (or share the machine by hand: Tailscale admin console > Machines > Share, then --done tailscale-share)`, `ggd host invite dev${gh} --tailscale-api-key-file <path>`);
-    }
-
     agent();
-    const open = out.filter((s) => s.status === "needed" || s.status === "blocked").length;
-    add("finish", open ? "blocked" : mark("finish") === "done" ? "done" : "needed", open ? `${open} step${open === 1 ? "" : "s"} above still open` : "check the studio, and get the line to send each co-dev", "ggd host status --json");
+    const open = openSteps(out);
+    add("finish", open ? "blocked" : mark("finish") === "done" ? "done" : "needed", open ? `${open} step${open === 1 ? "" : "s"} above still open` : "check the studio is ready", "ggd host status --json");
     return out;
   }
 
@@ -294,10 +275,10 @@ export function plan(f: Facts): Step[] {
   else if (mark("ssh-check") === "check") add("ssh-check", "needed", "Tailscale SSH wants a browser check: open the link (setup prints it), then run this again", cmd("ssh-check"));
   else add("ssh-check", "needed", `not checked yet`, cmd("ssh-check"));
 
-  const open = out.filter((s) => s.status === "needed" || s.status === "blocked").length;
+  const open = openSteps(out);
   add("finish", open ? "blocked" : mark("finish") === "done" ? "done" : "needed", open ? `${open} step${open === 1 ? "" : "s"} above still open` : "ready to open the workspace", `ggd workspace open --remote studio@${f.hostDns ?? a.host ?? "HOST"} --repo ${quote(a.dir ?? "<clone>")}`);
   return out;
 }
 
-/** Whether every step is done or deliberately skipped. */
-export const complete = (steps: Step[]): boolean => steps.every((s) => s.status === "done" || s.status === "skipped");
+/** Whether every step is done or deliberately skipped. An optional step that is still open doesn't hold setup back. */
+export const complete = (steps: Step[]): boolean => steps.every((s) => s.status === "done" || s.status === "skipped" || (s.optional === true && s.status === "needed"));

@@ -10,6 +10,7 @@ import type { RunResult } from "../src/host_run.ts";
 import { hostDir, readState, writeState } from "../src/host_state.ts";
 import { githubOf, setupCommand, type SetupDeps, type SetupOptions } from "../src/setup.ts";
 import type { SetupRun } from "../src/setup_run.ts";
+import type { Role } from "../src/config.ts";
 import { complete, FLAGS, plan, STEPS, type Facts } from "../src/setup_steps.ts";
 import { diffLines, getPolicy, mergePolicy, parseStrictPolicy, setPolicy, validatePolicy, type Api, type Fetch } from "../src/setup_tailscale.ts";
 import { skillText } from "../src/skill.ts";
@@ -36,7 +37,7 @@ test("the host plan: a fresh computer needs the repo first and everything behind
   assert.equal(by["host-up"].status, "blocked");
   assert.equal(by.finish.status, "blocked");
   assert.equal(complete(steps), false);
-  assert.deepEqual(steps.filter((s) => s.outward).map((s) => s.id), ["tailscale-policy", "github-invites", "agent"], "the policy comes before the studio signs in");
+  assert.deepEqual(steps.filter((s) => s.outward).map((s) => s.id), ["tailscale-policy", "agent"], "the policy comes before the studio signs in");
 });
 
 const byIdOf = (f: Facts) => Object.fromEntries(plan(f).map((s) => [s.id, s]));
@@ -46,15 +47,13 @@ test("the host plan moves on as facts arrive, and says what outward steps need",
   const f = host({ answers: { repo: "/g", github: "o/r" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, hostPeople: { ...people }, gh: "ok", claude: true, mcpAdded: false, marks: {} });
   const by = Object.fromEntries(plan(f).map((s) => [s.id, s]));
   for (const id of ["repo", "tasks", "config", "service", "people", "host-up"]) assert.equal(by[id].status, "done", id);
-  assert.equal(by["github-invites"].status, "needed");
-  assert.match(by["github-invites"].detail, /a@github, b@github/, "the owner is not invited");
-  assert.match(by["github-invites"].command!, /--invite-github/);
+  assert.equal(by["github-invites"], undefined, "host setup has no invite steps");
   assert.equal(by["tailscale-policy"].status, "skipped", "an untagged studio (the default) needs no tailnet policy");
   assert.match(byIdOf({ ...f, tags: ["tag:glassgames"] })["tailscale-policy"].command!, /--apply-tailscale-policy/, "a tagged one does");
   assert.equal(by.agent.status, "needed");
-  const finished = plan({ ...f, invited: ["a@github", "b@github"], mcpAdded: true, marks: { "tailscale-policy": "done", "tailscale-share": "done" } });
+  const finished = plan({ ...f, mcpAdded: true, marks: { "tailscale-policy": "done" } });
   assert.equal(finished.find((s) => s.id === "finish")!.status, "needed");
-  const all = plan({ ...f, invited: ["a@github", "b@github"], mcpAdded: true, marks: { "tailscale-policy": "done", "tailscale-share": "done", finish: "done" } });
+  const all = plan({ ...f, mcpAdded: true, marks: { "tailscale-policy": "done", finish: "done" } });
   assert.equal(complete(all), true);
 });
 
@@ -90,16 +89,36 @@ test("a ggd without its build context doesn't crash setup: the studio's code is 
   assert.equal(JSON.parse(h.out.join("\n")).steps.find((s: { id: string }) => s.id === "host-up").status, "done");
 });
 
-test("a game without GitHub is local (hub.json is written, invites are left out), gh signed out blocks invites, no claude skips the agent step", () => {
+test("host setup's plan has no invite steps, and the coding-agent step is optional: finish and completion don't wait for it", () => {
+  const ids = (f: Facts) => plan(f).map((s) => s.id);
+  const f = host({ answers: { repo: "/g", github: "o/r" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, hostPeople: { "me@github": "owner", "a@github": "dev", "b@github": "viewer" }, gh: "ok", claude: true, mcpAdded: false, marks: {} });
+  for (const tags of [undefined, ["tag:glassgames"]]) {
+    const have = ids({ ...f, ...(tags ? { tags, marks: { "tailscale-policy": "done" } } : {}) });
+    assert.ok(!have.includes("github-invites") && !have.includes("tailscale-share"), `no invite steps, tags ${tags}`);
+  }
+  assert.ok(!STEPS.some((s) => s.id === "github-invites" || s.id === "tailscale-share"), "not in the steps table either");
+  // The agent step is open, and finish is not held back by it.
+  const steps = plan(f);
+  const by = Object.fromEntries(steps.map((s) => [s.id, s]));
+  assert.equal(by.agent.status, "needed");
+  assert.equal(by.agent.optional, true);
+  assert.equal(by.finish.status, "needed", "finish runs with the agent step still open");
+  assert.equal(complete(steps), false, "finish itself still has to run");
+  const done = plan({ ...f, marks: { finish: "done" } });
+  assert.equal(done.find((s) => s.id === "agent")!.status, "needed");
+  assert.equal(complete(done), true, "setup completes with the agent step still open");
+  // A required step still open blocks finish as before.
+  assert.equal(plan({ ...f, hostEnabled: false }).find((s) => s.id === "finish")!.status, "blocked");
+});
+
+test("a game without GitHub is local (hub.json is written), and no claude skips the agent step", () => {
   const f = host({ answers: { repo: "/g" }, repoIsGit: true, githubKnown: false, config: "missing", hostPeople: { "a@github": "dev" } });
   const local = Object.fromEntries(plan(f).map((s) => [s.id, s]));
   assert.equal(local.config.status, "needed");
   assert.match(local.config.detail, /local/);
   assert.match(local.repo.detail, /local: no GitHub/);
-  assert.equal(local["github-invites"].status, "skipped");
   const g = host({ answers: { repo: "/g", github: "o/r" }, repoIsGit: true, githubKnown: true, config: "ready", hostPeople: { "a@github": "dev" }, gh: "signed-out", claude: false });
   const by = Object.fromEntries(plan(g).map((s) => [s.id, s]));
-  assert.equal(by["github-invites"].status, "blocked");
   assert.equal(by.agent.status, "skipped");
   assert.equal(plan(host({ answers: { tasks: "glasswitness" }, glasswitness: false })).find((s) => s.id === "tasks")!.status, "blocked");
 });
@@ -153,20 +172,21 @@ test("host --new-workspace: starts ~/GlassGames/workspace-ID, writes hub.json wi
   assert.equal(steps.repo.status, "done");
   assert.equal(steps.config.status, "done");
   assert.equal(steps.service.status, "done");
-  assert.equal(steps["github-invites"].status, "skipped");
+  assert.equal(steps["github-invites"], undefined);
   assert.ok(!h.runs.some((r) => r.cmd === "gh" && r.args[0] === "api"), "no GitHub invite is tried");
   // Nothing asks for a GitHub invite or a GitHub name (found live on 2026-12-12: the share step and the line for co-devs did).
-  assert.equal(steps["tailscale-share"].status, "skipped", "an untagged studio: sharing is no setup step");
+  assert.equal(steps["tailscale-share"], undefined);
   assert.doesNotMatch(h.say(), /GitHub invite|--github GHUSER|admin console|Share \(their email\)/);
 });
 
-test("the line for co-devs of a game without GitHub is the line alone: no Tailscale or GitHub advice", async () => {
+test("finish is a short summary: the studio is ready, where invites live; no line to send, no GitHub or Tailscale advice", async () => {
   let h!: Harness;
   h = harness({ run: workspaceGit(() => h) });
-  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, people: "a@github=dev", done: "tailscale-policy,tailscale-share", noAgent: true, noOpen: true }, h.deps);
-  assert.match(h.say(), /Send each co-dev this line/);
-  assert.match(h.say(), /Send each co-dev this line[^\n]*\n\s+curl -fsSL https:\/\/glassgames\.dev\/install\.sh \| sh -s -- --join glassgames --repo studio:workspace-/);
-  assert.doesNotMatch(h.say(), /Tailscale share|admin console|GitHub invite|--github GHUSER/);
+  await setupCommand(undefined, { host: true, yes: true, newWorkspace: true, people: "a@github=dev", done: "tailscale-policy", noAgent: true, noOpen: true }, h.deps);
+  assert.match(h.say(), /Your studio is ready: glassgames \(ssh studio@glassgames\)\./);
+  assert.match(h.say(), /Invite people from the Studio Manager's Invites page, or ask your coding agent\./);
+  assert.match(h.say(), /The game is empty, and your coding agent stands it up with you/, "the empty-game note stays");
+  assert.doesNotMatch(h.say(), /Send each co-dev|Tailscale share|admin console|GitHub invite|--github GHUSER|--invite-github|curl -fsSL/);
 });
 
 test("host, in a terminal: Enter at the game's folder starts a local workspace, with the person's own git name", async () => {
@@ -614,18 +634,19 @@ test("flag-only host setup runs every local step with no prompts, never an outwa
   // The person added the policy lines by hand (a tagged studio can't sign in before they are there).
   const code = await setupCommand(undefined, args(h, { people: "a@github=dev,b@github=viewer", hostname: "studio-box", tags: "tag:glassgames", noOpen: true, json: true, done: "tailscale-policy" }), h.deps);
   const result = JSON.parse(h.out.join("\n"));
-  assert.equal(code, 1, "outward steps are still open");
+  assert.equal(code, 0, "setup completes: the agent step is optional");
   const by = Object.fromEntries(result.steps.map((s: { id: string; status: string }) => [s.id, s.status]));
   assert.equal(by.repo, "done");
   assert.equal(by.config, "done");
   assert.equal(by.service, "done");
   assert.equal(by["host-up"], "done");
-  assert.equal(by["github-invites"], "needed");
+  assert.equal(by["github-invites"], undefined);
   assert.equal(by["tailscale-policy"], "done");
-  assert.equal(by.agent, "needed");
-  assert.equal(by.finish, "blocked");
+  assert.equal(by.agent, "needed", "optional: still open");
+  assert.equal(by.finish, "done", "finish ran with the agent step still open");
+  assert.equal(result.complete, true, "setup is complete without the coding agent");
   assert.deepEqual(result.urls, ["https://login.tailscale.com/a/abc123"], "the sign-in link comes back as data");
-  assert.equal(result.next.startsWith("ggd setup --host --yes --only"), true);
+  assert.equal(result.next.startsWith("ggd setup --host --yes --only agent"), true, "what is left to offer is the optional agent step");
   // Written: hub.json (valid, 0600, with the game's GitHub), and the progress file (0600).
   const cfg = loadConfig(h.config);
   assert.equal(cfg.github, "example-org/example-game");
@@ -648,22 +669,22 @@ test("flag-only host setup runs every local step with no prompts, never an outwa
   assert.deepEqual(h.runs.filter((r) => r.cmd === "git" && r.args.includes("get-url")), [], "the remote isn't read again");
 });
 
-test("with its own flag each outward step runs: invites (permission by role), the policy write, claude mcp add", async () => {
+test("with its own flag each outward step runs: the policy write, claude mcp add; the retired --invite-github sends nothing and says where invites live", async () => {
   const keyFile = path.join(tmp(), "ts.key");
   fs.writeFileSync(keyFile, "tskey-api-SECRETKEY\n", { mode: 0o600 });
   const policy = { acls: [{ action: "accept", src: ["*"], dst: ["*:*"] }] };
   const f = fakeApi(JSON.stringify(policy));
   const h = harness({ fetch: f.api.fetch });
   await setupCommand(undefined, args(h, { people: "a@github=dev,b@github=viewer,me@github=owner", tags: "tag:glassgames", noOpen: true, inviteGithub: true, applyTailscalePolicy: true, tailscaleApiKeyFile: keyFile, addClaudeMcp: true, json: true }), h.deps);
-  const invites = h.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api").map((r) => r.args.join(" "));
-  assert.deepEqual(invites, ["api -X PUT repos/example-org/example-game/collaborators/a -f permission=push", "api -X PUT repos/example-org/example-game/collaborators/b -f permission=pull"], "the owner isn't invited");
+  assert.deepEqual(h.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api"), [], "setup never invites anyone on GitHub, whatever the flag");
+  assert.match(h.say(), /Ignored --invite-github \(deprecated\): Setup sends no invites\. Invite people from the Studio Manager's Invites page/);
   assert.deepEqual(h.runs.find((r) => r.cmd === "claude" && r.args[1] === "add")!.args, ["mcp", "add", "--scope", "user", "glassgames", "--", "/opt/ggd/bin/ggd", "mcp"]);
   const post = f.calls.find((c) => c.method === "POST" && c.url.endsWith("/acl"))!;
   assert.equal(post.headers["If-Match"], '"abc123"');
   assert.equal(JSON.parse(post.body!).acls.length, 4, "the policy has acls: an acl for each person, the owner too");
   const state = JSON.parse(fs.readFileSync(h.deps.stateFile, "utf8"));
   assert.equal(state.marks["tailscale-policy"], "done");
-  assert.equal(state.marks["invited:a@github"], "done");
+  assert.equal(state.marks["invited:a@github"], undefined);
   // The key never shows: not in output, not in any program's arguments, not in the progress file.
   const everything = JSON.stringify([h.out, h.err, h.runs, state]);
   assert.ok(!everything.includes("SECRETKEY"));
@@ -696,12 +717,12 @@ test("setup that needs an answer it wasn't given says so and asks nothing; it ne
   assert.equal(h.out.some((l) => l.startsWith("?")), false, "nothing was asked");
 });
 
-test("in a terminal it asks the side, the folder, and a yes for each invite: no policy, no art, no task source", async () => {
+test("in a terminal it asks the side, the folder and the coding agent: no invites, no policy, no art, no task source", async () => {
   const a2 = harness({ tty: true });
   a2.deps.cwd = a2.repo;
   const asked: string[] = [];
-  // The people come with the flag; then a yes and a no for the two invites, no share yet, no MCP. Nothing else is asked.
-  const answersIn = ["host", "y", "y", "n", "n", "n"];
+  // The people come with the flag; then only the coding agent (a no). Nothing about the people is asked or sent.
+  const answersIn = ["host", "y", "n"];
   a2.deps.ask = async (q) => {
     asked.push(q);
     if (!answersIn.length) throw new Error(`unexpected question: ${q}`);
@@ -711,10 +732,21 @@ test("in a terminal it asks the side, the folder, and a yes for each invite: no 
   assert.match(asked[0], /host a studio for your team, or join one/);
   assert.match(asked[1], /Use this folder as the game's repo/);
   assert.ok(!asked.some((q) => /policy|art manifest|GlassWitness|Who (else )?may join/i.test(q)), asked.join(" | "));
-  assert.ok(asked.some((q) => /Invite a \(a@github\) to example-org\/example-game on GitHub with push access/.test(q)));
-  assert.ok(asked.some((q) => /Invite b \(b@github\) .* pull access/.test(q)));
-  const invites = a2.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api").map((r) => r.args[3]);
-  assert.deepEqual(invites, ["repos/example-org/example-game/collaborators/a"], "only the yes was sent; the no wasn't");
+  assert.ok(!asked.some((q) => /invite|share/i.test(q)), "no invite or share question");
+  assert.ok(asked.some((q) => /claude mcp add/.test(q)), "the coding agent is still asked");
+  assert.deepEqual(a2.runs.filter((r) => r.cmd === "gh" && r.args[0] === "api"), [], "nothing is sent about people");
+});
+
+test("--add-claude-mcp brings the coding agent step back after a no (--no-agent), and a retired --done is ignored with a note", async () => {
+  const h = harness();
+  await setupCommand(undefined, args(h, { noAgent: true, noOpen: true, json: true, done: "tailscale-policy" }), h.deps);
+  assert.equal(JSON.parse(h.out.join("\n")).steps.find((s: { id: string }) => s.id === "agent").status, "skipped");
+  h.out.length = 0;
+  await setupCommand("status", args(h, { addClaudeMcp: true, json: true, done: "github-invites,tailscale-share" }), h.deps);
+  const st = JSON.parse(h.out.join("\n")).steps;
+  assert.equal(st.find((s: { id: string }) => s.id === "agent").status, "needed", "the person's later yes overrides the earlier not now");
+  assert.match(h.err.join("\n"), /Ignored --done github-invites: that step is gone\. Setup sends no invites/);
+  assert.ok(!st.some((s: { id: string }) => s.id === "github-invites" || s.id === "tailscale-share"));
 });
 
 test("setup status writes nothing and reports each step; --done records a manual step; --only runs one", async () => {
@@ -1025,17 +1057,16 @@ const tsStatus = (self: Record<string, unknown>, users: Record<string, { LoginNa
   cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Self: self, User: users })) : undefined;
 const byId = (f: Partial<Facts>) => Object.fromEntries(plan(host(f)).map((s) => [s.id, s]));
 
-test("a solo host's share step has nothing to do (owners get no share); a co-dev still needs one", () => {
+test("a solo host and a team host get the same plan: nothing about people is a setup step, tagged or not", () => {
   const base: Partial<Facts> = { answers: { repo: "/r", github: "o/n" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, gh: "ok", claude: true, mcpAdded: true, marks: { "tailscale-policy": "done" } };
-  const solo = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner" } });
-  assert.equal(solo["tailscale-share"].status, "done");
-  assert.match(solo["tailscale-share"].detail, /owners get no share/);
-  assert.equal(solo.finish.status, "needed", "nothing is left open for a solo host");
-  const team = byId({ ...base, hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.equal(team["tailscale-share"].status, "skipped", "an untagged studio is an ordinary machine on the tailnet: no share step");
-  assert.equal(team.finish.status, "needed", "and nothing about Tailscale holds setup open");
-  const tagged = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.equal(tagged["tailscale-share"].status, "needed", "a tagged studio (a tailnet with its own policy) still shares");
+  for (const tags of [undefined, ["tag:glassgames"]]) {
+    for (const people of [{ "me@github": "owner" }, { "me@github": "owner", "a@github": "dev" }] as Record<string, Role>[]) {
+      const steps = byId({ ...base, ...(tags ? { tags } : {}), hostPeople: people });
+      assert.equal(steps["tailscale-share"], undefined);
+      assert.equal(steps["github-invites"], undefined);
+      assert.equal(steps.finish.status, "needed", "nothing is left open");
+    }
+  }
 });
 
 test("a tagged studio waits for the policy before it signs in (found live: the sign-in was refused), unless an auth key signs it", () => {
@@ -1241,11 +1272,6 @@ test("the plan: with an invite an unreachable studio is a step to do (accept it)
   assert.match(withInvite["host-reachable"].detail, /accept the studio's invite/);
   assert.ok(!withInvite["host-reachable"].detail.includes(INVITE), "the link isn't repeated in the plan");
   assert.equal(join({ answers: { host: "glassgames", invite: INVITE }, hostReachable: true })["host-reachable"].status, "done");
-  const base: Partial<Facts> = { answers: { repo: "/r", github: "o/n" }, repoIsGit: true, githubKnown: true, config: "ready", serviceRunning: true, hostEnabled: true, gh: "ok", claude: true, mcpAdded: true, marks: { "tailscale-policy": "done" } };
-  const team = byId({ ...base, tags: ["tag:glassgames"], hostPeople: { "me@github": "owner", "a@github": "dev" }, invited: ["a@github"] });
-  assert.match(team["tailscale-share"].detail, /ggd host invite ROLE --github GHUSER/);
-  assert.match(team["tailscale-share"].detail, /Tailscale admin console/, "the console stays as the fallback");
-  assert.match(team["tailscale-share"].command!, /^ggd host invite dev --github/);
 });
 
 test("join --invite in a terminal opens the link through run, waits for Enter, and checks the studio again", async () => {
@@ -1328,16 +1354,16 @@ test("--invite takes only Tailscale's invite page, and only when joining", async
   assert.equal(INVITE_URL.test(INVITE), true);
 });
 
-test("the host's setup says policyDone to host up only once the policy is recorded as done, and finish lists pending invites", async () => {
+test("the host's setup says policyDone to host up only once the policy is recorded as done, and finish says nothing about invites to send", async () => {
   const run = async (extra: Partial<SetupOptions>, hook?: (h: Harness) => void) => {
     const h = harness();
     hook?.(h);
-    await setupCommand(undefined, args(h, { people: "a@github=dev", tags: "tag:glassgames", noOpen: true, inviteGithub: true, addClaudeMcp: true, done: "tailscale-share", ...extra }), h.deps);
+    await setupCommand(undefined, args(h, { people: "a@github=dev", tags: "tag:glassgames", noOpen: true, addClaudeMcp: true, ...extra }), h.deps);
     return h;
   };
   const no = await run({ authKeyFile: "/nowhere/ts-authkey" }); // an auth key signs in without the policy
   assert.equal(no.hostUps[0].policyDone, undefined);
-  const yes = await run({ done: "tailscale-share,tailscale-policy" }, (h) => {
+  const yes = await run({ done: "tailscale-policy" }, (h) => {
     const up = h.deps.host.up;
     h.deps.host.up = async (o, io) => {
       const r = await up(o, io);
@@ -1347,8 +1373,7 @@ test("the host's setup says policyDone to host up only once the policy is record
     };
   });
   assert.equal(yes.hostUps[0].policyDone, true);
-  assert.match(yes.say(), /Pending invite: dev for a@example\.com \(GitHub a-user\), sent 2026-12-10/);
-  assert.match(yes.say(), /ggd host invite ROLE --github GHUSER/);
+  assert.doesNotMatch(yes.say(), /Pending invite|--github GHUSER/, "finish says nothing about invites to send");
 });
 
 test("ggd join CODE: the code says which studio and repo; setup knocks, shows the check, and waits for the host's yes", async () => {

@@ -184,11 +184,13 @@ struct GameThumb: View {
 
 struct GamesSection: View {
     @Environment(ManageModel.self) private var mm
+    @Environment(SetupModel.self) private var setup
 
     private let columns = [GridItem(.flexible(), spacing: 16, alignment: .top), GridItem(.flexible(), spacing: 16, alignment: .top)]
 
     var body: some View {
         Pane(section: .games, line: "What you're working on. Open a game in the studio, or set how it opens.") {
+            if setup.agentCardOpen { ConnectAgentCard().padding(.bottom, 12) }
             if !mm.gamesLoaded && mm.errors[.games] == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.top, 40)
             } else {

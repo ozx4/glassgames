@@ -540,6 +540,36 @@ test("ggd host invite makes a code that lets someone ask, keeping only its id an
   await assert.rejects(hostCommand(["approve", "nope"], t.o2, deps), /ggd host approve ID/);
 });
 
+test("GitHub access rides on a code or an approval only when the host names the person's GitHub user: push for a dev, pull for a viewer, nothing otherwise", async () => {
+  const t = studio();
+  const box = fakeBox();
+  const deps = { ...t.deps, invites: box.api };
+  const gh = () => t.calls.filter((c) => c[0] === "gh").map((c) => c.slice(4).join(" "));
+  // a code with no GitHub user sends nothing to GitHub
+  await hostCommand(["invite", "dev"], { ...t.o2, json: true }, deps);
+  assert.deepEqual(gh(), []);
+  // a code with one: the invite goes out at once, as push for a dev and pull for a viewer
+  t.out.length = 0;
+  await hostCommand(["invite", "viewer"], { ...t.o2, json: true, github: "view-user" }, deps);
+  assert.deepEqual(gh(), ["repos/example-org/example-game/collaborators/view-user -f permission=pull"]);
+  assert.deepEqual(JSON.parse(t.out.at(-1)!).invite.github, { user: "view-user", repo: "example-org/example-game", permission: "pull" });
+  // approving a request: nothing without --github, the right permission with it, and the answer says what was sent
+  const made = JSON.parse(t.out.at(-1)!).invite;
+  const p = openInvite(parseCode(made.code)!, box.puts.at(-1)!.box);
+  knockHere({ token: p.token, login: "sam@example.com", name: "Sam", machine: "sams-laptop", os: "macOS" }, t.dir, Math.floor(t.now.t / 1000), () => undefined);
+  t.out.length = 0;
+  await hostCommand(["requests"], { ...t.o2, json: true }, deps);
+  const [req] = JSON.parse(t.out.at(-1)!).requests;
+  await assert.rejects(hostCommand(["approve", req.id], { ...t.o2, json: true, check: req.check, github: "-bad" }, deps), /GitHub username/);
+  assert.deepEqual(readState(t.dir).people, { "owner@github": "owner" }, "a bad name is refused before anyone is let in");
+  const before = gh().length;
+  t.out.length = 0;
+  await hostCommand(["approve", req.id], { ...t.o2, json: true, check: req.check, role: "viewer", github: "sam-dev" }, deps);
+  assert.deepEqual(gh().slice(before), ["repos/example-org/example-game/collaborators/sam-dev -f permission=pull"], "the approved role decides the permission");
+  assert.deepEqual(JSON.parse(t.out.at(-1)!).approved.github, { user: "sam-dev", repo: "example-org/example-game", permission: "pull" });
+  assert.equal(readState(t.dir).people["sam@example.com"], "viewer");
+});
+
 test("a code can be denied, revoked or listed, and a code for a longer time or another role says so", async () => {
   const t = studio();
   const box = fakeBox();

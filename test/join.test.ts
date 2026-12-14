@@ -189,6 +189,14 @@ test("the host's agent tools: approving needs the check value from the person, n
   await hostTool("/hub.json", "make_invite", { hours: 48 }, run);
   assert.deepEqual(ran.at(-1), [["invite", "dev"], { hours: 48 }]);
   await assert.rejects(hostTool("/hub.json", "make_invite", { role: "owner" }, run), /dev or viewer codes/);
+  // GitHub access only when the person gave a username: it is passed on, validated, and otherwise absent.
+  await hostTool("/hub.json", "make_invite", { role: "viewer", github: "sam-dev" }, run);
+  assert.deepEqual(ran.at(-1), [["invite", "viewer"], { github: "sam-dev" }]);
+  await hostTool("/hub.json", "approve_join", { id: "r1a2b3c4d", check: "7F3A", github: "sam-dev" }, run);
+  assert.deepEqual(ran.at(-1), [["approve", "r1a2b3c4d"], { check: "7F3A", github: "sam-dev" }]);
+  await assert.rejects(hostTool("/hub.json", "make_invite", { github: "not a user" }, run), /GitHub username/);
+  await assert.rejects(hostTool("/hub.json", "approve_join", { id: "r1a2b3c4d", check: "7F3A", github: "-x" }, run), /GitHub username/);
+  for (const name of ["make_invite", "approve_join"]) assert.match(JSON.stringify(HOST_TOOLS.find((t) => t.name === name)!.inputSchema), /only when the person you work for gave it/, `${name} says the username comes from the person`);
 });
 
 test("two machines with one name are two requests with two check values: one can't take the other's place (found in review)", () => {

@@ -385,7 +385,8 @@ final class SetupModel {
     var answerFlags: [String] {
         switch a.side {
         case .host:
-            // Only the game, and whether the agent is added: the rest of setup has its defaults.
+            // Only the game: the rest of setup has its defaults. Adding the MCP server to Claude Code changes the person's own
+            // Claude config, so it is never passed here: it is optional, and its card in the Studio Manager asks.
             var f = ["--host", "--no-open"]
             switch a.gameKind {
             case "local": f += ["--new-workspace", "--name", localFolder]
@@ -393,7 +394,6 @@ final class SetupModel {
             case "github": f += ["--github", a.github]
             default: break
             }
-            f += [Tool.claudeInstalled || (fake && tools.contains { $0.id == "claude" && $0.found }) ? "--add-claude-mcp" : "--no-agent"]
             return f
         case .join:
             guard let j = join else { return [] }
@@ -462,13 +462,13 @@ final class SetupModel {
         if waitingForTools { return "Waiting for \(missingTools.map(\.name).joined(separator: " and ")) to be installed" }
         if approvalPending { return "Waiting for you to approve the studio in your browser" }
         if failure != nil { return "Setup stopped" }
-        let id = current ?? report?.steps.first { $0.status == "needed" }?.id
+        let id = current ?? report?.steps.first { $0.status == "needed" && !$0.isOptional }?.id
         switch id {
         case "repo": return creatingRepo ? "Making your repo on GitHub" : "Getting your game ready"
         case "tasks", "config", "service": return "Getting the studio ready"
         case "people", "devices": return "Setting who can join"
         case "host-up": return enginePhase ?? "Starting your studio"
-        case "agent": return "Connecting Claude Code"
+        case "agent": return "Finishing up"
         case "finish": return "Checking everything"
         case "tailscale": return "Checking Tailscale"
         case "host-reachable": return "Finding the studio on your tailnet"
@@ -486,8 +486,11 @@ final class SetupModel {
 
     /// How far setup is: the steps done or not needed, of all of them.
     var progress: Double {
-        guard let steps = report?.steps, !steps.isEmpty else { return installing ? 0.05 : 0 }
-        return Double(steps.filter { $0.status == "done" || $0.status == "skipped" }.count) / Double(steps.count)
+        guard let r = report, !r.steps.isEmpty else { return installing ? 0.05 : 0 }
+        if r.complete { return 1 }
+        // The optional coding-agent step isn't part of the way to done.
+        let steps = r.steps.filter { !$0.isOptional }
+        return Double(steps.filter { $0.status == "done" || $0.status == "skipped" }.count) / Double(max(steps.count, 1))
     }
 
     /// The studio waits for its approval in the browser: the one thing setup needs from a host.
@@ -582,6 +585,36 @@ final class SetupModel {
     }
 
     var inviteOK: Bool { inviteLogin.range(of: "^[^\\s=,]+@[^\\s=,]+$", options: .regularExpression) != nil }
+
+    // MARK: The coding agent (optional)
+
+    /// The Studio Manager's "Connect your coding agent" card shows while the agent step is open: Claude Code is here, and
+    /// the person hasn't connected it or said not now.
+    var agentCardOpen: Bool {
+        a.side == .host && report?.steps.first { $0.id == "agent" }?.status == "needed"
+    }
+
+    /// Adds the glassgames MCP server to Claude Code (`ggd setup --only agent --add-claude-mcp`): the person's click is the yes.
+    func connectAgent() async { await answerAgent(["--add-claude-mcp"], now: "done") }
+
+    /// Not now: the card is dismissed (`--no-agent` records it); the same flag adds it later.
+    func dismissAgent() async { await answerAgent(["--no-agent"], now: "skipped") }
+
+    private func answerAgent(_ flags: [String], now: String) async {
+        if fake, let r = report {
+            let steps = r.steps.map { $0.id == "agent" ? SetupReport.Step(id: $0.id, title: $0.title, status: now, detail: $0.detail, command: $0.command, outward: $0.outward, optional: $0.optional) : $0 }
+            report = SetupReport(mode: r.mode, complete: r.complete, steps: steps, urls: r.urls, next: r.next, joinLine: r.joinLine, standUp: r.standUp)
+            return
+        }
+        agentNote = nil
+        await perform("agent", flags)
+        // The run reports the whole plan; read it again if it failed to (the card must not stay on a stale answer).
+        if failure != nil { await refresh() }
+        // Still open after the person said yes: say what the step said (claude mcp add's own failure line).
+        if agentCardOpen, now == "done" { agentNote = log.last { $0.hasPrefix("claude mcp add failed") || $0.hasPrefix("Not added") } ?? "Claude Code didn't take it. Details has the log." }
+    }
+    /// Why the last Add to Claude Code didn't take, in the step's own words.
+    var agentNote: String?
 
     /// `ggd host people add LOGIN ROLE`, then the line to send them.
     func invite() async {

@@ -15,6 +15,9 @@ struct SetupReport: Decodable, Equatable {
         let detail: String
         let command: String?
         let outward: Bool
+        /// Setup is complete without it (the coding agent's step): it stays "needed" but never stops setup. Absent from an older ggd.
+        var optional: Bool? = nil
+        var isOptional: Bool { optional == true }
     }
 
     let mode: String?
@@ -29,6 +32,51 @@ struct SetupReport: Decodable, Equatable {
 
     init(mode: String?, complete: Bool, steps: [Step], urls: [String], next: String?, joinLine: String? = nil, standUp: Bool? = nil) {
         self.mode = mode; self.complete = complete; self.steps = steps; self.urls = urls; self.next = next; self.joinLine = joinLine; self.standUp = standUp
+    }
+}
+
+/// What stopped setup, in the words of the step that is holding it: from `ggd setup status --json`'s step (its id, status
+/// detail and command), never from a line the log happened to end on.
+struct SetupStop: Equatable {
+    let stepID: String
+    let title: String
+    /// The step's own detail, as the card's headline.
+    let headline: String
+    let command: String?
+    /// The step needs the person (a button on the Setting up screen does it): the button's name, else nil.
+    let button: String?
+
+    /// The person's own part, by step: the button that does it (RunStep's JoinCard, the step row's menu).
+    static func buttonFor(_ id: String) -> String? {
+        switch id {
+        case "tailscale": "Open Tailscale"
+        case "host-reachable": "Accept Invite"
+        case "agent": "Add to Claude Code"
+        default: nil
+        }
+    }
+
+    /// The step holding setup back: the first one that is needed, else the first that is blocked; an optional step
+    /// (the coding agent's) never, and the finish step only when nothing before it is open (it says "N steps above").
+    static func of(_ report: SetupReport?) -> SetupStop? {
+        guard let steps = report?.steps, report?.complete != true else { return nil }
+        let open = steps.filter { !$0.isOptional && $0.id != "finish" }
+        let hold = open.first { $0.status == "needed" } ?? open.first { $0.status == "blocked" } ?? steps.first { $0.id == "finish" && ($0.status == "needed" || $0.status == "blocked") }
+        guard let s = hold else { return nil }
+        // The finish step needed and nothing above it open: the studio didn't pass its last check.
+        let text = s.id == "finish" && s.status == "needed" ? "The studio didn't pass its last check: ggd host status says what is left." : s.detail
+        return SetupStop(stepID: s.id, title: s.title, headline: sentence(text), command: s.command, button: buttonFor(s.id))
+    }
+
+    /// What the card says: the stopped step's headline when there is one, else the error's own words.
+    static func headline(report: SetupReport?, failure: String?) -> String? {
+        if let s = of(report) { return s.headline }
+        return failure
+    }
+
+    private static func sentence(_ t: String) -> String {
+        let x = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return x.prefix(1).uppercased() + x.dropFirst()
     }
 }
 
@@ -182,9 +230,34 @@ enum Engine {
         try decode(await Runner.run(ggd, ["setup", "--yes", "--json"] + args, line: line))
     }
 
+    /// The first complete JSON object in the text that decodes as a setup report: noise before it or after it (a stray line
+    /// on stdout) doesn't hide the report. Braces inside strings don't count.
+    static func firstObject(in text: String) -> String? {
+        let chars = Array(text)
+        var from = 0
+        while let open = chars[from...].firstIndex(of: "{") {
+            var depth = 0, inString = false, escaped = false
+            for i in open..<chars.count {
+                let c = chars[i]
+                if inString {
+                    if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
+                } else if c == "\"" { inString = true } else if c == "{" { depth += 1 } else if c == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        let candidate = String(chars[open...i])
+                        if (try? JSONDecoder().decode(SetupReport.self, from: Data(candidate.utf8))) != nil { return candidate }
+                        break
+                    }
+                }
+            }
+            from = open + 1
+        }
+        return nil
+    }
+
     private static func decode(_ r: RunResult) throws -> SetupReport {
         // The report is the JSON on stdout; a failure before it says why on stderr.
-        if let start = r.out.firstIndex(of: "{"), let rep = try? JSONDecoder().decode(SetupReport.self, from: Data(r.out[start...].utf8)) { return rep }
+        if let json = firstObject(in: r.out), let rep = try? JSONDecoder().decode(SetupReport.self, from: Data(json.utf8)) { return rep }
         let why = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty } ?? "ggd setup ended with code \(r.code)"
         throw EngineError.failed(why.replacingOccurrences(of: "error: ", with: ""))
     }
@@ -560,6 +633,33 @@ enum Manage {
         let created: Double?
         let expires: Double
         let used: Bool?
+        /// The GitHub repo invite that went with a new code (only when the host named the person's GitHub user).
+        var github: GitHubAccess.Sent? = nil
+        /// Why the GitHub invite didn't go, when it was asked for.
+        var githubNote: String? = nil
+    }
+
+    /// The GitHub half of letting a person in: a collaborator invite to the game's repo, with the permission the role earns
+    /// (push for a dev, pull for a viewer). Only ever sent when the host typed the person's GitHub username and confirmed
+    /// (src/github_invite.ts has the same rules; ggd does the sending).
+    enum GitHubAccess {
+        struct Sent: Decodable, Equatable { let user: String; let repo: String; let permission: String }
+
+        /// GitHub's own rule for a username (src/github_invite.ts, GH_USER): letters, digits, dashes, 1 to 39, no leading dash.
+        static func validUser(_ u: String) -> Bool { u.range(of: "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$", options: .regularExpression) != nil }
+
+        static func permission(_ role: String) -> String { role == "viewer" ? "pull" : "push" }
+
+        /// What the confirmation says before anything is sent to GitHub.
+        static func confirmation(user: String, repo: String, role: String) -> String {
+            "Invite \(user) to \(repo) on GitHub with \(permission(role)) access? GitHub emails them, and they accept it there."
+        }
+
+        /// What was sent, or why not, in a sentence, from an invite or approval answer's `github` and `githubNote`.
+        static func note(sent: Sent?, note: String?) -> String? {
+            if let s = sent { return "Invited \(s.user) to \(s.repo) on GitHub (\(s.permission)). GitHub emails them." }
+            return note
+        }
     }
 
     struct Request: Decodable, Equatable, Identifiable {

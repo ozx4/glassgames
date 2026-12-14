@@ -92,16 +92,16 @@ internal static class GitHub
             T.Check(calls.All(c => c.StartsWith(@"C:\Tools\gh.exe ")) && calls.Contains(@"C:\Tools\gh.exe repo list --limit 200 --json nameWithOwner,isPrivate,description"), "github: every call runs gh by its absolute path, repos by the same command as the Mac");
             T.Check(!m.GameOK, "github: no repo picked yet");
             m.PickRepo(m.GhRepos[1]);
-            T.Check(m.GameOK && m.AnswerFlags.SequenceEqual(["--host", "--no-open", "--github", "acme/tools", "--no-agent"]), "github: a picked repo becomes --github");
+            T.Check(m.GameOK && m.AnswerFlags.SequenceEqual(["--host", "--no-open", "--github", "acme/tools"]), "github: a picked repo becomes --github");
 
             m.UseNewRepo(true);
             T.Check(m.CreatingRepo && m.NewRepoOwner == "ada" && !m.GameOK, "github: a new repo starts with the person's own account and needs a name");
             m.A.NewRepoName = "My Cool Game!";
             T.Check(m.NewRepoFull == "ada/My-Cool-Game" && m.GameOK && m.GameRepo == "ada/My-Cool-Game", "github: the new repo's name is made the way setup makes it");
-            T.Check(m.AnswerFlags.SequenceEqual(["--host", "--no-open", "--new-github", "ada/My-Cool-Game", "--no-agent"]), "github: a new repo becomes --new-github, private unless chosen");
+            T.Check(m.AnswerFlags.SequenceEqual(["--host", "--no-open", "--new-github", "ada/My-Cool-Game"]), "github: a new repo becomes --new-github, private unless chosen");
             m.A.NewRepoPublic = true;
             m.A.NewRepoOwner = "acme";
-            T.Check(m.AnswerFlags.SequenceEqual(["--host", "--no-open", "--new-github", "acme/My-Cool-Game", "--public", "--no-agent"]), "github: a public repo in an organization adds --public");
+            T.Check(m.AnswerFlags.SequenceEqual(["--host", "--no-open", "--new-github", "acme/My-Cool-Game", "--public"]), "github: a public repo in an organization adds --public");
             m.A.NewRepoName = "tools";
             T.Check(m.NewRepoTaken && !m.GameOK, "github: a name the person already has can't be made again");
             m.A.NewRepoName = "-x";

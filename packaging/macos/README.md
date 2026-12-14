@@ -3,8 +3,8 @@
 GlassGames.app is the setup window the macOS disk image opens: a third way into `ggd setup`, beside the install script
 and the agent command. It installs ggd where the install script does (`~/.local/bin`, no password), then walks through
 hosting a studio or joining one. Setup itself is `ggd setup --yes --json` (src/setup.ts): the window passes the
-answers as flags, shows the steps as the engine reports them, and gives each step that reaches outside the Mac (GitHub
-invites, the tailnet policy, Claude Code's MCP server) its own key. With "Open when installed" (on by default, beside
+answers as flags, shows the steps as the engine reports them, and gives each step that reaches outside the Mac (the
+tailnet policy; Claude Code's MCP server, which is optional and offered by a card in the Studio Manager) its own key. Setup sends no invites: people are invited from the Manager's Invites page (with their GitHub username, for a game on GitHub) or by the person's coding agent. With "Open when installed" (on by default, beside
 the setup step's keys), the run that finishes setup goes on to the end and opens the studio in a Terminal window: the
 joiner's workspace on the shared studio, or the host's own studio. Opened again, it shows where setup stands.
 
@@ -39,7 +39,7 @@ Pictures of each step, with nothing run (for review):
 `GG_SNAPSHOT=/tmp/run.png GG_STEP=run GG_SIDE=host GG_STATE=waiting GG_FAKE=1 dist/GlassGames-arm64.app/Contents/MacOS/GlassGames`
 (App.swift lists the settings; `GG_STATE=busy GG_ENGINE=1` shows the studio's engine downloading on a host's first start). The Manage window, with sample data:
 `GG_SNAPSHOT=/tmp/m.png GG_STEP=manage GG_MANAGE=games|invites|requests|people|studio|settings GG_FAKE=1 ...` (`GG_MANAGE_FRESH=1`
-shows a just-made invite). The Games page reads ggd's own answers from a folder when `GG_GAMES_DIR` names one (`list.json`
+shows a just-made invite, `GG_INVITE_GH=USER` a typed GitHub username, `GG_AGENT=1` the "Connect your coding agent" card; `GG_STATE=failed` is a stopped setup whose card names the blocking step). The Games page reads ggd's own answers from a folder when `GG_GAMES_DIR` names one (`list.json`
 from `ggd games list --json`, `settings-ID.json` and `assets-ID.json` the same way), so a test hub with a few games shows
 real thumbnails; `GG_GAME_SETTINGS=ID` opens that game's Game Settings panel, `GG_GAME_ADD=1` the Add a game panel,
 `GG_LINK=glassgames://manage/games/ID` shows what that link picks, and `GG_GAMES_SCROLL=1` scrolls the page to its end. Without

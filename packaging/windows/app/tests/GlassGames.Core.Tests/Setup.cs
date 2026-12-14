@@ -25,6 +25,31 @@ internal static class Setup
         T.Check(JoinLine.Parse("hello there") is null, "words that aren't a line");
         T.Check(JoinLine.Parse("--join glassgames --invite https://evil.example/x")?.InviteOK == false, "an invite that isn't Tailscale's is refused");
 
+        // The card's headline comes from the step that holds setup, never from the log's last line.
+        static SetupStep St(string id, string status, string detail, string? cmd = null, bool optional = false) => new(id, "T-" + id, status, detail, cmd, false, optional);
+        static SetupReport Rep(bool complete, params SetupStep[] steps) => new("host", complete, steps, []);
+        var stuck = Rep(false, St("repo", "done", "ok"), St("host-up", "needed", "the studio's engine didn't start (colima exit 1)", "ggd setup --host --yes --only host-up"), St("agent", "needed", "optional", optional: true), St("finish", "blocked", "2 steps above still open"));
+        var s1 = SetupStop.Of(stuck);
+        T.Check(s1 is { StepId: "host-up", Headline: "The studio's engine didn't start (colima exit 1)", Command: "ggd setup --host --yes --only host-up" }, "the stop is the first needed step: its detail (capitalized) and command");
+        T.Check(SetupStop.CardText(stuck, "They also need access to drycraf/dragongame on GitHub") == "The studio's engine didn't start (colima exit 1)", "the headline is the step's, not the log's last line");
+        var onlyAgent = Rep(false, St("repo", "done", "ok"), St("agent", "needed", "optional: Claude Code doesn't have the glassgames MCP server yet", optional: true), St("finish", "needed", "check the studio is ready"));
+        T.Check(SetupStop.Of(onlyAgent)?.StepId == "finish", "the optional coding-agent step never holds setup (the finish step is next)");
+        T.Check(SetupStop.Of(Rep(true, St("agent", "needed", "optional", optional: true))) is null, "a complete setup has no stop, with the agent step still open");
+        T.Check(SetupStop.Of(Rep(false, St("config", "blocked", "needs the game's repo first"), St("repo", "needed", "the game's repo isn't chosen yet"), St("finish", "blocked", "2 steps above still open")))?.StepId == "repo", "a needed step is the root of the blocked ones after it");
+        T.Check(SetupStop.Of(Rep(false, St("config", "blocked", "needs hub.json first"), St("finish", "blocked", "1 step above still open")))?.StepId == "config", "with nothing needed, the first blocked step");
+        T.Check(SetupStop.Of(Rep(false, St("tailscale", "needed", "Tailscale isn't signed in"), St("finish", "blocked", "1 step above still open")))?.Button == "Open Tailscale", "a step the person does names its key");
+        T.Check(SetupStop.CardText(null, "ggd was copied but doesn't run.") == "ggd was copied but doesn't run." && SetupStop.CardText(Rep(true, St("agent", "needed", "optional", optional: true)), "boom") == "boom", "with nothing holding setup, the error's own words");
+        var noisy = SetupReport.Parse("noise {not json}\n{\"mode\":\"host\",\"complete\":true,\"steps\":[{\"id\":\"agent\",\"title\":\"A\",\"status\":\"needed\",\"detail\":\"x {braces}\",\"outward\":true,\"optional\":true}],\"urls\":[]}\ntrailing } text");
+        T.Check(noisy is { Complete: true } && noisy.Steps[0].Optional, "a report is found among stray lines, braces in strings and all; the optional flag reads");
+
+        // Host setup passes only the game: the coding agent is optional and consent-gated, so no flag for it.
+        var hostSetup = new SetupModel(AppSettings.Memory());
+        hostSetup.A.Side = Side.Host;
+        hostSetup.A.GameKind = "local";
+        hostSetup.A.LocalName = "my-game";
+        T.Check(!hostSetup.AnswerFlags.Contains("--add-claude-mcp") && !hostSetup.AnswerFlags.Contains("--no-agent"), "host setup's flags carry no coding-agent answer");
+        T.Check(!hostSetup.AnswerFlags.Any(f => f.Contains("invite")), "host setup's flags carry no invite answer");
+
         T.Check(GameName.Folder("  My Game! ") == "My-Game", "a game's folder name from what was typed");
         T.Check(GameName.Folder("my-game") == "my-game" && GameName.Folder("!!!") == "" && GameName.Folder("..a..") == "a", "a folder name keeps letters, digits, dots, dashes; empty stays empty");
         T.Check(GameName.IsRepo("example/my-game") && !GameName.IsRepo("my-game") && !GameName.IsRepo("a/b/c"), "owner/name is a repo");
@@ -105,7 +130,7 @@ internal static class Setup
         s.A.Side = Side.Host; s.A.GameKind = "local"; s.A.LocalName = "My Game";
         T.Check(s.GameOK && s.AnswerFlags.Take(5).SequenceEqual(["--host", "--no-open", "--new-workspace", "--name", "My-Game"]), "a host's local game becomes setup's flags");
         s.A.GameKind = "github"; s.A.Github = "example/my-game";
-        T.Check(s.AnswerFlags.SequenceEqual(["--host", "--no-open", "--github", "example/my-game", s.AnswerFlags[^1]]), "a host's GitHub game becomes setup's flags");
+        T.Check(s.AnswerFlags.SequenceEqual(["--host", "--no-open", "--github", "example/my-game"]), "a host's GitHub game becomes setup's flags, with no coding-agent answer");
         s.A.Side = Side.Join; s.A.JoinLine = "curl x | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbC"; s.A.CloneDir = @"C:\Dev";
         T.Check(s.AnswerFlags.SequenceEqual(["--join", "glassgames", "--repo", "example/my-game", "--dir", Path.Combine(@"C:\Dev", "my-game"), "--invite", "https://login.tailscale.com/admin/invite/AbC"]) && s.Flow.Contains(SetupModel.Step.Invite), "a joiner's line becomes setup's flags");
         s.A.Side = null;

@@ -77,8 +77,8 @@ Optional: a coding agent, a GitHub account for the game, and [Rex](#optional-int
    new one setup makes for you. Run inside a game's git folder, it offers that folder. When setup shows a Tailscale
    sign-in link, approve the studio's machine in your browser. A new game starts empty, with a brief for your coding
    agent: open the studio, and the agent builds the game with you.
-2. **Setup prints one line to send each co-dev.** Add them with `ggd host people add LOGIN ROLE` (or Invite in the
-   Mac app).
+2. **Invite your co-devs after setup.** Setup invites no one. Use the Studio Manager's Invites page, or ask your coding
+   agent, or run `ggd host invite dev` (add `--github USER` for a game on GitHub).
 3. **They run it**, and both of you run `ggd open`.
 
 Every step can be run again safely: setup skips what is done.

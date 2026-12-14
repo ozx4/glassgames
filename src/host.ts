@@ -8,6 +8,7 @@
 //   ggd host people    add LOGIN ROLE | remove LOGIN | list
 //   ggd host devices   add TAG LOGIN | remove TAG | list    (a tailnet that tags its people's devices)
 //   ggd host invite    ROLE [--email A] [--github U] [--tailscale-api-key-file F] | list | revoke ID    (a one-line invite for a co-dev)
+//   ggd host approve   ID [--role R] [--github U]    (--github: also invite them to the game's GitHub repo, push for a dev, pull for a viewer)
 //
 // Docker stays the isolation boundary (SECURITY.md); this only drives it, so hosting is one command. Every call to
 // Docker or the system goes through deps.run, and the pieces that decide (host_core.ts) are pure. What is on disk
@@ -27,6 +28,7 @@ import { makeEngineManager, type EngineManager } from "./engine_manage.ts";
 import { dockerDesktopExe, firstLine, launchDetached, makeRun, openCommand, type Run } from "./host_run.ts";
 import { bridgePort, ensureDir, files, hostDir, readMirror, readState, recordedEngine, stateUnreadable, withFresh, withStateLock, writePrivate, writeState, type HostState } from "./host_state.ts";
 import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
+import type { Role } from "./config.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { approve as approveRequest, codeId, deny as denyRequest, formatCode, hashToken, inviteApi, newCode, newRevoke, newToken, sealInvite, waiting, type InviteApi, type JoinRequest } from "./host_join.ts";
 import { realFetch, type Fetch } from "./setup_tailscale.ts";
@@ -902,14 +904,11 @@ async function inviteCode(roleArg: string | undefined, o: HostOptions, d: HostDe
     const line = `ggd join ${shown}`;
     const prompt = `Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code ${shown}`;
     const notes: string[] = [];
-    const permission = githubPermission(role);
-    if (o.github && permission && cfg.github) {
-      const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", cfg.github, o.github, permission);
-      notes.push(r.ok ? `Invited ${o.github} to ${cfg.github} on GitHub (${permission}): GitHub emails them.` : `GitHub refused the repo invite for ${o.github} (${firstLine(r.err) || "failed"}): send it yourself.`);
-    }
+    const gh = await githubAccess(d, cfg.github, o.github, role);
+    if (gh.note) notes.push(gh.note);
     if (!share) notes.push("The code works for someone on your tailnet. For someone on another one, make it with --tailscale-api-key-file KEYFILE, so it carries a link that lets them reach the studio.");
     const hrs = Math.round((expires - nowS) / 3600);
-    say(d, o, { invite: { id, code: shown, role, expires, line, prompt, share: Boolean(share) } }, [
+    say(d, o, { invite: { id, code: shown, role, expires, line, prompt, share: Boolean(share), ...(gh.sent ? { github: gh.sent } : {}), ...(o.github && !gh.sent && gh.note ? { githubNote: gh.note } : {}) } }, [
       `Invite code: ${shown}`,
       `  for one ${role}, good for ${hrs} hour${hrs === 1 ? "" : "s"}. It lets them ask to join; you approve them.`,
       "",
@@ -922,6 +921,22 @@ async function inviteCode(roleArg: string | undefined, o: HostOptions, d: HostDe
     ]);
     return 0;
   }
+}
+
+/**
+ * The GitHub half of letting someone in: a collaborator invite to the game's repo, with the permission the role earns
+ * (push for a dev, pull for a viewer). Only ever called for a person the host named (--github USER): the host's command,
+ * the Studio Manager's confirmed button, or an agent acting on what the person said. Never part of setup.
+ */
+async function githubAccess(d: HostDeps, repo: string | undefined, user: string | undefined, role: Role): Promise<{ note?: string; sent?: { user: string; repo: string; permission: string } }> {
+  if (!user) return {};
+  const permission = githubPermission(role);
+  if (!permission) return { note: `${user}: an owner has the repo already, so no GitHub invite.` };
+  if (!repo) return { note: "hub.json has no \"github\" (the game isn't on GitHub): the repo invite wasn't sent." };
+  const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", repo, user, permission);
+  return r.ok
+    ? { note: `Invited ${user} to ${repo} on GitHub (${permission}): GitHub emails them.`, sent: { user, repo, permission } }
+    : { note: `GitHub refused the repo invite for ${user} (${firstLine(r.err) || "failed"}): send it yourself.` };
 }
 
 /** `ggd host requests`: who is waiting at the door with a code. */
@@ -937,6 +952,7 @@ async function requests(o: HostOptions, d: HostDeps): Promise<number> {
 /** `ggd host approve ID [--role R]`, `ggd host deny ID`. Only the host's say-so lets anyone in. */
 async function answer(what: "approve" | "deny", id: string | undefined, o: HostOptions, d: HostDeps): Promise<number> {
   if (!id || !/^r[0-9a-f]{8}$/.test(id)) throw new Error(`ggd host ${what} ID (ggd host requests lists them)`);
+  if (o.github !== undefined && !GH_USER.test(o.github)) throw new Error("--github is a GitHub username");
   const dir = hostDir(d.env, d.home);
   const nowS = Math.floor(d.now() / 1000);
   if (what === "deny") {
@@ -965,13 +981,16 @@ async function answer(what: "approve" | "deny", id: string | undefined, o: HostO
   // The box at glassgames.dev isn't needed any more: it goes now rather than when it expires (best effort).
   const used = done.state.codes?.find((c) => c.id === r!.invite);
   if (used) await inviteBox(d).revoke(used.id, used.revokeToken).catch(() => undefined);
+  // The host named the person's GitHub user (the Manager's field, or an agent relaying what the person said).
+  const gh = await githubAccess(d, o.github ? loadConfig(o.config).github : undefined, o.github, done.role);
   if (!o.json) {
     d.out(`${r ? who(r) : done.key} may join as ${done.role}.`);
     if (done.note) d.out(done.note);
+    if (gh.note) d.out(gh.note);
   }
   const quiet: HostDeps = o.json ? { ...d, out: () => undefined } : d;
   await applyPeople(quiet, o, dir, done.state, false);
-  if (o.json) d.out(JSON.stringify({ approved: { id, key: done.key, role: done.role } }));
+  if (o.json) d.out(JSON.stringify({ approved: { id, key: done.key, role: done.role, ...(gh.sent ? { github: gh.sent } : {}), ...(o.github && !gh.sent && gh.note ? { githubNote: gh.note } : {}) } }));
   return 0;
 }
 

@@ -600,7 +600,13 @@ private struct RunStep: View {
                         JoinCard(step: s)
                     }
                 }
-                if let f = m.failure { FailureCard(text: f) }
+                // What stopped setup, in the words of the step holding it (never the log's last line). A joiner's own part
+                // (Tailscale, the invite) has its card above, with the button; no second card for it.
+                let stop = SetupStop.of(m.report)
+                let ownCard = m.a.side == .join && (stop?.stepID == "tailscale" || stop?.stepID == "host-reachable")
+                if m.failure != nil || (m.stuck && stop != nil && !ownCard && !m.approvalPending && !m.waitingForTools) {
+                    FailureCard(headline: SetupStop.headline(report: m.report, failure: m.failure) ?? "Setup stopped", stop: stop)
+                }
             }
             .padding(.horizontal, 44)
             .padding(.top, 14)
@@ -697,15 +703,21 @@ private struct JoinCard: View {
     }
 }
 
-/// What stopped setup, and that the key below runs it again.
+/// What stopped setup, from the step that holds it, and that the key below runs it again.
 private struct FailureCard: View {
-    var text: String
+    var headline: String
+    var stop: SetupStop?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(GG.amber).font(.system(size: 15))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(text).font(.system(size: 12.5)).foregroundStyle(GG.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headline).font(.system(size: 12.5, weight: .medium)).foregroundStyle(GG.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let s = stop {
+                    Text("Step: \(s.title)").font(.system(size: 11.5)).foregroundStyle(GG.ink2)
+                    if let c = s.command { Text(c).font(.system(size: 11, design: .monospaced)).foregroundStyle(GG.ink3).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    if let b = s.button { Text("This one needs you: use the \u{201C}\(b)\u{201D} key.").font(.system(size: 11.5)).foregroundStyle(GG.sage) }
+                }
                 Text("Try Again runs setup from where it stopped. Details has the whole log.").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
             }
             Spacer(minLength: 0)
@@ -784,8 +796,6 @@ private struct StepRow: View {
     @ViewBuilder private var actions: some View {
         let key = GraphiteKey(compact: true)
         switch (m.a.side, step.id) {
-        case (.host, "github-invites"):
-            Button("Send Invites") { Task { await m.perform("github-invites", ["--invite-github"]) } }.buttonStyle(key)
         case (_, "agent"):
             Menu {
                 Button("Add to Claude Code") { Task { await m.perform("agent", ["--add-claude-mcp"]) } }

@@ -27,8 +27,17 @@ export interface EngineRecord {
   profile?: string;
   /** docker: the docker context that was current when the host was made, so a later `docker context use` doesn't move the host. */
   context?: string;
-  /** colima: the folders outside the home folder the VM was last started with. */
+  /** colima: the folders the VM was last started sharing (read-only): the ones the studio's container binds. */
   mounts?: string[];
+  /**
+   * colima: where this host's engine folder and tools folder are, when they aren't the defaults. Recorded so every
+   * process that touches the host (setup, the launchd service and its supervisor, the app) finds the same VM and the
+   * same tools, whatever environment it was started with.
+   */
+  engineHome?: string;
+  toolsHome?: string;
+  /** docker: a `unix:///...` socket the host was made with (DOCKER_HOST in the shell then), for the same reason as `context`. */
+  host?: string;
 }
 
 /** An engine ready to use: the docker CLI to run, and the environment that points it at the right daemon. */
@@ -79,8 +88,22 @@ export function cleanEngine(raw: unknown): EngineRecord | undefined {
     kind: r.kind,
     ...(r.kind === "colima" && typeof r.profile === "string" && PROFILE_NAME.test(r.profile) ? { profile: r.profile } : {}),
     ...(r.kind === "docker" && typeof r.context === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(r.context) ? { context: r.context } : {}),
+    ...(r.kind === "docker" && typeof r.host === "string" && validSocketHost(r.host) ? { host: r.host } : {}),
+    ...(r.kind === "colima" && typeof r.engineHome === "string" && validFolder(r.engineHome) ? { engineHome: r.engineHome } : {}),
+    ...(r.kind === "colima" && typeof r.toolsHome === "string" && validFolder(r.toolsHome) ? { toolsHome: r.toolsHome } : {}),
     ...(r.kind === "colima" && mounts.length ? { mounts } : {}),
   };
+}
+
+const validFolder = (v: string): boolean => path.isAbsolute(v) && !/[\r\n\0:,]/.test(v);
+/** `unix:///absolute/socket`: the only DOCKER_HOST a host is kept on (a remote daemon can't see this computer's folders). */
+export const validSocketHost = (v: string): boolean => /^unix:\/\/\/[^\r\n\0]+$/.test(v) && !v.includes("..");
+
+/** GLASSGAMES_ENGINE_HOME and GLASSGAMES_TOOLS_HOME as a new host records them (valid absolute folders only). */
+export function envHomes(env: NodeJS.ProcessEnv): { engineHome?: string; toolsHome?: string } {
+  const e = env.GLASSGAMES_ENGINE_HOME;
+  const t = env.GLASSGAMES_TOOLS_HOME;
+  return { ...(e && validFolder(e) ? { engineHome: e } : {}), ...(t && validFolder(t) ? { toolsHome: t } : {}) };
 }
 
 export interface ChoiceInput {
@@ -115,10 +138,12 @@ export function chooseEngine(i: ChoiceInput): { record: EngineRecord; why: "reco
   }
   const kind = i.flag ?? defaultKind(i.platform);
   if (kind === "colima" && i.platform !== "darwin") throw new Error("the managed Colima engine is for a Mac: use --engine docker here");
-  return { record: withProfile({ kind }, profile), why: i.flag ? "chosen" : "new host" };
+  return { record: withProfile({ kind }, profile, i.env, true), why: i.flag ? "chosen" : "new host" };
 }
 
-const withProfile = (r: EngineRecord, profile: string | undefined): EngineRecord => (r.kind === "colima" ? { ...r, profile: r.profile ?? profile ?? COLIMA_PROFILE } : r);
+/** A colima record for a new host names its profile and any non-default folders from the environment; an existing record is used as it is. */
+const withProfile = (r: EngineRecord, profile: string | undefined, env?: NodeJS.ProcessEnv, fresh = false): EngineRecord =>
+  r.kind === "colima" ? { ...r, profile: r.profile ?? profile ?? COLIMA_PROFILE, ...(fresh && env ? envHomes(env) : {}) } : r;
 
 // ---------- where the engine lives ----------
 
@@ -184,7 +209,8 @@ export interface ResolveInput {
 export function resolveEngine(r: EngineRecord, i: ResolveInput): Engine {
   if (r.kind === "colima") {
     const profile = r.profile ?? COLIMA_PROFILE;
-    const c = colimaPaths(engineHome(i.env, i.home), profile, { root: toolsRoot(i.env, i.home) });
+    // The record's folders, never the environment's: every process must find the same VM and tools.
+    const c = colimaPaths(r.engineHome ?? engineHome({}, i.home), profile, { root: r.toolsHome ?? toolsRoot({}, i.home) });
     // Every steering variable is cleared first, so a DOCKER_HOST or DOCKER_CONTEXT in the person's shell can't send a
     // studio call to their own engine (or a `docker rm` of the studio's name to another one).
     const env: Record<string, string | undefined> = Object.fromEntries(DOCKER_STEERING.map((k) => [k, undefined]));
@@ -195,7 +221,8 @@ export function resolveEngine(r: EngineRecord, i: ResolveInput): Engine {
   }
   // The docker the computer has. A context recorded when the host was made keeps the host where it was made, whatever
   // the person selects later; DOCKER_HOST in their shell is theirs and is left as it is.
-  return { kind: "docker", label: "Docker", managed: false, cli: "docker", env: r.context ? { DOCKER_CONTEXT: r.context } : {} };
+  const env: Engine["env"] = r.context ? { DOCKER_CONTEXT: r.context } : r.host ? { DOCKER_HOST: r.host, DOCKER_CONTEXT: undefined } : {};
+  return { kind: "docker", label: "Docker", managed: false, cli: "docker", env };
 }
 
 /** The PATH a `docker`-kind engine runs with: the caller's, plus where Docker Desktop and OrbStack keep their CLIs. */
@@ -207,22 +234,25 @@ export function dockerSearchDirs(platform: NodeJS.Platform, home: string): strin
 
 /** The least a folder's depth can be to be shared with the VM: never `/`, `/Users`, `/private` or another top folder, which would hand the VM a whole area. */
 const MIN_SHARED_DEPTH = 2;
+/** The folder of a single file must be deeper still: /Volumes/Games/hub.json would otherwise share the whole volume, ~/hub.json the home folder. */
+const MIN_FILE_FOLDER_DEPTH = 3;
 
 export interface MountPlan {
-  /** Folders to share with the VM besides the home folder, as real paths. */
+  /** The folders to share with the VM, as real paths: what the container binds, nothing else. */
   mounts: string[];
   /** Sources that can't be shared (too broad, or not an absolute path), with why. */
   refused: { source: string; why: string }[];
 }
 
 /**
- * The folders the VM must share so every bind-mounted source is really there. A Mac engine VM sees only what it was
- * started with, and a source outside it doesn't fail: docker makes an empty folder in its place, and the studio runs
- * with an empty mirror or no config. So each source's real path (symlinks resolved, the way the VM sees the disk) is
- * checked against the home folder, and its folder (the source itself, for a folder) goes on the list when it is outside.
+ * The folders the VM must share so every bind-mounted source is really there, and only those: the VM runs the
+ * co-devs' build commands, so it must not see ~/.ssh or the rest of the home folder. A Mac engine VM sees only what
+ * it was started with, and a source it doesn't have doesn't fail: docker makes an empty folder in its place, and the
+ * studio runs with an empty mirror or no config. So each source's real path (symlinks resolved, the way the VM sees the
+ * disk) gives its folder (the source itself for a folder, else its parent), nested ones collapse into the outer one,
+ * and a file whose folder is a whole volume or the home folder (depth under 3) is refused rather than widened.
  */
-export function planMounts(sources: { path: string; dir?: boolean }[], home: string, realpath: (p: string) => string = realOrSelf): MountPlan {
-  const homeReal = realpath(home);
+export function planMounts(sources: { path: string; dir?: boolean }[], realpath: (p: string) => string = realOrSelf): MountPlan {
   const mounts = new Set<string>();
   const refused: MountPlan["refused"] = [];
   for (const s of sources) {
@@ -233,10 +263,9 @@ export function planMounts(sources: { path: string; dir?: boolean }[], home: str
     // The folder that exists: a source not made yet is looked for under its nearest existing parent.
     const folder = s.dir ? s.path : path.dirname(s.path);
     const real = realWhole(folder, realpath);
-    if (within(real, homeReal)) continue;
-    const parts = real.split(path.sep).filter(Boolean);
-    if (parts.length < MIN_SHARED_DEPTH) {
-      refused.push({ source: s.path, why: `its folder (${real}) is too broad to share with the engine: keep it in a folder of its own` });
+    const depth = real.split(path.sep).filter(Boolean).length;
+    if (depth < (s.dir ? MIN_SHARED_DEPTH : MIN_FILE_FOLDER_DEPTH)) {
+      refused.push({ source: s.path, why: `its folder (${real}) is too broad to share with the engine${s.dir ? "" : " just for one file"}: keep it in a folder of its own` });
       continue;
     }
     mounts.add(real);
@@ -301,13 +330,14 @@ export function resourcesFor(cpus: number, totalMemBytes: number): Resources {
 }
 
 /** `colima start` for the profile. Always `--activate=false` (starting the engine never changes the person's docker context) and `--ssh-config=false` (colima would otherwise add an Include line to the person's ~/.ssh/config). */
-export function colimaStartArgs(profile: string, home: string, extraMounts: string[], r: Resources): string[] {
+export function colimaStartArgs(profile: string, mounts: string[], r: Resources): string[] {
   return [
     "start", "--profile", profile,
     "--vm-type", "vz", "--runtime", "docker", "--mount-type", "virtiofs",
     "--cpus", String(r.cpus), "--memory", String(r.memoryGiB), "--disk", String(r.diskGiB),
     "--activate=false", "--ssh-config=false", "--save-config",
     // Read-only: every bind the studio's container makes is read-only (src/host_core.ts), so the VM may not write to the host's folders either.
-    "--mount", home, ...extraMounts.flatMap((m) => ["--mount", m]),
+    // Only those folders, never the home folder (colima shares it unless told otherwise).
+    ...mounts.flatMap((m) => ["--mount", m]),
   ];
 }

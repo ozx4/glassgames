@@ -23,13 +23,13 @@ import { devices as hostDevices, type HostOptions, people as hostPeople, realDep
 import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, policySources, SIGN_IN, validLogin } from "./host_core.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
-import { firstLine, openCommand } from "./host_run.ts";
+import { firstLine, openCommand, type Run as HostRun } from "./host_run.ts";
 import { restrictToUser } from "./private.ts";
 import { winTool } from "./winsys.ts";
 import { CONTAINER, gameOf, parseInspect } from "./host_core.ts";
 import { makeShared } from "./shared_repo.ts";
 import { needsStandUp, starterFiles } from "./stage.ts";
-import { files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
+import { bridgePort, files as hostFiles, hostDir, readState, writePrivate } from "./host_state.ts";
 import { starterConfig } from "./init.ts";
 import { HUB_ROOT, defaultConfig, packaged, selfArgv } from "./self.ts";
 import { realSetupRun, type SetupRun } from "./setup_run.ts";
@@ -131,10 +131,20 @@ export const stateFilePath = (env: NodeJS.ProcessEnv = process.env, home = os.ho
   return path.join(base, "glassgames", "setup.json");
 };
 
+/** A Run for setup in which `docker` goes to the host's engine-aware Run and every other program to the setup one. */
+export function routeDocker(host: () => HostRun, other: SetupRun): SetupRun {
+  return (cmd, args, o) => (cmd === "docker" ? host()(cmd, args, o) : other(cmd, args, o));
+}
+
 export function realDeps(): SetupDeps {
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  // docker goes through the host's engine-aware Run (the studio's own engine or the recorded Docker context), never the
+  // PATH's docker in whatever context the person has selected: setup asks the same engine the studio runs on.
+  let hostRun: HostRun | undefined;
+  const run = routeDocker(() => (hostRun ??= realHostDeps().run), realSetupRun);
+  const port = (): number => bridgePort(process.env, hostDir());
   return {
-    run: realSetupRun,
+    run,
     out: (l) => console.log(l),
     err: (l) => console.error(l),
     tty,
@@ -154,7 +164,7 @@ export function realDeps(): SetupDeps {
     stateFile: stateFilePath(),
     settingsFile: settingsPath(),
     ggd: packaged ? process.execPath : path.join(HUB_ROOT, "bin", "ggd"),
-    service: { ensure: (t) => ensureService({ ...t, port: 8791 }), probe: () => probe({ port: 8791 }) },
+    service: { ensure: (t) => ensureService({ ...t, port: port() }), probe: () => probe({ port: port() }) },
     contextHash: () => realHostDeps().context.hash(),
     host: {
       up: (o, io) => hostUp(o, { ...realHostDeps(), out: io.out, tty: io.tty }),

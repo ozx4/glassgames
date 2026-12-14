@@ -51,7 +51,7 @@ unprivileged user (the **builder**).
 
 ## What you need
 
-- A computer that stays on while the team works: a Mac, Linux or Windows PC. A Mac needs nothing else for the container:
+- A computer that stays on while the team works: a Mac, Linux or Windows PC. A Mac needs nothing else for the container (macOS 13 or newer):
   GlassGames sets up its own free container engine (see [The container engine](#the-container-engine)), with no Docker
   Desktop, no Homebrew and no admin rights. Linux uses Docker Engine; Windows is covered below.
 - A Tailscale account. The studio's machine signs in with a link you approve in your browser; an auth key is optional.
@@ -266,15 +266,27 @@ How the managed engine behaves:
   `~/.ssh/config`.
 - **Pinned downloads.** Colima, Lima and the docker CLI are fetched once from their projects' release pages; each file
   is checked against a SHA-256 pinned in `src/tools.ts` before anything is unpacked.
-- **Folders the VM shares.** The VM sees your home folder read-only, plus any folder the studio binds that lies outside
-  it (a config home or data folder elsewhere, a mirror on another volume): `ggd host up` adds those to the VM's mounts
-  and restarts the engine if it was started without one. A folder the VM can't see would show up empty inside the
-  container, so `up` (and the service, when it makes the container again) checks every bound path inside the VM and stops
-  with a message instead. A folder too broad to share (`/`, `/Users`) is refused.
+- **Folders the VM shares.** Only the folders the studio's container binds, read-only: the host state folder
+  (`~/.config/glassgames/host`, with the generated config and any auth key), the bridge's data folder (the token) and the
+  repo mirror, wherever they are. The VM runs your co-devs' build commands, so it does not see the rest of your home
+  folder (`~/.ssh`, `~/.aws` and the like are not in it). If the VM was started sharing different folders (a new
+  place for the mirror, say), `ggd host up` restarts it with the right ones. A folder the VM can't see would show up
+  empty inside the container, so `up` (and the service, when it makes the container again) checks every bound path
+  inside the VM and stops with a message instead. A single file whose folder would share a whole volume or your home
+  folder, and a folder too broad to share (`/`, `/Users`), are refused: keep the studio's files in a folder of their own.
+- **One start at a time.** Starting, stopping and deleting the VM take a lock shared by `ggd host up`, the service and a
+  second `ggd`; `up` also switches the service's supervisor off while it works and back on after. A `colima start` that
+  hangs is ended after 15 minutes. `ggd host down` and `ggd host remove` stop the VM (it holds 4 to 6 GiB while it runs);
+  `up` starts it again.
+- **Same folders everywhere.** The engine's folder, the tools folder and the bridge's port the host was made with are
+  kept in the host state, so setup, the app, the service and its supervisor find the same VM, tools and port without any
+  environment variable (`GLASSGAMES_ENGINE_HOME`, `GLASSGAMES_TOOLS_HOME` and `GLASSGAMES_BRIDGE_PORT`, a whole number
+  from 1024 to 65535, only choose them for a new host).
 - **Resources.** Half your cores (2 to 4), 6 GiB of memory on a 16 GiB Mac or more (4 below), a 100 GiB sparse disk.
 - **Existing hosts.** A studio made before engines were recorded (0.2.x, on Docker Desktop) stays on Docker, with its
-  volumes: `ggd host up` records `docker` (and the docker context current then, so a later `docker context use` doesn't
-  move it) and starts no VM. To move a studio to the managed engine, `ggd host remove --purge` and run `ggd host up`
+  volumes: `ggd host up` records `docker` and the engine your shell points at (`DOCKER_CONTEXT`, else a local
+  `DOCKER_HOST` socket, else the docker context current then, so a later `docker context use` doesn't move it; a remote
+  `DOCKER_HOST` is refused) and starts no VM. To move a studio to the managed engine, `ggd host remove --purge` and run `ggd host up`
   again: its data and Tailscale sign-in live in the engine's volumes, so a move starts them afresh, and `--engine` on
   an existing host is refused rather than done silently.
 - **Removing it.** `ggd host remove --purge` also deletes the VM and its disk. The downloaded programs stay in

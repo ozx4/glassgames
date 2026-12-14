@@ -254,6 +254,8 @@ final class ManageModel {
 struct ManageView: View {
     @Environment(ManageModel.self) private var mm
     @Environment(SetupModel.self) private var setup
+    @Environment(UpgradeModel.self) private var um
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var joined: Bool { setup.a.side == .join }
     private var sections: [ManageModel.Section] { joined ? [.studio, .settings] : ManageModel.Section.allCases }
@@ -265,17 +267,39 @@ struct ManageView: View {
                 .frame(width: 216)
                 .zIndex(1)
             Rectangle().fill(Color.white.opacity(0.06)).frame(width: 1)
-            Group {
-                switch current {
-                case .invites: InvitesSection()
-                case .requests: RequestsSection()
-                case .people: PeopleSection()
-                case .studio: StudioSection()
-                case .settings: SettingsSection()
+            GeometryReader { g in
+                ZStack {
+                    VStack(spacing: 0) {
+                        // The key, after a purchase: at the top of the section, until it is dismissed.
+                        if let n = um.note {
+                            LicenseCard(note: n)
+                                .padding(.horizontal, 28).padding(.top, 22)
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                        }
+                        Group {
+                            switch current {
+                            case .invites: InvitesSection()
+                            case .requests: RequestsSection()
+                            case .people: PeopleSection()
+                            case .studio: StudioSection()
+                            case .settings: SettingsSection()
+                            }
+                        }
+                        .id(current)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+                    .frame(width: g.size.width, height: g.size.height, alignment: .top)
+                    // The purchase: an inset panel over the section. It closes toward the badge at the sidebar's foot.
+                    if um.panelOpen {
+                        Color.black.opacity(0.4)
+                            .transition(.opacity)
+                        PurchasePanel(size: g.size)
+                            .transition(reduceMotion ? .opacity : .asymmetric(
+                                insertion: .scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity),
+                                removal: .scale(scale: 0.04, anchor: .bottomLeading).combined(with: .opacity)))
+                    }
                 }
             }
-            .id(current)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: 936, height: 640)
         .background { SceneGround() }

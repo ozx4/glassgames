@@ -206,26 +206,52 @@ struct CheckEngine {
         check(!Membership.refreshDue(exp: exp, lastAsked: at(6.5), now: at(6)), "asked 12 hours ago: not again yet")
         check(Membership.refreshDue(exp: exp, lastAsked: at(6.5), now: at(5.4)), "asked over a day ago: due again")
 
-        // The page a purchase ends on: the configured site's origin, the right path, a Stripe session id.
+        // The checkout page's message: the site's origin, the exact shape, a Stripe session id, a known plan.
         let site = URL(string: "https://glassgames.dev")!
-        func sess(_ s: String, _ k: StoreLink.Kind = .engine) -> String? { URL(string: s).flatMap { StoreLink.session(from: $0, kind: k, origin: site) } }
-        check(sess("https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6") == "cs_test_a1B2c3D4e5F6", "the success URL gives a cs_test_ session")
-        check(sess("https://glassgames.dev/engine/thanks/?session_id=cs_live_a1B2c3D4e5F6g7H8") == "cs_live_a1B2c3D4e5F6g7H8", "the success URL gives a cs_live_ session")
-        check(sess("https://GlassGames.dev:443/engine/thanks/?x=1&session_id=cs_test_a1B2c3D4e5F6#top") == "cs_test_a1B2c3D4e5F6", "host case, the default port, other parameters and a fragment are fine")
-        check(sess("https://glassgames.dev/membership/thanks/?session_id=cs_test_a1B2c3D4e5F6", .membership) == "cs_test_a1B2c3D4e5F6", "the membership thanks page works the same way")
-        check(sess("https://glassgames.dev/membership/thanks/?session_id=cs_test_a1B2c3D4e5F6", .engine) == nil && sess("https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", .membership) == nil, "each purchase accepts only its own thanks path")
-        for bad in ["https://evil.example/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev.evil.example/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6",
-                    "https://user@glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev:8443/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6",
-                    "http://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev/other/?session_id=cs_test_a1B2c3D4e5F6",
-                    "https://glassgames.dev/engine/thanks/extra?session_id=cs_test_a1B2c3D4e5F6", "https://glassgames.dev/engine/?session_id=cs_test_a1B2c3D4e5F6",
-                    "https://glassgames.dev/engine/thanks/", "https://glassgames.dev/engine/thanks/?session_id=", "https://glassgames.dev/engine/thanks/?session_id=cs_test_",
-                    "https://glassgames.dev/engine/thanks/?session_id=abc123456789", "https://glassgames.dev/engine/thanks/?session_id=cs_dev_a1B2c3D4e5F6",
-                    "https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2/../c3D4", "https://glassgames.dev/engine/thanks/?session_id=cs_test_short",
-                    "https://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6&session_id=cs_test_z9Y8x7W6v5U4", "https://glassgames.dev/engine/thanks/?id=cs_test_a1B2c3D4e5F6",
-                    "glassgames://glassgames.dev/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6"] {
-            check(sess(bad) == nil, "refused: \(bad)")
+        let sid = "cs_test_a1B2c3D4e5F6g7H8"
+        func msg(_ body: Any, _ scheme: String? = "https", _ host: String? = "glassgames.dev", _ port: Int? = 0, expecting: String? = nil) -> StoreLink.Complete? {
+            StoreLink.completion(body: body, frameScheme: scheme, frameHost: host, framePort: port, site: site, expecting: expecting)
         }
-        check(StoreLink.session(from: URL(string: "http://127.0.0.1:8795/engine/thanks/?session_id=cs_test_a1B2c3D4e5F6")!, kind: .engine, origin: URL(string: "http://127.0.0.1:8795")!) == "cs_test_a1B2c3D4e5F6", "a local store's own origin is accepted when it is the configured one")
+        let okBody: [String: Any] = ["event": "complete", "sessionId": sid, "plan": "engine"]
+        check(msg(okBody) == StoreLink.Complete(sessionId: sid, plan: "engine"), "the page's message is accepted from the site's origin")
+        check(msg(okBody, "https", "GlassGames.dev", 443) != nil, "the default port and the host's case don't matter")
+        check(msg(["event": "complete", "sessionId": "cs_live_a1B2c3D4e5F6g7H8", "plan": "annual"], expecting: "annual")?.plan == "annual" && msg(["event": "complete", "sessionId": sid, "plan": "monthly"])?.plan == "monthly", "a cs_live_ id and the membership plans are accepted")
+        check(msg(okBody, "https", "evil.example") == nil && msg(okBody, "https", "glassgames.dev.evil.example") == nil && msg(okBody, "https", "js.stripe.com") == nil, "a message from another origin is ignored (even Stripe's)")
+        check(msg(okBody, "http", "glassgames.dev") == nil && msg(okBody, "https", "glassgames.dev", 8443) == nil && msg(okBody, nil, nil, nil) == nil && msg(okBody, "file", "glassgames.dev") == nil, "another scheme or port, or no origin, is ignored")
+        check(msg(["event": "complete", "plan": "engine"]) == nil && msg(["event": "complete", "sessionId": "", "plan": "engine"]) == nil && msg(["event": "complete", "sessionId": 42, "plan": "engine"]) == nil, "a missing, empty or non-text sessionId is refused")
+        for bad in ["abc", "cs_test_", "cs_test_short", "cs_dev_a1B2c3D4e5F6", "cs_test_a1B2/../c3D4", "cs_test_a1B2c3D4 e5F6", "xcs_test_a1B2c3D4e5F6"] {
+            check(msg(["event": "complete", "sessionId": bad, "plan": "engine"]) == nil, "a malformed sessionId is refused: \(bad)")
+        }
+        check(msg(["event": "done", "sessionId": sid, "plan": "engine"]) == nil && msg(["event": "Complete", "sessionId": sid, "plan": "engine"]) == nil && msg(["sessionId": sid, "plan": "engine"]) == nil, "an unknown or missing event is refused")
+        check(msg(["event": "complete", "sessionId": sid, "plan": "lifetime"]) == nil && msg(["event": "complete", "sessionId": sid]) == nil, "an unknown or missing plan is refused")
+        check(msg(okBody, expecting: "annual") == nil, "a plan other than the one the app asked the page for is refused")
+        check(msg(["event": "complete", "sessionId": sid, "plan": "engine", "extra": "x"]) == nil, "a message with an extra key is refused")
+        check(msg("complete") == nil && msg([okBody]) == nil && msg(NSNull()) == nil, "a body that isn't the exact object is refused")
+        check(StoreLink.checkoutPage(plan: "annual", site: site)?.absoluteString == "https://glassgames.dev/engine/checkout/?plan=annual&embed=app" && StoreLink.checkoutPage(plan: "weekly", site: site) == nil, "the checkout page's address, for a known plan")
+
+        // Where the checkout view may go: the site and Stripe's domains; anything else is the browser's.
+        func nav(_ s: String, main: Bool = true) -> Bool { StoreLink.allowsNavigation(URL(string: s)!, site: site, mainFrame: main) }
+        check(nav("https://glassgames.dev/engine/checkout/?plan=engine&embed=app") && nav("https://js.stripe.com/v3/") && nav("https://checkout.stripe.com/c/pay/x") && nav("https://hooks.stripe.com/3d_secure/x") && nav("https://m.stripe.network/inner.html", main: false) && nav("https://stripe.com/privacy"), "the site and Stripe's domains are allowed")
+        check(!nav("https://evil.example/") && !nav("https://stripe.com.evil.example/") && !nav("https://notstripe.com/") && !nav("https://evilstripe.network/") && !nav("http://js.stripe.com/") && !nav("https://user@js.stripe.com/") && !nav("https://glassgames.dev.evil.example/") && !nav("https://glassgames.dev:8443/"), "other hosts, look-alikes, plain http for Stripe, userinfo and another port are refused")
+        check(nav("about:blank") && nav("blob:https://js.stripe.com/abc", main: false) && !nav("blob:https://js.stripe.com/abc") && !nav("data:text/html,hi") && nav("data:text/html,hi", main: false) && !nav("javascript:alert(1)") && !nav("file:///etc/passwd") && !nav("glassgames://engine/unlock?license=x"), "about:blank, and blob: or data: only inside the page; scripts, files and app links never")
+        check(StoreLink.allowsNavigation(URL(string: "http://127.0.0.1:4334/engine/checkout/")!, site: URL(string: "http://127.0.0.1:4334")!, mainFrame: true), "a local site is its own origin when it is the configured one")
+
+        // A purchase that finished without its key is remembered, and asked about again.
+        let tp = Date(timeIntervalSince1970: 1_790_000_000)
+        var pend = PendingPurchases.remember([], id: sid, plan: "engine", now: tp)
+        check(pend == [PendingPurchase(id: sid, plan: "engine", since: 1_790_000_000)], "a purchase is remembered by its session id")
+        pend = PendingPurchases.remember(pend, id: sid, plan: "engine", now: tp.addingTimeInterval(60))
+        check(pend.count == 1, "the same session is remembered once")
+        check(PendingPurchases.remember(pend, id: "bad", plan: "engine", now: tp) == pend && PendingPurchases.remember(pend, id: "cs_test_zzzzzzzz9", plan: "lifetime", now: tp) == pend, "a malformed session id or an unknown plan is not remembered")
+        pend = PendingPurchases.remember(pend, id: "cs_live_Zz9Yy8Xx7Ww6", plan: "annual", now: tp.addingTimeInterval(120))
+        check(PendingPurchases.live(pend, now: tp.addingTimeInterval(3600)).count == 2, "both are still worth asking about an hour later")
+        check(PendingPurchases.live(pend, now: tp.addingTimeInterval(31 * 86_400)).isEmpty, "after 30 days they are dropped")
+        check(PendingPurchases.forget(pend, id: sid).map(\.id) == ["cs_live_Zz9Yy8Xx7Ww6"], "a purchase that got its key is forgotten")
+        var many: [PendingPurchase] = []
+        for i in 0..<9 { many = PendingPurchases.remember(many, id: "cs_test_aaaaaaa\(i)", plan: "engine", now: tp.addingTimeInterval(Double(i))) }
+        check(many.count == PendingPurchases.cap && many.last?.id == "cs_test_aaaaaaa8", "only the newest few are kept")
+        check(PendingPurchases.decode(PendingPurchases.encode(pend)) == pend && PendingPurchases.decode(nil).isEmpty && PendingPurchases.decode(Data("junk".utf8)).isEmpty, "the list saves and reads back; junk reads as empty")
+        check(PendingPurchases.keepAsking(afterStatus: 402) && PendingPurchases.keepAsking(afterStatus: 0) && PendingPurchases.keepAsking(afterStatus: 503) && !PendingPurchases.keepAsking(afterStatus: 404) && !PendingPurchases.keepAsking(afterStatus: 400), "asking again suits not-yet, an error or no answer; not an unknown session")
 
         // The pill's reminder: away for 7 days, never, and a snapshot that stores nothing.
         let t0 = Date(timeIntervalSince1970: 1_790_000_000)

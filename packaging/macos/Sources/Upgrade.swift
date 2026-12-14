@@ -2,17 +2,17 @@ import AppKit
 import SwiftUI
 import WebKit
 
-// GlassGames Engine and Membership: bought in the app (a Stripe Checkout page inside the sheet) or on the website, then
-// unlocked by a signed license (EngineLicense and Membership in Engine.swift). Nothing here is a terminal.
+// GlassGames Engine and Membership, bought inside the Manage window: an inset panel over the current section holds the
+// plans, then the site's checkout page (Stripe Embedded Checkout) in a web view. When the page says the payment is
+// complete the app fetches the license from the store itself, saves it, closes the panel and shows the key in a card at
+// the top of the section. EngineLicense and Membership in Engine.swift check the signatures; the store also emails the key.
 //
-// The store's contract (the engine's; the membership's has the same shape under /api/membership):
-//   POST {store}/api/engine/checkout {"from":"app"}            -> {"url": ...}, the Checkout page
-//   POST {store}/api/membership/checkout {"plan":..,"from":"app"}
-//   GET  {store}/api/engine/license?session_id=cs_...          -> {"license": "gge1...."}, 402 until paid
-//   GET  {store}/api/membership/license?session_id=cs_...      -> {"license": "ggm1....", "plan", "expires"}
-//   POST {store}/api/membership/refresh {"license": ...}        -> a fresh license, or 402 when the membership ended
-// The Checkout page ends on the site's /engine/thanks/ or /membership/thanks/ with session_id=cs_...; the sheet's web
-// view cancels that navigation and fetches the license itself (StoreLink.session).
+// The page: {SITE}/engine/checkout/?plan=engine|monthly|annual&embed=app. On completion it posts
+//   window.webkit.messageHandlers.glassgames.postMessage({event:"complete", sessionId:"cs_...", plan:"..."})
+// The store: GET {store}/api/engine/license?session_id=... -> {"license": "gge1...."}
+//            GET {store}/api/membership/license?session_id=... -> {"license": "ggm1....", "plan", "expires"}
+//            POST {store}/api/membership/refresh {"license": ...} -> a fresh license, or 402 when it ended
+// Both licenses answer 402 until the payment has cleared.
 
 enum Plan: String, CaseIterable, Identifiable {
     case engine, monthly, annual
@@ -21,11 +21,20 @@ enum Plan: String, CaseIterable, Identifiable {
     var isMembership: Bool { self != .engine }
 }
 
+/// The key, shown in a card at the top of the section after a purchase.
+struct LicenseNote: Equatable {
+    var plan: Plan
+    var key: String
+    /// A membership's plan name and its renewal date.
+    var memberPlan: String?
+    var ends: Date?
+}
+
 @MainActor @Observable
 final class UpgradeModel {
     static let shared = UpgradeModel()
 
-    enum Stage: Equatable { case offer, starting, paying(URL), confirming }
+    enum Stage: Equatable { case offer, paying, finishing }
 
     /// What this Mac has unlocked.
     var engine: EngineLicense.Payload?
@@ -36,7 +45,8 @@ final class UpgradeModel {
     var stopping = false
 
     var plan: Plan = .engine
-    var showSheet = false
+    /// The purchase panel over the section: plans, then the checkout page, then "Finishing…".
+    var panelOpen = false
     var stage: Stage = .offer
     var pitchOpen = false
     /// Demo only: the pill shows whatever the saved choice says.
@@ -50,14 +60,24 @@ final class UpgradeModel {
     var hint: String?
     /// Counts up when something outside the window (the unlock link) wants the app in front.
     var surface = 0
-    /// The animation playing now, for the engine or for the membership.
+    /// The animation playing in the badge now.
     var unlocking: Plan?
     var unlockFrozen: Double?
-    private var pendingSession: (id: String, plan: Plan)?
+    /// The key card at the top of the section.
+    var note: LicenseNote?
 
     let fake = Env.process["GG_FAKE"] == "1"
+    private var syncing = false
+    private static let pendingKey = "purchase.pending"
 
     var engineUnlocked: Bool { engine != nil || member != nil }
+
+    var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    /// A spring (a fade with Reduce Motion) for the panel and the card.
+    func animate(_ body: () -> Void) {
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(duration: 0.6, bounce: 0.16), body)
+    }
 
     init() {
         if fake, let s = Env.process["GG_ENGINE"] {
@@ -67,8 +87,9 @@ final class UpgradeModel {
         }
     }
 
-    // MARK: Demo states (GG_FAKE=1 GG_STEP=manage GG_ENGINE=pill|pitch|sheet|plans|checkout|unlocking|unlocked|member|ended)
+    // MARK: Demo states (GG_FAKE=1 GG_STEP=manage GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended)
 
+    static let sampleKey = "gge1.eyJ2IjoxLCJwcm9kdWN0IjoiZ2xhc3NnYW1lcy1lbmdpbmUiLCJza3UiOiJlbmdpbmUiLCJwdXJjaGFzZSI6IjlmM2ExYzdlNTJiMDRkNjgiLCJpYXQiOjE3OTY5MDAwMDB9.c2FtcGxlLXNpZ25hdHVyZS1mb3Itc2NyZWVuc2hvdHMtb25seQ"
     private static let sampleEngine = EngineLicense.Payload(v: 1, product: "glassgames-engine", sku: "engine", purchase: "9f3a1c7e52b04d68", iat: 1_796_900_000)
     private static func sampleMember(_ plan: String, exp: Int) -> Membership.Payload {
         Membership.Payload(v: 1, product: "glassgames-membership", plan: plan, member: "4be07a19c3d85f26", iat: exp - 365 * 86_400, exp: exp)
@@ -78,10 +99,20 @@ final class UpgradeModel {
         switch state {
         case "pill": forcePill = true
         case "pitch": forcePill = true; pitchOpen = true
-        case "sheet": showSheet = true
-        case "plans": showSheet = true; plan = .annual
-        case "checkout": showSheet = true; stage = .paying(URL(string: "https://checkout.stripe.com/c/pay/cs_test_sample")!)
-        case "unlocking": engine = Self.sampleEngine; unlocking = .engine; unlockFrozen = 0.78
+        case "panel": panelOpen = true
+        case "plans": panelOpen = true; plan = .annual
+        case "paying": panelOpen = true; stage = .paying; forcePill = true
+        case "finishing": panelOpen = true; stage = .finishing; forcePill = true
+        case "done":
+            if Env.process["GG_PLAN"] == "annual" {
+                let m = Self.sampleMember("annual", exp: 1_828_436_000)
+                member = m
+                note = LicenseNote(plan: .annual, key: Self.sampleKey.replacingOccurrences(of: "gge1.", with: "ggm1."), memberPlan: "Annual", ends: m.ends)
+            } else {
+                engine = Self.sampleEngine
+                note = LicenseNote(plan: .engine, key: Self.sampleKey)
+            }
+        case "unlocking": engine = Self.sampleEngine; unlocking = .engine; unlockFrozen = 0.7
         case "unlocked": engine = Self.sampleEngine
         case "member": member = Self.sampleMember("annual", exp: 1_828_436_000)
         case "ended": ended = Self.sampleMember("monthly", exp: 1_796_000_000)
@@ -90,14 +121,14 @@ final class UpgradeModel {
         badgePopover = Env.process["GG_POPOVER"] == "1"
         // GG_PASTE=1 opens "I have a license" with a sample, and says it doesn't check out.
         if Env.process["GG_PASTE"] == "1" {
-            showSheet = true
+            panelOpen = true
             showPaste = true
             paste = "gge1.eyJ2IjoxLCJwcm9kdWN0IjoiZ2xhc3NnYW1lcy1lbmdpbmUifQ.c2FtcGxl"
             error = EngineLicense.Failure.invalid.message
         }
         if Env.process["GG_ERROR"] == "1" {
-            showSheet = true
-            error = "Couldn't reach the store: the connection was refused"
+            panelOpen = true
+            error = "The payment page didn't load: the connection was refused"
         }
     }
 
@@ -114,34 +145,76 @@ final class UpgradeModel {
         pitchOpen = false
     }
 
-    // MARK: Opening the sheet
+    // MARK: The panel
 
     func open(_ p: Plan) {
         plan = p
         error = nil
         stage = .offer
-        showSheet = true
+        animate { panelOpen = true }
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func closeSheet() {
-        showSheet = false
-        stage = .offer
+    func closePanel() {
         error = nil
+        animate { panelOpen = false }
+        Task {
+            try? await Task.sleep(for: .seconds(0.7))
+            if !panelOpen { stage = .offer }
+        }
+    }
+
+    /// "Continue to payment": the panel grows into the checkout page.
+    func proceed() {
+        error = nil
+        animate { stage = .paying }
+    }
+
+    /// The page said the payment is complete: finish up here, and close the panel with the key on screen.
+    func completed(_ c: StoreLink.Complete) async {
+        guard stage == .paying, let p = Plan(rawValue: c.plan) else { return }
+        pending(add: c.sessionId, plan: p)
+        withAnimation(.easeOut(duration: 0.2)) { stage = .finishing }
+        do {
+            let license = try await Self.fetchLicense(session: c.sessionId, kind: p.kind)
+            if unlock(license) {
+                pending(remove: c.sessionId)
+            } else {
+                stage = .offer
+            }
+        } catch {
+            // Paid, but no key yet (a dropped network, a slow store): the session is kept and asked about again quietly.
+            keyPending(Self.plain(error))
+        }
+    }
+
+    private func keyPending(_ why: String) {
+        self.error = "Your payment went through, but the key isn't here yet (\(why)). We'll keep trying, and we've emailed it to you."
+    }
+
+    func checkoutFailed(_ why: String) {
+        guard stage == .paying else { return }
+        animate { stage = .offer }
+        error = "The payment page didn't load: \(why)"
     }
 
     // MARK: Stored licenses
 
-    /// On launch: read the saved licenses and check them again.
-    func loadStored() {
-        if let text = EngineLicense.stored() {
-            do { engine = try EngineLicense.verify(text) } catch let f as EngineLicense.Failure {
-                error = f == .noKey ? f.message : "The saved license doesn't check out."
-            } catch {}
-        }
+    /// Reads the saved licenses and checks them again (the app's first look, and again whenever it comes forward).
+    func reload() {
+        engine = nil
+        if let text = EngineLicense.stored(), let key = EngineLicense.publicKey(), let p = EngineLicense.verify(text, key: key) { engine = p }
+        member = nil
+        ended = nil
         if let text = EngineLicense.stored(at: Membership.file), let key = EngineLicense.publicKey() {
             if let p = Membership.verify(text, key: key) { member = p } else if let p = Membership.read(text, key: key) { ended = p }
         }
+    }
+
+    func loadStored() {
+        reload()
+        if EngineLicense.stored() != nil, EngineLicense.publicKey() == nil { error = EngineLicense.Failure.noKey.message }
+        else if EngineLicense.stored() != nil, engine == nil { error = "The saved license doesn't check out." }
     }
 
     /// Checks a license (an engine's or a membership's), saves it if it is good, and shows the result. A license that
@@ -160,12 +233,12 @@ final class UpgradeModel {
                 member = p
                 ended = nil
                 stopping = false
-                celebrate(.annual)
+                celebrate(.init(plan: Plan(rawValue: p.plan) ?? .annual, key: t, memberPlan: p.plan == "annual" ? "Annual" : "Monthly", ends: p.ends))
             } else {
                 let p = try EngineLicense.verify(t)
                 try EngineLicense.save(t)
                 engine = p
-                celebrate(.engine)
+                celebrate(.init(plan: .engine, key: t))
             }
             return true
         } catch let f as EngineLicense.Failure {
@@ -180,21 +253,25 @@ final class UpgradeModel {
 
     private enum Failure: Error { case over }
 
-    private func celebrate(_ p: Plan) {
+    /// The panel closes (the badge plays its animation), then the key card opens at the top of the section.
+    private func celebrate(_ n: LicenseNote) {
         error = nil
         paste = ""
         showPaste = false
-        showSheet = false
         stage = .offer
-        pendingSession = nil
-        unlocking = p
+        unlocking = n.plan
+        animate { panelOpen = false }
         Task {
-            try? await Task.sleep(for: .seconds(1.9))
+            try? await Task.sleep(for: .seconds(0.55))
+            animate { note = n }
+            try? await Task.sleep(for: .seconds(1.4))
             unlocking = nil
         }
     }
 
-    /// The unlock link: only the exact scheme, host and path act; anything else is dropped without a word.
+    func dismissNote() { animate { note = nil } }
+
+    /// The unlock link (the email's, or the site's): only the exact scheme, host and path act.
     func handle(_ url: URL) {
         guard let license = EngineLicense.license(fromUnlock: url) else { return }
         unlock(license)
@@ -214,55 +291,37 @@ final class UpgradeModel {
         stopping = false
     }
 
-    // MARK: Paying
+    // MARK: Purchases waiting on their key
 
-    var payTitle: String {
-        switch stage {
-        case .starting: "Opening…"
-        case .confirming: "Confirming…"
-        default: pendingSession == nil ? "Pay with Stripe" : "Check my purchase"
+    private func pending(add id: String, plan: Plan) {
+        guard !fake else { return }
+        let d = UserDefaults.standard
+        d.set(PendingPurchases.encode(PendingPurchases.remember(PendingPurchases.decode(d.data(forKey: Self.pendingKey)), id: id, plan: plan.rawValue)), forKey: Self.pendingKey)
+    }
+
+    private func pending(remove id: String) {
+        guard !fake else { return }
+        let d = UserDefaults.standard
+        d.set(PendingPurchases.encode(PendingPurchases.forget(PendingPurchases.decode(d.data(forKey: Self.pendingKey)), id: id)), forKey: Self.pendingKey)
+    }
+
+    /// Asks again about each purchase that finished without its key, quietly; the card opens when one works.
+    func retryPending() async {
+        guard !fake else { return }
+        let d = UserDefaults.standard
+        let list = PendingPurchases.live(PendingPurchases.decode(d.data(forKey: Self.pendingKey)))
+        d.set(PendingPurchases.encode(list), forKey: Self.pendingKey)
+        for item in list {
+            guard let p = Plan(rawValue: item.plan) else { continue }
+            do {
+                let license = try await Self.fetchLicense(session: item.id, kind: p.kind, wait: 1)
+                if unlock(license) { pending(remove: item.id) }
+            } catch let e as StoreError {
+                if !PendingPurchases.keepAsking(afterStatus: e.status) { pending(remove: item.id) }
+            } catch {}
         }
-    }
-
-    var payEnabled: Bool { stage == .offer }
-
-    func pay() async {
-        error = nil
-        if let s = pendingSession { await confirm(s.id, s.plan); return }
-        if fake { stage = .paying(URL(string: "https://checkout.stripe.com/c/pay/cs_test_sample")!); return }
-        stage = .starting
-        let chosen = plan
-        do {
-            stage = .paying(try await Self.checkout(chosen))
-        } catch {
-            stage = .offer
-            self.error = "Couldn't reach the store: \(Self.plain(error))"
-        }
-    }
-
-    /// The Checkout page reached the thanks page: fetch the license, then unlock.
-    func paid(session id: String) async {
-        guard case .paying = stage else { return }
-        await confirm(id, plan)
-    }
-
-    func checkoutFailed(_ why: String) {
-        guard case .paying = stage else { return }
-        stage = .offer
-        error = why
-    }
-
-    private func confirm(_ id: String, _ p: Plan) async {
-        stage = .confirming
-        pendingSession = (id, p)
-        do {
-            let license = try await Self.fetchLicense(session: id, kind: p.kind)
-            stage = .offer
-            if !unlock(license) { stage = .offer }
-        } catch {
-            stage = .offer
-            self.error = "Your payment went through, but the license isn't ready: \(Self.plain(error)). Try again in a minute, or paste the license from your receipt."
-        }
+        // A quiet retry's failures aren't shown.
+        if !panelOpen { error = nil }
     }
 
     // MARK: The store
@@ -272,66 +331,62 @@ final class UpgradeModel {
         return e.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines).lowercasedFirst
     }
 
-    struct StoreError: Error { var text: String }
-
-    static func checkout(_ plan: Plan) async throws -> URL {
-        var req = URLRequest(url: EngineLicense.storeURL.appendingPathComponent(plan.kind.checkoutPath), timeoutInterval: 20)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = Data((plan.isMembership ? #"{"plan":"\#(plan.rawValue)","from":"app"}"# : #"{"from":"app"}"#).utf8)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else { throw StoreError(text: "the store answered \(code)") }
-        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let s = o["url"] as? String, let u = URL(string: s) else {
-            throw StoreError(text: "the store's answer had no checkout page")
-        }
-        return try checkoutPage(u)
+    struct StoreError: Error {
+        var text: String
+        /// The store's HTTP status, or 0 when it didn't answer.
+        var status = 0
     }
 
-    /// The page to show must be a secure web page (a local store, in development, may send a local one).
-    static func checkoutPage(_ u: URL) throws -> URL {
-        let local = ["127.0.0.1", "localhost"].contains(u.host ?? "")
-        guard u.host != nil, u.scheme == "https" || (u.scheme == "http" && local) else {
-            throw StoreError(text: "the store sent a page this app won't open")
-        }
-        return u
-    }
-
-    /// The license for a paid session. The store answers 402 until the payment has cleared: asks again for about 20 s.
-    static func fetchLicense(session id: String, kind: StoreLink.Kind, wait: TimeInterval = 20) async throws -> String {
+    /// The license for a paid session. It is ready on the first call almost always; on 402 this asks again every
+    /// 250 ms for up to `wait` seconds.
+    static func fetchLicense(session id: String, kind: StoreLink.Kind, wait: TimeInterval = 5) async throws -> String {
         guard StoreLink.isSession(id), var c = URLComponents(url: EngineLicense.storeURL.appendingPathComponent(kind.licensePath), resolvingAgainstBaseURL: false) else {
-            throw StoreError(text: "the purchase id looks wrong")
+            throw StoreError(text: "the purchase id looks wrong", status: 400)
         }
         c.queryItems = [URLQueryItem(name: "session_id", value: id)]
         let deadline = Date().addingTimeInterval(wait)
         while true {
-            var req = URLRequest(url: c.url!, timeoutInterval: 15)
+            var req = URLRequest(url: c.url!, timeoutInterval: 10)
             req.httpMethod = "GET"
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let data: Data, resp: URLResponse
+            do { (data, resp) = try await URLSession.shared.data(for: req) } catch {
+                throw StoreError(text: "the store didn't answer", status: 0)
+            }
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if code == 200 {
                 if let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let l = o["license"] as? String, !l.isEmpty { return l }
-                throw StoreError(text: "the store's answer had no license")
+                throw StoreError(text: "the store's answer had no license", status: 200)
             }
-            guard code == 402 else { throw StoreError(text: "the store answered \(code)") }
-            guard Date() < deadline else { throw StoreError(text: "the payment hasn't cleared yet") }
-            try await Task.sleep(for: .seconds(1.5))
+            guard code == 402 else { throw StoreError(text: "the store answered \(code)", status: code) }
+            guard Date() < deadline else { throw StoreError(text: "the payment hasn't cleared yet", status: 402) }
+            try await Task.sleep(for: .milliseconds(250))
         }
     }
 
-    // MARK: Keeping a membership fresh
+    // MARK: Staying in sync
 
-    private static let askedKey = "membership.lastAsked"
+    /// On launch, and whenever the app becomes active: the saved licenses are checked again, a membership near its end is
+    /// renewed, and a purchase still waiting on its key is asked about. At most one runs at a time.
+    func sync() async {
+        guard !fake, !syncing else { return }
+        syncing = true
+        defer { syncing = false }
+        reload()
+        await refreshMembership()
+        await retryPending()
+    }
 
-    /// On launch and then hourly: a membership past its end shows as ended; one near its end (or past it) is renewed
-    /// from the store, asking at most once a day.
+    /// And once an hour while the app is open.
     func maintain() async {
         guard !fake else { return }
+        await sync()
         while !Task.isCancelled {
-            await refreshMembership()
             try? await Task.sleep(for: .seconds(3600))
+            await sync()
         }
     }
+
+    private static let askedKey = "membership.lastAsked"
 
     func refreshMembership() async {
         let now = Date()
@@ -566,7 +621,12 @@ private struct FootBadge: View {
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
         Button { um.badgePopover.toggle() } label: {
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(ended ? GG.amber : GG.gold)
+                Group {
+                    if um.unlocking != nil, !ended { UnlockFlip() } else {
+                        Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(ended ? GG.amber : GG.gold)
+                    }
+                }
+                .frame(width: 22, height: 22)
                 (ended ? Text("Membership ended").foregroundStyle(GG.ink2) : twoTone("GlassGames ", accent))
                     .font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
@@ -580,6 +640,7 @@ private struct FootBadge: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .overlay { if um.unlocking != nil, !ended { UnlockRing() } }
         .popover(isPresented: Binding(get: { um.badgePopover && !Snapshot.active }, set: { um.badgePopover = $0 }), arrowEdge: .top) {
             BadgeStatus().background(Color(hex: 0x17171a))
         }
@@ -638,11 +699,69 @@ private struct BadgeStatus: View {
     }
 }
 
-// MARK: - The sheet
+// MARK: - The purchase panel
 
-/// "Buy GlassGames Engine" / "Upgrade to GlassGames Membership": plan cards, what the engine gives, "I have a license",
-/// and Cancel and "Pay with Stripe" along the foot. Payment runs in a web view inside it.
-struct EngineSheet: View {
+/// An inset raised panel over the current section (the sidebar stays): the plans, then, after "Continue to payment", the
+/// site's checkout page in a web view, then "Finishing…". It grows from one to the next and closes toward the badge.
+struct PurchasePanel: View {
+    @Environment(UpgradeModel.self) private var um
+    var size: CGSize
+
+    private var paying: Bool { um.stage != .offer }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let full = CGSize(width: size.width - 36, height: size.height - 36)
+        Group {
+            switch um.stage {
+            case .offer: Offer()
+            case .paying: Paying()
+            case .finishing: Finishing()
+            }
+        }
+        .frame(width: paying ? full.width : min(600, full.width), height: paying ? full.height : min(full.height, 560), alignment: .top)
+        .background { shape.fill(Color(hex: 0x17171a)) }
+        .overlay { shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(0.13), Color.white.opacity(0.05)], startPoint: .top, endPoint: .bottom)) }
+        .clipShape(shape)
+        .shadow(color: .black.opacity(0.55), radius: 26, y: 14)
+        .frame(width: size.width, height: size.height)
+        .task { await um.loadHint() }
+    }
+}
+
+private struct PanelTitle: View {
+    @Environment(UpgradeModel.self) private var um
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                um.plan.isMembership ? twoTone("Upgrade to GlassGames ", "Membership") : twoTone("Buy GlassGames ", "Engine")
+            }
+            .font(.system(size: 22, weight: .semibold))
+            Text(um.plan.isMembership
+                 ? "Everything in the engine, and every premium pack as it arrives, for as long as you are a member."
+                 : "A real game engine for teams that build with coding agents: your agent drives it, start to finish.")
+                .font(.system(size: 13)).foregroundStyle(GG.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct PanelError: View {
+    @Environment(UpgradeModel.self) private var um
+
+    var body: some View {
+        if let e = um.error {
+            Label(e, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12.5)).foregroundStyle(GG.amber)
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        } else if let h = um.hint {
+            Text(h).font(.system(size: 11.5)).foregroundStyle(GG.ink3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct Offer: View {
     @Environment(UpgradeModel.self) private var um
 
     private let points: [(String, String)] = [
@@ -657,113 +776,162 @@ struct EngineSheet: View {
     var body: some View {
         @Bindable var um = um
         VStack(alignment: .leading, spacing: 0) {
-            Group {
-                um.plan.isMembership ? twoTone("Upgrade to GlassGames ", "Membership") : twoTone("Buy GlassGames ", "Engine")
+            PanelTitle().padding(.horizontal, 28).padding(.top, 26)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(spacing: 8) { ForEach(plans) { PlanCard(plan: $0) } }
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(points, id: \.1) { p in
+                            HStack(spacing: 10) {
+                                Image(systemName: p.0).font(.system(size: 12, weight: .medium)).frame(width: 18).foregroundStyle(GG.sage)
+                                Text(p.1).font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+                            }
+                        }
+                    }
+                    .padding(.leading, 2)
+                    LicenseDisclosure(open: $um.showPaste) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("gge1.… or ggm1.…", text: $um.paste, axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .font(GG.mono).foregroundStyle(GG.sage)
+                                .lineLimit(2...4)
+                                .padding(10).well(radius: 10)
+                            HStack {
+                                Button("Unlock") { um.unlock(um.paste) }
+                                    .buttonStyle(GraphiteKey())
+                                    .disabled(um.paste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                Spacer()
+                            }
+                        }
+                        .padding(.top, 10)
+                    }
+                }
+                .padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 8)
             }
-            .font(.system(size: 22, weight: .semibold))
-            Text(um.plan.isMembership
-                 ? "Everything in the engine, and every premium pack as it arrives, for as long as you are a member."
-                 : "A real game engine for teams that build with coding agents: your agent drives it, start to finish.")
-                .font(.system(size: 13)).foregroundStyle(GG.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
-
-            Group {
-                switch um.stage {
-                case .paying(let url): checkout(url)
-                case .confirming: confirming
-                default: offer
+            VStack(alignment: .leading, spacing: 12) {
+                PanelError()
+                Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+                HStack {
+                    Button("Cancel") { um.closePanel() }.buttonStyle(GraphiteKey()).keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("Continue to payment") { um.proceed() }.buttonStyle(SilverKey())
                 }
             }
-            .padding(.top, 16)
+            .padding(.horizontal, 28).padding(.top, 8).padding(.bottom, 22)
+        }
+    }
+}
 
-            if let e = um.error {
-                Label(e, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12.5)).foregroundStyle(GG.amber)
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 12)
-            }
-            if let h = um.hint, um.error == nil {
-                Text(h).font(.system(size: 11.5)).foregroundStyle(GG.ink3).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
-            }
+/// The header of the checkout: the plan and its price, and an × that cancels.
+private struct Paying: View {
+    @Environment(UpgradeModel.self) private var um
 
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1).padding(.top, 16)
-            HStack {
-                Button("Cancel") { um.closeSheet() }.buttonStyle(GraphiteKey()).keyboardShortcut(.cancelAction)
+    private var line: String {
+        switch um.plan { case .engine: "$5, once"; case .monthly: "$20 a month"; case .annual: "$15 a month, billed $180 a year" }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                (um.plan.isMembership ? twoTone("GlassGames ", "Membership") : twoTone("GlassGames ", "Engine")).font(.system(size: 14, weight: .semibold))
+                Text(line).font(.system(size: 12.5)).foregroundStyle(GG.ink2)
                 Spacer()
-                Button(um.payTitle) { Task { await um.pay() } }
-                    .buttonStyle(SilverKey()).disabled(!um.payEnabled)
-            }
-            .padding(.top, 14)
-        }
-        .padding(.horizontal, 28).padding(.top, 26).padding(.bottom, 22)
-        .frame(width: 540, alignment: .topLeading)
-        .fixedSize(horizontal: false, vertical: true)
-        .preferredColorScheme(.dark)
-        .tint(GG.sage)
-        .task { await um.loadHint() }
-    }
-
-    private var offer: some View {
-        @Bindable var um = um
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(spacing: 8) {
-                ForEach(plans) { p in PlanCard(plan: p) }
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                ForEach(points, id: \.1) { p in
-                    HStack(spacing: 10) {
-                        Image(systemName: p.0).font(.system(size: 12, weight: .medium)).frame(width: 18).foregroundStyle(GG.sage)
-                        Text(p.1).font(.system(size: 12.5)).foregroundStyle(GG.ink2)
-                    }
+                Button { um.closePanel() } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(GG.ink2)
+                        .frame(width: 28, height: 28).background(Circle().fill(Color.white.opacity(0.07))).contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Cancel the purchase")
             }
-            .padding(.leading, 2)
-            LicenseDisclosure(open: $um.showPaste) {
-                VStack(alignment: .leading, spacing: 10) {
-                    TextField("gge1.… or ggm1.…", text: $um.paste, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(GG.mono).foregroundStyle(GG.sage)
-                        .lineLimit(2...4)
-                        .padding(10).well(radius: 10)
-                    HStack {
-                        Button("Unlock") { um.unlock(um.paste) }
-                            .buttonStyle(GraphiteKey())
-                            .disabled(um.paste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Spacer()
+            .padding(.horizontal, 20).frame(height: 52)
+            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+            Group {
+                if Snapshot.active {
+                    // A picture loads nothing from the network: a placeholder stands where the page would be.
+                    VStack(spacing: 10) {
+                        Image(systemName: "creditcard").font(.system(size: 30, weight: .light)).foregroundStyle(GG.ink3)
+                        Text("glassgames.dev checkout loads here").font(.system(size: 13.5, weight: .medium)).foregroundStyle(GG.ink2)
+                        Text("Stripe Embedded Checkout, inside this panel.").font(.system(size: 12)).foregroundStyle(GG.ink3)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(GG.well)
+                } else if let url = StoreLink.checkoutPage(plan: um.plan.rawValue) {
+                    CheckoutWeb(url: url, plan: um.plan.rawValue) { c in Task { await um.completed(c) } } onFail: { um.checkoutFailed($0) }
+                } else {
+                    Text("The checkout page's address isn't valid.").foregroundStyle(GG.amber).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padding(.top, 10)
             }
         }
     }
+}
 
-    private func checkout(_ url: URL) -> some View {
-        Group {
-            if Snapshot.active {
-                // A picture of the sheet loads nothing from the network: a placeholder stands where the page would be.
-                VStack(spacing: 10) {
-                    Image(systemName: "creditcard").font(.system(size: 30, weight: .light)).foregroundStyle(GG.ink3)
-                    Text("Stripe Checkout loads here").font(.system(size: 13.5, weight: .medium)).foregroundStyle(GG.ink2)
-                    Text("Payment runs inside this window.").font(.system(size: 12)).foregroundStyle(GG.ink3)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { RoundedRectangle(cornerRadius: 12, style: .continuous).fill(GG.well) }
+private struct Finishing: View {
+    @Environment(UpgradeModel.self) private var um
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            if um.error == nil {
+                ProgressView().controlSize(.regular)
+                Text("Finishing…").font(.system(size: 15, weight: .medium)).foregroundStyle(GG.ink)
+                Text("Your payment went through. Getting your key.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
             } else {
-                CheckoutWeb(url: url, kind: um.plan.kind) { id in Task { await um.paid(session: id) } } onFail: { um.checkoutFailed($0) }
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Image(systemName: "checkmark.circle").font(.system(size: 30, weight: .light)).foregroundStyle(GG.sage)
+                PanelError().frame(maxWidth: 420)
+                Button("Close") { um.closePanel() }.buttonStyle(GraphiteKey()).padding(.top, 4)
             }
+            Spacer()
         }
-        .frame(height: 330)
-        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08)) }
+        .frame(maxWidth: .infinity)
     }
+}
 
-    private var confirming: some View {
-        VStack(spacing: 12) {
-            ProgressView().controlSize(.regular)
-            Text("Confirming your purchase…").font(.system(size: 13.5)).foregroundStyle(GG.ink2)
+// MARK: - The key, in the window
+
+/// The license, at the top of the section after a purchase: the key, a Copy key, and where else it went.
+struct LicenseCard: View {
+    @Environment(UpgradeModel.self) private var um
+    var note: LicenseNote
+    @State private var copied = false
+
+    var body: some View {
+        let member = note.plan.isMembership
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "checkmark.seal.fill").font(.system(size: 15)).foregroundStyle(GG.gold)
+                Text(member ? "Welcome, member" : "You're all set").font(.system(size: 16, weight: .semibold)).foregroundStyle(GG.ink)
+                if member, let p = note.memberPlan, let d = note.ends {
+                    Text("\(p) plan, renews \(d.formatted(date: .long, time: .omitted))").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+                }
+                Spacer()
+                Button { um.dismissNote() } label: {
+                    Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold)).foregroundStyle(GG.ink2)
+                        .frame(width: 24, height: 24).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+            }
+            HStack(alignment: .top, spacing: 10) {
+                Text(note.key)
+                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(GG.sage)
+                    .lineLimit(3).truncationMode(.middle).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(copied ? "Copied" : "Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(note.key, forType: .string)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+                }
+                .buttonStyle(GraphiteKey(compact: true))
+            }
+            .padding(12).well()
+            Text("We also emailed this to you.").font(.system(size: 12)).foregroundStyle(GG.ink3)
         }
-        .frame(maxWidth: .infinity).frame(height: 330)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raised(radius: 14)
+        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(GG.gold.opacity(0.5), lineWidth: 1) }
     }
 }
 
@@ -844,19 +1012,20 @@ private struct LicenseDisclosure<Content: View>: View {
 
 // MARK: - Paying, inside the app
 
-/// The Stripe Checkout page. When it navigates to the site's thanks page (the store's origin, the right path, a session
-/// id) the navigation is cancelled and the session id handed on; the license is fetched from the store, not the page.
+/// The site's checkout page (Stripe Embedded Checkout). It stays on the site and Stripe's domains; any other link opens in
+/// the default browser. The page's one message, from the site's own origin, says the payment is complete.
 private struct CheckoutWeb: NSViewRepresentable {
     var url: URL
-    var kind: StoreLink.Kind
-    var onSession: (String) -> Void
+    var plan: String
+    var onComplete: (StoreLink.Complete) -> Void
     var onFail: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(kind: kind, onSession: onSession, onFail: onFail) }
+    func makeCoordinator() -> Coordinator { Coordinator(plan: plan, onComplete: onComplete, onFail: onFail) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(context.coordinator, name: "glassgames")
         let v = WKWebView(frame: .zero, configuration: config)
         v.navigationDelegate = context.coordinator
         v.setValue(false, forKey: "drawsBackground")
@@ -866,94 +1035,109 @@ private struct CheckoutWeb: NSViewRepresentable {
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 
-    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
-        let kind: StoreLink.Kind
-        let onSession: (String) -> Void
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: "glassgames")
+    }
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let plan: String
+        let onComplete: (StoreLink.Complete) -> Void
         let onFail: (String) -> Void
         private var done = false
 
-        init(kind: StoreLink.Kind, onSession: @escaping (String) -> Void, onFail: @escaping (String) -> Void) {
-            self.kind = kind; self.onSession = onSession; self.onFail = onFail
+        init(plan: String, onComplete: @escaping (StoreLink.Complete) -> Void, onFail: @escaping (String) -> Void) {
+            self.plan = plan; self.onComplete = onComplete; self.onFail = onFail
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            let o = message.frameInfo.securityOrigin
+            guard !done, let c = StoreLink.completion(body: message.body, frameScheme: o.protocol, frameHost: o.host, framePort: o.port, expecting: plan) else { return }
+            done = true
+            onComplete(c)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if let u = navigationAction.request.url, let id = StoreLink.session(from: u, kind: kind) {
-                decisionHandler(.cancel)
-                if !done { done = true; onSession(id) }
+            guard let u = navigationAction.request.url else { decisionHandler(.cancel); return }
+            let main = navigationAction.targetFrame?.isMainFrame ?? true
+            if StoreLink.allowsNavigation(u, mainFrame: main) {
+                decisionHandler(.allow)
                 return
             }
-            // A link that wants a window of its own does not get one: this is the only page.
-            decisionHandler(navigationAction.targetFrame == nil ? .cancel : .allow)
+            decisionHandler(.cancel)
+            // A link out of the page (terms, a receipt) opens in the browser; a frame the page made on its own is refused.
+            if navigationAction.navigationType == .linkActivated, ["http", "https"].contains(u.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(u) }
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            fail(error)
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            fail(error)
-        }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }
 
         private func fail(_ error: Error) {
             let e = error as NSError
             if e.domain == NSURLErrorDomain, e.code == NSURLErrorCancelled { return }
             if e.domain == "WebKitErrorDomain", e.code == 102 { return }
-            onFail("The payment page didn't load: \(e.localizedDescription.lowercasedFirst)")
+            onFail(e.localizedDescription.prefix(1).lowercased() + e.localizedDescription.dropFirst())
         }
     }
 }
 
-// MARK: - The unlock animation
+// MARK: - The badge's own animation
 
-/// About 1.5 seconds: the GlassGames tile turns over (a flat flip) into the gold badge, a ring of light leaves it, and the name settles
-/// below. With Reduce Motion it is a plain fade.
-struct UnlockOverlay: View {
+/// About 1.5 seconds, in the badge's place and nowhere else: the GlassGames tile turns over into the gold badge and a ring of
+/// light leaves it. With Reduce Motion it is a plain fade.
+private struct UnlockFlip: View {
     @Environment(UpgradeModel.self) private var um
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var t = 0.0
-    var plan: Plan
 
     var body: some View {
         let p = um.unlockFrozen ?? t
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         ZStack {
-            Color.black.opacity(0.6 * min(1, p * 4)).ignoresSafeArea()
-            VStack(spacing: 20) {
-                ZStack {
-                    if !reduceMotion {
-                        Circle().strokeBorder(GG.gold.opacity(max(0, 0.7 - p * 0.7)), lineWidth: 3)
-                            .frame(width: 96, height: 96).scaleEffect(1 + p * 1.1)
-                    }
-                    MetalTile(symbol: "gamecontroller", size: 96)
-                        .opacity(p < 0.5 ? (reduceMotion ? 1 - p * 2 : 1) : 0)
-                        .scaleEffect(x: reduceMotion ? 1 : max(0.001, cos(min(p, 0.5) * .pi)))
-                    GoldTile(symbol: plan.isMembership ? "star.fill" : "checkmark.seal.fill", size: 96)
-                        .opacity(p >= 0.5 ? (reduceMotion ? (p - 0.5) * 2 : 1) : 0)
-                        .scaleEffect(x: reduceMotion ? 1 : max(0.001, -cos(max(p, 0.5) * .pi)))
-                }
-                .frame(width: 160, height: 160)
-                VStack(spacing: 5) {
-                    twoTone("GlassGames ", plan.isMembership ? "Member" : "Engine").font(.system(size: 24, weight: .semibold))
-                    Text(plan.isMembership ? "Welcome. Your membership is active." : "Unlocked.")
-                        .font(.system(size: 13)).foregroundStyle(GG.ink2)
-                }
-                .opacity(max(0, min(1, (p - 0.55) * 3)))
-            }
+            shape.fill(GG.silver)
+                .overlay { Image(systemName: "gamecontroller").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(hex: 0x24262b)) }
+                .opacity(p < 0.5 ? (reduceMotion ? 1 - p * 2 : 1) : 0)
+                .scaleEffect(x: reduceMotion ? 1 : max(0.001, cos(min(p, 0.5) * .pi)))
+            shape.fill(LinearGradient(colors: [Color(hex: 0xfbe3a0), GG.gold, Color(hex: 0xc4953a)], startPoint: .top, endPoint: .bottom))
+                .overlay { Image(systemName: "checkmark.seal.fill").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(hex: 0x3a2a08)) }
+                .opacity(p >= 0.5 ? (reduceMotion ? (p - 0.5) * 2 : 1) : 0)
+                .scaleEffect(x: reduceMotion ? 1 : max(0.001, -cos(max(p, 0.5) * .pi)))
         }
-        .allowsHitTesting(false)
+        .frame(width: 22, height: 22)
+        .shadow(color: GG.gold.opacity(0.5 * p), radius: 6)
         .onAppear {
             guard um.unlockFrozen == nil else { return }
-            withAnimation(reduceMotion ? .easeInOut(duration: 0.5) : .easeInOut(duration: 1.2)) { t = 1 }
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.5) : .easeInOut(duration: 1.1)) { t = 1 }
         }
+    }
+}
+
+/// A ring of light that leaves the badge as it unlocks.
+private struct UnlockRing: View {
+    @Environment(UpgradeModel.self) private var um
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var t = 0.0
+
+    var body: some View {
+        let p = um.unlockFrozen ?? t
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+            .strokeBorder(GG.gold.opacity(reduceMotion ? 0 : max(0, 0.8 - p * 0.8)), lineWidth: 2)
+            .scaleEffect(x: 1 + p * 0.12, y: 1 + p * 0.5)
+            .allowsHitTesting(false)
+            .onAppear {
+                guard um.unlockFrozen == nil else { return }
+                withAnimation(.easeOut(duration: 1.2)) { t = 1 }
+            }
     }
 }
 
 struct UpgradeCommands: Commands {
     var um: UpgradeModel
+    var model: SetupModel
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
-            Button("Buy GlassGames Engine…") { um.open(.engine) }.disabled(um.engineUnlocked)
-            Button("Upgrade to GlassGames Membership…") { um.open(.annual) }.disabled(um.member != nil)
+            Button("Buy GlassGames Engine…") { um.open(.engine) }.disabled(um.engineUnlocked || !model.home)
+            Button("Upgrade to GlassGames Membership…") { um.open(.annual) }.disabled(um.member != nil || !model.home)
         }
     }
 }

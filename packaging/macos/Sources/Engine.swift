@@ -655,6 +655,9 @@ enum EngineLicense {
     static let productionStore = "https://glassgames.dev"
     static let productionKey = ""
     static let devStore = "http://127.0.0.1:8795"
+    /// The site that hosts the checkout page (the same host as the store in production).
+    static let productionSite = "https://glassgames.dev"
+    static let devSite = "http://127.0.0.1:4334"
     static let prefix = "gge1."
     static let scheme = "glassgames", host = "engine", path = "/unlock"
 
@@ -698,6 +701,12 @@ enum EngineLicense {
     static var storeURL: URL {
         if let s = Env.process["GG_STORE_URL"], !s.isEmpty, let u = URL(string: s), u.scheme != nil, u.host != nil { return u }
         return URL(string: devStore)!
+    }
+
+    /// The site origin: GG_SITE_URL, else the development site. The checkout page's messages are accepted only from it.
+    static var siteURL: URL {
+        if let s = Env.process["GG_SITE_URL"], !s.isEmpty, let u = URL(string: s), u.scheme != nil, u.host != nil { return u }
+        return URL(string: devSite)!
     }
 
     /// The key text in use: the development override, else the one built in.
@@ -833,42 +842,111 @@ enum Membership {
     }
 }
 
-// MARK: - What the store sends back
+// MARK: - The checkout page, inside the app
 
-/// The page a purchase ends on, and what the app takes from it. The app's own checkout window watches for it and cancels
-/// the navigation: only the configured site's origin, only that path, only a Stripe session id.
+/// The purchase runs on the site's own page (`{SITE}/engine/checkout/?plan=...&embed=app`, Stripe Embedded Checkout), in a
+/// web view inside the Manage window. The page tells the app it is done with one message; everything that crosses
+/// from the page is checked here, and the license itself is always fetched from the store, never taken from the page.
 enum StoreLink {
     enum Kind {
         case engine, membership
-        var thanksPath: String { self == .engine ? "/engine/thanks" : "/membership/thanks" }
-        var checkoutPath: String { self == .engine ? "api/engine/checkout" : "api/membership/checkout" }
         var licensePath: String { self == .engine ? "api/engine/license" : "api/membership/license" }
     }
 
-    /// The Checkout session id (cs_test_… or cs_live_…) in the thanks page's address, or nil for anything else.
-    static func session(from url: URL, kind: Kind, origin: URL = EngineLicense.storeURL) -> String? {
-        guard sameOrigin(url, origin),
-              let c = URLComponents(url: url, resolvingAgainstBaseURL: false), c.user == nil, c.password == nil,
-              c.path == kind.thanksPath || c.path == kind.thanksPath + "/" else { return nil }
-        let ids = (c.queryItems ?? []).filter { $0.name == "session_id" }
-        guard ids.count == 1, let id = ids[0].value, isSession(id) else { return nil }
-        return id
-    }
+    static let plans = ["engine", "monthly", "annual"]
 
+    /// A Stripe Checkout session id: cs_test_… or cs_live_…
     static func isSession(_ s: String) -> Bool {
         guard s.hasPrefix("cs_test_") || s.hasPrefix("cs_live_"), s.utf8.count <= 200 else { return false }
         let rest = s.dropFirst(8)
         return rest.utf8.count >= 8 && rest.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x61 && $0 <= 0x7a) }
     }
 
-    private static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
-        func key(_ u: URL) -> String? {
-            guard let s = u.scheme?.lowercased(), s == "https" || s == "http", let h = u.host?.lowercased() else { return nil }
-            return "\(s)://\(h):\(u.port ?? (s == "https" ? 443 : 80))"
-        }
-        guard let x = key(a), let y = key(b) else { return false }
-        return x == y
+    /// The page's address for a plan.
+    static func checkoutPage(plan: String, site: URL = EngineLicense.siteURL) -> URL? {
+        guard plans.contains(plan), var c = URLComponents(url: site, resolvingAgainstBaseURL: false) else { return nil }
+        c.path = "/engine/checkout/"
+        c.queryItems = [URLQueryItem(name: "plan", value: plan), URLQueryItem(name: "embed", value: "app")]
+        return c.url
     }
+
+    /// Scheme, host and port as one origin (the default port filled in), or nil for anything but http(s).
+    private static func origin(scheme: String?, host: String?, port: Int?) -> String? {
+        guard let s = scheme?.lowercased(), s == "https" || s == "http", let h = host?.lowercased(), !h.isEmpty else { return nil }
+        let p = (port ?? 0) > 0 ? port! : (s == "https" ? 443 : 80)
+        return "\(s)://\(h):\(p)"
+    }
+
+    static func sameOrigin(scheme: String?, host: String?, port: Int?, as site: URL) -> Bool {
+        guard let a = origin(scheme: scheme, host: host, port: port), let b = origin(scheme: site.scheme, host: site.host, port: site.port) else { return false }
+        return a == b
+    }
+
+    struct Complete: Equatable {
+        var sessionId: String
+        var plan: String
+    }
+
+    /// The page's one message: `{event:"complete", sessionId:"cs_...", plan:"engine"|"monthly"|"annual"}`, from a frame
+    /// whose security origin is the site's. Any other origin, extra or missing key, unknown event or plan, or malformed
+    /// session id is ignored. `expecting` is the plan the app asked the page for.
+    static func completion(body: Any, frameScheme: String?, frameHost: String?, framePort: Int?, site: URL = EngineLicense.siteURL, expecting: String? = nil) -> Complete? {
+        guard sameOrigin(scheme: frameScheme, host: frameHost, port: framePort, as: site),
+              let o = body as? [String: Any], o.count == 3,
+              o["event"] as? String == "complete",
+              let id = o["sessionId"] as? String, isSession(id),
+              let plan = o["plan"] as? String, plans.contains(plan), expecting == nil || expecting == plan else { return nil }
+        return Complete(sessionId: id, plan: plan)
+    }
+
+    /// Where the checkout view may go: the site, and Stripe's own domains (a Stripe page needs js.stripe.com, hooks and
+    /// the *.stripe.network ones). Frames the page makes of itself (about:, blob:, data:) are fine inside it, never as
+    /// the page.
+    static func allowsNavigation(_ url: URL, site: URL = EngineLicense.siteURL, mainFrame: Bool) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" { return url.absoluteString == "about:blank" }
+        if scheme == "blob" || scheme == "data" { return !mainFrame }
+        guard scheme == "https" || scheme == "http" else { return false }
+        if sameOrigin(scheme: url.scheme, host: url.host, port: url.port, as: site) { return true }
+        guard scheme == "https", url.user == nil, let h = url.host?.lowercased() else { return false }
+        return ["stripe.com", "stripe.network"].contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+}
+
+// MARK: - A purchase waiting on its license
+
+struct PendingPurchase: Codable, Equatable {
+    var id: String
+    var plan: String
+    var since: Double
+}
+
+/// A purchase that finished while the license couldn't be fetched (a dropped network, say) is remembered by its session
+/// id and fetched again, quietly, on launch and whenever the app comes forward, until it works.
+enum PendingPurchases {
+    static let maxAge: TimeInterval = 30 * 86_400
+    static let cap = 5
+
+    static func remember(_ list: [PendingPurchase], id: String, plan: String, now: Date = Date()) -> [PendingPurchase] {
+        guard StoreLink.isSession(id), StoreLink.plans.contains(plan) else { return list }
+        var l = list.filter { $0.id != id }
+        l.append(PendingPurchase(id: id, plan: plan, since: now.timeIntervalSince1970))
+        return Array(l.suffix(cap))
+    }
+
+    static func forget(_ list: [PendingPurchase], id: String) -> [PendingPurchase] { list.filter { $0.id != id } }
+
+    /// Those still worth asking about.
+    static func live(_ list: [PendingPurchase], now: Date = Date()) -> [PendingPurchase] {
+        list.filter { now.timeIntervalSince1970 - $0.since < maxAge && StoreLink.isSession($0.id) && StoreLink.plans.contains($0.plan) }
+    }
+
+    /// After the store's answer to a fetch: asking again later is right for "not yet" (402), a server error or no answer
+    /// (0); a 400 or 404 means the store doesn't know the session, which asking again won't change.
+    static func keepAsking(afterStatus code: Int) -> Bool { !(code == 400 || code == 404) }
+
+    static func encode(_ l: [PendingPurchase]) -> Data { (try? JSONEncoder().encode(l)) ?? Data() }
+    static func decode(_ d: Data?) -> [PendingPurchase] { d.flatMap { try? JSONDecoder().decode([PendingPurchase].self, from: $0) } ?? [] }
 }
 
 // MARK: - The buy offer's reminder

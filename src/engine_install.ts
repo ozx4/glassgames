@@ -834,8 +834,14 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
       const st = fs.lstatSync(link, { throwIfNoEntry: false });
       if (st?.isSymbolicLink() && fs.readlinkSync(link) === path.join(l.bin, "ggengine")) fs.rmSync(link);
     }
-    // Everything but the lock, which this run holds: removed with the folder's other contents, then the lock goes with the run.
-    for (const d of fs.readdirSync(l.root)) if (d !== "lock") fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
+    // Only the game engine's own entries. The folder is shared with the studio's container runtime (vm/, docker-config/), which
+    // must survive. The lock is held by this run and goes when it ends.
+    for (const d of fs.readdirSync(l.root)) if (d === "versions" || d === "bin" || d === "current.json" || d.startsWith("current.json.") || d.startsWith(".stage-")) fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
     return { ok: true, action: "installed", message: "The engine was removed." } satisfies Result;
-  }, { waitMs: 120_000 }).finally(() => fs.rmSync(l.root, { recursive: true, force: true }));
+  }, { waitMs: 120_000 }).finally(() => {
+    // The folder goes only if nothing else lives in it.
+    try {
+      fs.rmdirSync(l.root);
+    } catch {}
+  });
 }

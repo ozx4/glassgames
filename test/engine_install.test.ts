@@ -389,6 +389,23 @@ test("remove takes the folder and ggd's own link, and not a file that isn't ours
   assert.ok(fs.existsSync(link));
 });
 
+test("remove leaves the studio's container runtime (vm, docker-config) in the shared folder, and takes only the engine's own entries", async () => {
+  const fx = fixture();
+  saveLicense(fx);
+  await installEngine(fx.e, opts());
+  const l = layout(fx.e.env, fx.home);
+  fs.mkdirSync(path.join(l.root, "vm", "colima"), { recursive: true });
+  fs.writeFileSync(path.join(l.root, "vm", "colima", "disk.img"), "vm-data");
+  fs.mkdirSync(path.join(l.root, "docker-config"), { recursive: true });
+  fs.writeFileSync(path.join(l.root, "docker-config", "config.json"), "{}");
+  fs.mkdirSync(path.join(l.root, ".stage-abc"));
+  assert.equal((await removeEngine(fx.e, true)).ok, true);
+  assert.equal(fs.readFileSync(path.join(l.root, "vm", "colima", "disk.img"), "utf8"), "vm-data");
+  assert.equal(fs.readFileSync(path.join(l.root, "docker-config", "config.json"), "utf8"), "{}");
+  for (const gone of ["versions", "bin", "current.json", ".stage-abc", "lock"]) assert.equal(fs.existsSync(path.join(l.root, gone)), false, gone);
+  assert.equal(readCurrent(l), undefined);
+});
+
 test("a license file (and stdin with -) is used instead of the saved one", async () => {
   const fx = fixture();
   const f = path.join(tmp(), "lic");

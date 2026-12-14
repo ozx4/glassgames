@@ -117,9 +117,9 @@ final class UpgradeModel {
     }
 
     private static func sampleInstalled(latest: String = "0.1.0", connected: Bool = true) -> EngineStatus {
-        EngineStatus(installed: true, version: "0.1.0", latest: latest, updateAvailable: latest != "0.1.0", mcp: connected, path: "/Users/ada/Library/Application Support/GlassGames/engine/bin/ggengine")
+        EngineStatus(installed: true, version: "0.1.0", latest: latest, updateAvailable: latest != "0.1.0", mcp: connected, path: "/Users/ada/.glassgames/engine/versions/0.1.0/ggengine.app/Contents/MacOS/ggengine")
     }
-    private static let sampleConfig = "{\n  \"mcpServers\" : {\n    \"ggengine\" : {\n      \"args\" : [\n        \"mcp\"\n      ],\n      \"command\" : \"/Users/ada/Library/Application Support/GlassGames/engine/bin/ggengine\"\n    }\n  }\n}"
+    private static let sampleConfig = "{\n  \"mcpServers\" : {\n    \"ggengine\" : {\n      \"args\" : [\n        \"mcp\"\n      ],\n      \"command\" : \"/Users/ada/.glassgames/engine/bin/ggengine\"\n    }\n  }\n}"
 
     private func seed(_ state: String) {
         switch state {

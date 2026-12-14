@@ -36,11 +36,11 @@ extension UpgradeModel {
         }
     }
 
-    /// The Install the engine and Update buttons: the person's press.
+    /// The Install the engine and Update buttons: the person's press, which is also the yes to connecting Claude Code.
     func installEngine(update: Bool) async {
         if case .working = installState { return }
         installState = .working(percent: nil, line: update ? "Updating…" : "Starting…")
-        await runInstall(update ? "update" : "install", mcp: false)
+        await runInstall(update ? "update" : "install", mcp: true)
     }
 
     private func runInstall(_ verb: String, mcp: Bool) async {
@@ -88,7 +88,9 @@ struct EngineInstallRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let s = um.engineStatus, s.installed {
+            if case .working = um.installState {
+                EmptyView()
+            } else if let s = um.engineStatus, s.installed {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(GG.sage)
                     VStack(alignment: .leading, spacing: 2) {

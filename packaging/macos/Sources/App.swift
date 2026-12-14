@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func getURL(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: s) else { return }
-        Task { @MainActor in UpgradeModel.shared.handle(url) }
+        Task { @MainActor in UpgradeModel.shared.handle(url); ManageNav.shared.open(url) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

@@ -4,6 +4,27 @@ import SwiftUI
 // The "Manage studio" window: a thin screen over `ggd host invite|requests|approve|deny|people|status` and
 // `ggd settings`, each run with --json through Runner. The terminal studio has the same screen (ggd manage).
 
+/// A `glassgames://manage` link, waiting for the Manage window (ManageLink in Engine.swift parses it). Only a window that is
+/// showing, or opens within a few seconds, acts on it; during setup the link only brings the app forward.
+@MainActor @Observable
+final class ManageNav {
+    static let shared = ManageNav()
+    private(set) var surface = 0
+    private(set) var link: ManageLink?
+    private var at = Date.distantPast
+
+    func open(_ url: URL) {
+        guard let l = ManageLink.parse(url) else { return }
+        link = l; at = Date(); surface += 1
+    }
+
+    /// The link, once, if it is fresh.
+    func take() -> ManageLink? {
+        defer { link = nil }
+        return Date().timeIntervalSince(at) < 5 ? link : nil
+    }
+}
+
 @MainActor @Observable
 final class ManageModel {
     enum Section: String, CaseIterable, Identifiable {
@@ -65,6 +86,14 @@ final class ManageModel {
     /// Counts up when a picture was drawn again, so the cards read the file again.
     var thumbRev = 0
     var drawing = false
+    /// The card a link picked (glassgames://manage/games/ID).
+    var selectedGame: String?
+
+    /// Shows what a `glassgames://manage` link asks for: the Games page, with a card picked when it names one of ours.
+    func show(_ link: ManageLink) {
+        section = .games; editing = nil; adding = false
+        if case .game(let id) = link { selectedGame = id } else { selectedGame = nil }
+    }
 
     init() {
         if fake { seed(); seedGames() }
@@ -288,6 +317,8 @@ struct ManageView: View {
                 }
             }
         }
+        .onAppear { if let l = ManageNav.shared.take() { mm.show(l) } }
+        .onChange(of: ManageNav.shared.surface) { _, _ in if let l = ManageNav.shared.take() { mm.show(l) } }
         .frame(width: 936, height: 640)
         .background { SceneGround() }
         .preferredColorScheme(.dark)

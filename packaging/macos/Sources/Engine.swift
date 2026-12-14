@@ -1190,3 +1190,27 @@ enum EnginePrompt {
         return Choice(never: c.never, until: now.addingTimeInterval(Double(snoozeDays) * 86_400).timeIntervalSince1970)
     }
 }
+
+
+/// `glassgames://manage` (the site's "Login to Management Studio"): the Studio Manager's home, the Games page, once setup is
+/// complete. `glassgames://manage/games/ID` also picks that game's card. Anything else, and anything with a user, port,
+/// query or fragment, is not this link and does nothing beyond bringing the app forward.
+enum ManageLink: Equatable {
+    case home
+    case game(String)
+
+    /// A game id as ggd has them (src/config.ts GAME_ID): lowercase letters, digits and dashes, at most 40, not starting with a dash.
+    static func validID(_ s: String) -> Bool { s.range(of: "^[a-z0-9][a-z0-9-]{0,39}$", options: .regularExpression) != nil }
+
+    static func parse(_ url: URL) -> ManageLink? {
+        guard url.scheme == "glassgames", url.host == "manage",
+              let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil else { return nil }
+        let parts = c.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        switch parts {
+        case [""], ["", ""], ["", "games"], ["", "games", ""]: return .home
+        case let p where p.count == 3 && p[0] == "" && p[1] == "games" && validID(p[2]): return .game(p[2])
+        default: return nil
+        }
+    }
+}

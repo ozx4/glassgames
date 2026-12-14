@@ -32,6 +32,8 @@ extension ManageModel {
             if let a = sample("assets-\(id).json"), let list = try? Manage.decode([Manage.AssetThumb].self, a, key: "assets") { assets = list }
         }
         if Env.process["GG_GAME_ADD"] == "1" { adding = true }
+        // A snapshot of what a glassgames://manage link shows (GG_LINK=glassgames://manage/games/ID).
+        if let u = Env.process["GG_LINK"].flatMap(URL.init(string:)), let l = ManageLink.parse(u) { show(l) }
     }
 
     /// Reads the games; the pictures ggd hasn't drawn yet are drawn afterwards, and the cards change when they are.
@@ -193,13 +195,15 @@ struct GamesSection: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 16) {
-                            ForEach(mm.games) { g in GameCard(game: g) }
+                            ForEach(mm.games) { g in GameCard(game: g).id(g.id) }
                             AddGameCard().id("add")
                         }
                         .padding(.vertical, 6).padding(.horizontal, 10).padding(.bottom, 8)
                     }
                     // The cards' shadows have room inside the scroll area, so a scrolled card never covers the title above.
                     .padding(.horizontal, -10)
+                    .onChange(of: mm.selectedGame) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
+                    .task { if let id = mm.selectedGame { proxy.scrollTo(id, anchor: .center) } }
                     // A picture of the end of a long list (GG_GAMES_SCROLL=1, in a snapshot).
                     .task { if mm.fake, Env.process["GG_GAMES_SCROLL"] == "1" { try? await Task.sleep(for: .milliseconds(400)); proxy.scrollTo("add", anchor: .bottom) } }
                 }
@@ -248,7 +252,7 @@ private struct GameCard: View {
             .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 14)
         }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .raised()
+        .raised(chosen: mm.selectedGame == game.id)
     }
 }
 

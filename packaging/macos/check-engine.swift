@@ -369,6 +369,17 @@ struct CheckEngine {
         check(Manage.statusLines(extra, now: tNow).last == Manage.Line(text: "NewThing: yes", warn: false), "a key this app doesn't know follows, as Name: value")
         check(Manage.statusLines(["people": ["a@example.com": "owner", "b@example.com": "dev"]], now: tNow).map { $0.text } == ["Who may join: a@example.com (owner), b@example.com (dev)"], "an older ggd's people list still reads")
 
+        // The site's "Login to Management Studio" link: glassgames://manage, and a game's card by its id; nothing else is it.
+        func ml(_ s: String) -> ManageLink? { URL(string: s).flatMap(ManageLink.parse) }
+        check(ml("glassgames://manage") == .home && ml("glassgames://manage/") == .home && ml("glassgames://manage/games") == .home && ml("glassgames://manage/games/") == .home, "glassgames://manage is the Games page")
+        check(ml("glassgames://manage/games/ember-drake") == .game("ember-drake") && ml("glassgames://manage/games/a1") == .game("a1"), "glassgames://manage/games/ID picks that game's card")
+        for bad in ["glassgames://manage/games/Ember", "glassgames://manage/games/-x", "glassgames://manage/games/a_b", "glassgames://manage/games/\(String(repeating: "a", count: 41))", "glassgames://manage/games/a/b", "glassgames://manage/games/..", "glassgames://manage/games/a%2Fb", "glassgames://manage/people", "glassgames://manage/x/games/a",
+                    "glassgames://manage?x=1", "glassgames://manage#x", "glassgames://manage:80", "glassgames://user@manage", "glassgames://manage.evil/games", "glassgames://managed", "glassgames2://manage", "http://manage", "glassgames://engine/unlock?license=x", "GLASSGAMES2://manage"] {
+            check(ml(bad) == nil, "not the manage link: \(bad)")
+        }
+        check(ml("glassgames://manage/games/\(String(repeating: "a", count: 40))") == .game(String(repeating: "a", count: 40)), "a 40-character id is the longest")
+        check(ManageLink.validID("ember-drake") && !ManageLink.validID("") && !ManageLink.validID("Ember"), "ids are checked as ggd checks them")
+
         // The games: what `ggd games list --json` and `ggd games settings --json` say.
         do {
             let list = try Manage.decode([Manage.Game].self, obj(#"{"games":[{"id":"ember-drake","name":"Ember Drake","repo":"/Users/ada/GlassGames/drake","github":"example-org/ember-drake","local":false,"lastActivity":"2026-12-14T13:17:14.000Z","lastOpened":null,"current":true,"thumbnail":"/t/ember-drake.png","thumbnailKind":"scene","hero":null,"settings":{}},{"id":"moon-base","name":"Moon Base","repo":"/Users/ada/GlassGames/moon","github":null,"local":true,"lastActivity":null,"lastOpened":"2026-12-14T13:20:00.000Z","current":false,"thumbnail":null,"thumbnailKind":null,"hero":"scene/dome","settings":{"theme":"ember","layout":"verbose","tab":"claims","default":true,"bypass":false}}],"current":"ember-drake"}"#), key: "games")

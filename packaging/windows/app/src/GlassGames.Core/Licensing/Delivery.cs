@@ -96,14 +96,14 @@ public static class GgdAnswer
 }
 
 /// <summary>What <c>ggd engine status --json</c> says.</summary>
-public sealed record EngineStatus(bool Installed, string? Version, string? Latest, bool UpdateAvailable, bool Mcp)
+public sealed record EngineStatus(bool Installed, string? Version, string? Latest, bool UpdateAvailable, bool Mcp, string? Path = null)
 {
     public static EngineStatus? Parse(string text)
     {
         if (GgdAnswer.Object(text) is not { } o) return null;
         string? S(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         bool B(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
-        return new EngineStatus(B("installed"), S("version"), S("latest"), B("updateAvailable"), B("mcp"));
+        return new EngineStatus(B("installed"), S("version"), S("latest"), B("updateAvailable"), B("mcp"), S("path"));
     }
 }
 

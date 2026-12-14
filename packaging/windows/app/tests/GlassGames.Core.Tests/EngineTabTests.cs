@@ -16,6 +16,9 @@ internal static class EngineTabTests
         T.Check(EngineTab.Decide(new EngineStatus(true, "0.1.0", null, false, false)) == AutoStep.Register, "installed but not connected: connect it");
         T.Check(EngineTab.Decide(new EngineStatus(true, "0.1.0", "0.2.0", true, true)) == AutoStep.None, "installed and connected: nothing, even with an update waiting");
 
+        T.Check(EngineTab.Decide(null, false) == AutoStep.None && EngineTab.Decide(new EngineStatus(false, null, null, false, false), false) == AutoStep.None, "the same key saved again installs nothing: a removed engine stays removed");
+        T.Check(!EngineTab.IsNew(" gge1.abc\n", "gge1.abc") && EngineTab.IsNew(null, "gge1.abc") && EngineTab.IsNew("gge1.abc", "gge1.abd"), "a key is new unless it equals the saved one, trimmed");
+
         // The Coding agent row.
         var installed = new EngineStatus(true, "0.1.0", null, false, false);
         T.Check(EngineTab.Agent(null, null, null, null).Kind == AgentKind.Hidden && EngineTab.Agent(new EngineStatus(false, null, null, false, false), "registered", null, null).Kind == AgentKind.Hidden, "no Coding agent row until the engine is installed");
@@ -40,16 +43,19 @@ internal static class EngineTabTests
         await Task.Delay(100);
         T.Check(seen.SequenceEqual([AutoStep.Install]), "and installs the engine without another press");
         status = new EngineStatus(true, "0.1.0", null, false, false);
-        um.Handle($"glassgames://engine/unlock?license={Vectors.Engine}");
+        um.Handle($"glassgames://engine/unlock?license={Vectors.Member}");
         await Task.Delay(100);
         T.Check(um.Saved == 2 && seen.SequenceEqual([AutoStep.Install, AutoStep.Register]), "the unlock link on an installed but unconnected engine connects it");
         status = new EngineStatus(true, "0.1.0", null, false, true);
-        um.Unlock(Vectors.Engine);
+        um.Unlock(Vectors.MemberRenewed);
         await Task.Delay(100);
         T.Check(um.Saved == 3 && seen.Count == 3 && seen[2] == AutoStep.None, "installed and connected: nothing runs");
+        um.Unlock(Vectors.MemberRenewed);
+        await Task.Delay(100);
+        T.Check(um.Saved == 4 && seen.Count == 4 && seen[3] == AutoStep.None, "saving the same key again (a late retry, a re-clicked link) installs nothing");
         await um.RefreshMembershipAsync();
         um.Reload();
         await Task.Delay(50);
-        T.Check(um.Saved == 3 && seen.Count == 3, "a refresh or a reload afterwards starts nothing");
+        T.Check(um.Saved == 4 && seen.Count == 4, "a refresh or a reload afterwards starts nothing");
     }
 }

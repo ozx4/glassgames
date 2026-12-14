@@ -14,11 +14,17 @@ public sealed record AgentRow(AgentKind Kind, string? Config = null, string? Not
 public static class EngineTab
 {
     /// <summary>
-    /// A license was just saved. Not installed (or ggd couldn't say): install it and connect it to Claude Code. Installed but not
+    /// A license was just saved (<paramref name="isNew"/>: its text differs from the one already saved). Not installed (or ggd couldn't say): install it and connect it to Claude Code. Installed but not
     /// connected: connect it. Installed and connected: nothing.
     /// </summary>
-    public static AutoStep Decide(EngineStatus? status) =>
-        status is not { Installed: true } ? AutoStep.Install : status.Mcp ? AutoStep.None : AutoStep.Register;
+    public static AutoStep Decide(EngineStatus? status, bool isNew = true) =>
+        !isNew ? AutoStep.None : status is not { Installed: true } ? AutoStep.Install : status.Mcp ? AutoStep.None : AutoStep.Register;
+
+    /// <summary>
+    /// Whether a license being saved is new: not the text already saved (trimmed). A late retry of a pending purchase or a re-clicked
+    /// unlock link saves the same key again, and must not bring back an engine someone removed.
+    /// </summary>
+    public static bool IsNew(string? saved, string text) => !string.Equals(saved?.Trim(), text.Trim(), StringComparison.Ordinal);
 
     /// <summary>
     /// The Coding agent row from what <c>ggd engine status</c> says and what the last install or register answered (<paramref name="mcp"/>:

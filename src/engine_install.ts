@@ -175,6 +175,22 @@ export function describeLicense(raw: string, source: string): LicenseInfo {
   return { text, kind: text.startsWith("ggm1.") ? "membership" : "engine", source, ...(exp !== undefined ? { exp } : {}) };
 }
 
+/** What a license's payload says about itself (unverified, for a screen's License row): purchase id, plan, issue and end times. Never the key. */
+export function licenseDetails(l: LicenseInfo): { purchase?: string; plan?: string; issuedAt?: number; expires?: number } {
+  try {
+    const p = JSON.parse(Buffer.from(l.text.split(".")[1], "base64url").toString("utf8"));
+    const id = typeof p?.purchase === "string" ? p.purchase : typeof p?.member === "string" ? p.member : undefined;
+    return {
+      ...(id && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? { purchase: id } : {}),
+      ...(typeof p?.plan === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(p.plan) ? { plan: p.plan } : {}),
+      ...(Number.isInteger(p?.iat) ? { issuedAt: p.iat } : {}),
+      ...(Number.isInteger(p?.exp) ? { expires: p.exp } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /** The app's saved licenses: macOS ~/Library/Application Support/GlassGames, Windows %LOCALAPPDATA%\GlassGames, else ~/.config/glassgames. */
 export function savedLicenseFiles(platform: NodeJS.Platform, home: string, env: NodeJS.ProcessEnv): { kind: LicenseKind; file: string }[] {
   const dir =
@@ -782,6 +798,11 @@ export interface Status {
   path?: string;
   license: "valid" | "expired" | "invalid" | "none" | "unavailable";
   licenseKind?: LicenseKind;
+  /** From the license's payload, unverified, for display only (the store decides what it entitles). */
+  purchase?: string;
+  plan?: string;
+  issuedAt?: number;
+  expires?: number;
   latest?: string;
   updateAvailable?: boolean;
   mcp: boolean;
@@ -799,6 +820,7 @@ export async function engineStatus(e: EngineEnv, o: { cfg: StoreCfg; licenseFile
     return { ...s, message: (err as Error).message };
   }
   s.licenseKind = lic.kind;
+  Object.assign(s, licenseDetails(lic));
   const { ent, manifest } = await entitlement(o.cfg, e.fetch, lic, Math.floor(e.now() / 1000));
   s.license = ent.state;
   if ("message" in ent) s.message = ent.message;
@@ -819,8 +841,8 @@ export async function engineStatus(e: EngineEnv, o: { cfg: StoreCfg; licenseFile
 export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> {
   const l = layout(e.env, e.home);
   const cur = readCurrent(l);
-  if (!cur && !fs.existsSync(l.root)) return { ok: true, action: "current", message: "The engine isn't installed." };
-  say2(e, `Remove the GlassGames Engine (${l.root}), its ggengine link${cur?.mcp ? " and its MCP registration" : ""}.`);
+  if (!cur) return { ok: true, action: "current", message: "The engine isn't installed." };
+  say2(e, `Remove the GlassGames Engine's files in ${l.root}, its ggengine link${cur?.mcp ? " and its MCP registration" : ""}.`);
   if (!(await confirm(e, yes, "Go ahead?"))) return { ok: false, action: "declined", message: "Not removed: it needs a yes (ggd engine remove --yes)." };
   return withLock(l.lock, async () => {
     if (cur?.mcp) {
@@ -834,8 +856,54 @@ export async function removeEngine(e: EngineEnv, yes: boolean): Promise<Result> 
       const st = fs.lstatSync(link, { throwIfNoEntry: false });
       if (st?.isSymbolicLink() && fs.readlinkSync(link) === path.join(l.bin, "ggengine")) fs.rmSync(link);
     }
-    // Everything but the lock, which this run holds: removed with the folder's other contents, then the lock goes with the run.
-    for (const d of fs.readdirSync(l.root)) if (d !== "lock") fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
+    // Only the game engine's own entries. The folder is shared with the studio's container runtime (vm/, docker-config/), which
+    // must survive. The lock is held by this run and goes when it ends.
+    for (const d of fs.readdirSync(l.root)) if (d === "versions" || d === "bin" || d === "current.json" || d.startsWith("current.json.") || d.startsWith(".stage-")) fs.rmSync(path.join(l.root, d), { recursive: true, force: true });
     return { ok: true, action: "installed", message: "The engine was removed." } satisfies Result;
-  }, { waitMs: 120_000 }).finally(() => fs.rmSync(l.root, { recursive: true, force: true }));
+  }, { waitMs: 120_000 }).finally(() => {
+    // The folder goes only if nothing else lives in it.
+    try {
+      fs.rmdirSync(l.root);
+    } catch {}
+  });
+}
+
+// ---------- unlock: save a pasted license ----------
+
+/** Saves a license the store accepts where the apps keep theirs. Nothing is saved for an expired, invalid or unchecked one. The key is never in a message. */
+export async function unlockLicense(e: EngineEnv, o: { cfg: StoreCfg; licenseFile?: string }): Promise<{ ok: boolean; action: "unlocked" | "refused"; kind?: LicenseKind; /** false when the same key was already saved here (never the key itself). */ changed?: boolean; message: string }> {
+  let lic: LicenseInfo;
+  try {
+    if (o.licenseFile === undefined) throw new Refused("Give the license with --license-file FILE (or - to read it from stdin).");
+    lic = await findLicense({ licenseFile: o.licenseFile, stdin: e.stdin, platform: e.platform, home: e.home, env: e.env, nowSec: Math.floor(e.now() / 1000) });
+  } catch (err) {
+    return { ok: false, action: "refused", message: (err as Error).message.replace(/ Nothing was installed\.$/, " Nothing was saved.") };
+  }
+  // An expired membership is refreshed first, and the refreshed text is what is saved.
+  lic = await currentLicense(o.cfg, e.fetch, lic, Math.floor(e.now() / 1000));
+  const { ent } = await entitlement(o.cfg, e.fetch, lic, Math.floor(e.now() / 1000));
+  if (ent.state !== "valid") return { ok: false, action: "refused", kind: lic.kind, message: ent.message.replace(/ Nothing was installed\.$/, "") + " Nothing was saved." };
+  const file = savedLicenseFiles(e.platform, e.home, e.env).find((c) => c.kind === lic.kind)!.file;
+  let changed = true;
+  try {
+    changed = fs.readFileSync(file, "utf8").trim() !== lic.text;
+  } catch {}
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tmp, lic.text + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    return { ok: false, action: "refused", kind: lic.kind, message: `Couldn't save the license (${(err as NodeJS.ErrnoException).code ?? "error"}).` };
+  }
+  return { ok: true, action: "unlocked", kind: lic.kind, changed, message: lic.kind === "membership" ? "GlassGames Member unlocked." : "GlassGames Engine unlocked." };
+}
+
+/** Removes a saved license of one kind from where the apps keep it (the engine, if installed, stays). */
+export function forgetLicense(e: EngineEnv, kind: string | undefined): { ok: boolean; action: "forgot" | "refused"; message: string } {
+  const c = savedLicenseFiles(e.platform, e.home, e.env).find((x) => x.kind === kind);
+  if (!c) return { ok: false, action: "refused", message: "Say which: --kind engine or --kind membership." };
+  fs.rmSync(c.file, { force: true });
+  return { ok: true, action: "forgot", message: kind === "membership" ? "The membership was removed from this computer." : "The license was removed from this computer." };
 }

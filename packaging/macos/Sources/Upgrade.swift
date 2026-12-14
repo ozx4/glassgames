@@ -5,7 +5,7 @@ import WebKit
 // GlassGames Engine and Membership, bought inside the Manage window: an inset panel over the current section holds the
 // plans, then the site's checkout page (Stripe Embedded Checkout) in a web view. When the page says the payment is
 // complete the app fetches the license from the store itself, saves it, closes the panel and shows the key in a card at
-// the top of the section. EngineLicense and Membership in Engine.swift check the signatures; the store also emails the key.
+// the top of the Engine tab, and installs the engine (docs/studio-manager.md, "Buying installs it"). EngineLicense and Membership in Engine.swift check the signatures; the store also emails the key.
 //
 // The page: {SITE}/engine/checkout/?plan=engine|monthly|annual&embed=app. On completion it posts
 //   window.webkit.messageHandlers.glassgames.postMessage({event:"complete", sessionId:"cs_...", plan:"..."})
@@ -21,7 +21,7 @@ enum Plan: String, CaseIterable, Identifiable {
     var isMembership: Bool { self != .engine }
 }
 
-/// The key, shown in a card at the top of the section after a purchase.
+/// The key, shown in a card at the top of the Engine tab after a license is saved here.
 struct LicenseNote: Equatable {
     var plan: Plan
     var key: String
@@ -51,7 +51,6 @@ final class UpgradeModel {
     var pitchOpen = false
     /// Demo only: the pill shows whatever the saved choice says.
     var forcePill = false
-    var badgePopover = false
     /// One plain line about what went wrong, if anything.
     var error: String?
     var paste = ""
@@ -63,7 +62,7 @@ final class UpgradeModel {
     /// The animation playing in the badge now.
     var unlocking: Plan?
     var unlockFrozen: Double?
-    /// The key card at the top of the section.
+    /// The key card at the top of the Engine tab.
     var note: LicenseNote?
     /// Billing (Delivery.swift): whether the Manage billing button shows, Stripe's portal page while the panel is on it, and a
     /// plain line when the store couldn't make one.
@@ -74,6 +73,11 @@ final class UpgradeModel {
     /// The installed engine (what `ggd engine status` says) and the install in progress.
     var engineStatus: EngineStatus?
     var installState: EngineInstall.State = .idle
+    /// Counts up when a license was just saved here or the badge was pressed: the Manage window shows the Engine tab.
+    var engineTab = 0
+    /// The Coding agent row: the MCP settings to add by hand when Claude Code wasn't found, and why connecting failed.
+    var agentConfig: String?
+    var agentFailure: String?
 
     let fake = Env.process["GG_FAKE"] == "1"
     private var syncing = false
@@ -103,13 +107,19 @@ final class UpgradeModel {
         }
     }
 
-    // MARK: Demo states (GG_FAKE=1 GG_STEP=manage GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended|pastdue|trouble)
+    // MARK: Demo states (GG_FAKE=1 GG_STEP=manage GG_ENGINE=pill|pitch|panel|plans|paying|finishing|done|unlocking|unlocked|member|ended|pastdue|trouble;
+    // the Engine tab, GG_MANAGE=engine: notbought|justbought|installed|update|noagent|failed|member)
 
     static let sampleKey = "gge1.eyJ2IjoxLCJwcm9kdWN0IjoiZ2xhc3NnYW1lcy1lbmdpbmUiLCJza3UiOiJlbmdpbmUiLCJwdXJjaGFzZSI6IjlmM2ExYzdlNTJiMDRkNjgiLCJpYXQiOjE3OTY5MDAwMDB9.c2FtcGxlLXNpZ25hdHVyZS1mb3Itc2NyZWVuc2hvdHMtb25seQ"
     private static let sampleEngine = EngineLicense.Payload(v: 1, product: "glassgames-engine", sku: "engine", purchase: "9f3a1c7e52b04d68", iat: 1_796_900_000)
     private static func sampleMember(_ plan: String, exp: Int) -> Membership.Payload {
         Membership.Payload(v: 1, product: "glassgames-membership", plan: plan, member: "4be07a19c3d85f26", iat: exp - 365 * 86_400, exp: exp)
     }
+
+    private static func sampleInstalled(latest: String = "0.1.0", connected: Bool = true) -> EngineStatus {
+        EngineStatus(installed: true, version: "0.1.0", latest: latest, updateAvailable: latest != "0.1.0", mcp: connected, path: "/Users/ada/.glassgames/engine/versions/0.1.0/ggengine.app/Contents/MacOS/ggengine")
+    }
+    private static let sampleConfig = "{\n  \"mcpServers\" : {\n    \"ggengine\" : {\n      \"args\" : [\n        \"mcp\"\n      ],\n      \"command\" : \"/Users/ada/.glassgames/engine/bin/ggengine\"\n    }\n  }\n}"
 
     private func seed(_ state: String) {
         switch state {
@@ -128,15 +138,28 @@ final class UpgradeModel {
                 engine = Self.sampleEngine
                 note = LicenseNote(plan: .engine, key: Self.sampleKey)
             }
+        case "justbought":
+            engine = Self.sampleEngine
+            note = LicenseNote(plan: .engine, key: Self.sampleKey)
+            installState = .working(percent: 40, line: "Downloading 40%")
+        case "installed": engine = Self.sampleEngine; engineStatus = Self.sampleInstalled()
+        case "update": engine = Self.sampleEngine; engineStatus = Self.sampleInstalled(latest: "0.2.0")
+        case "noagent":
+            engine = Self.sampleEngine
+            engineStatus = Self.sampleInstalled(connected: false)
+            agentConfig = Self.sampleConfig
+        case "failed":
+            engine = Self.sampleEngine
+            installState = .failed("The engine's download didn't verify: the store's manifest isn't signed.")
         case "unlocking": engine = Self.sampleEngine; unlocking = .engine; unlockFrozen = 0.7
         case "unlocked": engine = Self.sampleEngine
-        case "member": member = Self.sampleMember("annual", exp: 1_828_436_000)
+        case "member": member = Self.sampleMember("annual", exp: 1_828_436_000); engineStatus = Self.sampleInstalled()
         case "ended": ended = Self.sampleMember("monthly", exp: 1_796_000_000)
         case "pastdue": member = Self.sampleMember("annual", exp: 1_828_436_000); renewState = .pastDue
         case "trouble": member = Self.sampleMember("monthly", exp: 1_797_300_000); renewState = .trouble
         default: break
         }
-        badgePopover = Env.process["GG_POPOVER"] == "1"
+        billingAvailable = member != nil || engine != nil
         // GG_PASTE=1 opens "I have a license" with a sample, and says it doesn't check out.
         if Env.process["GG_PASTE"] == "1" {
             panelOpen = true
@@ -264,6 +287,7 @@ final class UpgradeModel {
         do {
             guard let key = EngineLicense.publicKey() else { throw EngineLicense.Failure.noKey }
             if t.hasPrefix(Membership.prefix) {
+                let fresh = LicenseNews.isNew(saved: EngineLicense.stored(at: Membership.file), incoming: t)
                 guard let p = Membership.verify(t, key: key) else {
                     if Membership.read(t, key: key) != nil { throw Failure.over }
                     throw EngineLicense.Failure.invalid
@@ -273,11 +297,14 @@ final class UpgradeModel {
                 ended = nil
                 stopping = false
                 celebrate(.init(plan: Plan(rawValue: p.plan) ?? .annual, key: t, memberPlan: p.plan == "annual" ? "Annual" : "Monthly", ends: p.ends), quietly: quietly)
+                if fresh { boughtHere() }
             } else {
+                let fresh = LicenseNews.isNew(saved: EngineLicense.stored(), incoming: t)
                 let p = try EngineLicense.verify(t)
                 try EngineLicense.save(t)
                 engine = p
                 celebrate(.init(plan: .engine, key: t), quietly: quietly)
+                if fresh { boughtHere() }
             }
             return true
         } catch let f as EngineLicense.Failure {
@@ -292,7 +319,7 @@ final class UpgradeModel {
 
     private enum Failure: Error { case over }
 
-    /// The panel closes (the badge plays its animation), then the key card opens at the top of the section.
+    /// The panel closes (the badge plays its animation), then the key card opens at the top of the Engine tab.
     private func celebrate(_ n: LicenseNote, quietly: Bool) {
         // A late answer from an earlier purchase leaves the panel, and the payment in it, alone: only the key card shows.
         if quietly {
@@ -315,6 +342,19 @@ final class UpgradeModel {
         }
     }
 
+    /// Opens the Engine tab (the badge, and a license just saved).
+    func showEngine() { engineTab += 1 }
+
+    /// A license was newly saved on this Mac (a purchase finishing, a late answer, the unlock link, a pasted key): the Engine
+    /// tab opens and the engine is put right with no further press (EngineAfterBuy). Never called by reload, a launch or a
+    /// membership's renewal, so an engine someone removed stays removed.
+    private func boughtHere() {
+        showEngine()
+        guard !fake else { return }
+        Task { await installAfterBuy() }
+    }
+
+    /// The key card at the top of the section is gone from other sections: it shows on the Engine tab only.
     func dismissNote() { animate { note = nil } }
 
     /// The unlock link (the email's, or the site's): only the exact scheme, host and path act.
@@ -690,7 +730,7 @@ private struct PitchCard: View {
     }
 }
 
-/// What this Mac has: "GlassGames Engine" or "GlassGames Member" with a check, and a small status popover.
+/// What this Mac has: "GlassGames Engine" or "GlassGames Member" with a check. Pressing it opens the Engine tab.
 private struct FootBadge: View {
     @Environment(UpgradeModel.self) private var um
     var accent: String
@@ -698,9 +738,8 @@ private struct FootBadge: View {
     var ended = false
 
     var body: some View {
-        @Bindable var um = um
         let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-        Button { um.badgePopover.toggle() } label: {
+        Button { um.showEngine() } label: {
             HStack(spacing: 8) {
                 Group {
                     if um.unlocking != nil, !ended { UnlockFlip() } else {
@@ -721,64 +760,8 @@ private struct FootBadge: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(ended ? "Membership ended: open the Engine tab" : "GlassGames \(accent): open the Engine tab")
         .overlay { if um.unlocking != nil, !ended { UnlockRing() } }
-        .popover(isPresented: Binding(get: { um.badgePopover && !Snapshot.active }, set: { um.badgePopover = $0 }), arrowEdge: .top) {
-            BadgeStatus().background(Color(hex: 0x17171a))
-        }
-        .overlay(alignment: .bottomLeading) {
-            if Snapshot.active && um.badgePopover {
-                BadgeStatus()
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(hex: 0x1b1b20)))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.1)))
-                    .shadow(color: .black.opacity(0.6), radius: 18, y: 8)
-                    .fixedSize()
-                    .offset(y: -46)
-            }
-        }
-    }
-}
-
-private struct BadgeStatus: View {
-    @Environment(UpgradeModel.self) private var um
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let m = um.member {
-                twoTone("GlassGames ", "Member").font(.system(size: 14, weight: .semibold))
-                VStack(alignment: .leading, spacing: 7) {
-                    row("Plan", m.plan == "annual" ? "Annual" : "Monthly")
-                    row(um.stopping ? "Ends" : "Renews", m.ends.formatted(date: .long, time: .omitted))
-                }
-                ManageBillingButton()
-                EngineInstallRow()
-                Button("Remove membership") { um.badgePopover = false; um.removeMembership() }.buttonStyle(QuietKey())
-            } else if let e = um.engine {
-                twoTone("GlassGames ", "Engine").font(.system(size: 14, weight: .semibold))
-                VStack(alignment: .leading, spacing: 7) {
-                    row("Purchase", e.purchase, mono: true)
-                    row("Date", e.date.formatted(date: .long, time: .omitted))
-                }
-                EngineInstallRow()
-                ManageBillingButton()
-                Button("Become a member") { um.badgePopover = false; um.open(.annual) }.buttonStyle(GraphiteKey())
-                Button("Remove license") { um.badgePopover = false; um.remove() }.buttonStyle(QuietKey())
-            } else if let m = um.ended {
-                twoTone("GlassGames ", "Member").font(.system(size: 14, weight: .semibold))
-                Text(um.renewNote ?? "Your membership ended on \(m.ends.formatted(date: .long, time: .omitted)).")
-                    .font(.system(size: 12)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
-                Button("Renew membership") { um.badgePopover = false; um.open(.annual) }.buttonStyle(SilverKey())
-                Button("Remove membership") { um.badgePopover = false; um.removeMembership() }.buttonStyle(QuietKey())
-            }
-        }
-        .padding(16)
-        .frame(width: 310, alignment: .leading)
-    }
-
-    private func row(_ label: String, _ value: String, mono: Bool = false) -> some View {
-        HStack(spacing: 10) {
-            Text(label).font(.system(size: 12)).foregroundStyle(GG.ink3).frame(width: 62, alignment: .leading)
-            Text(value).font(mono ? GG.mono : .system(size: 12.5)).foregroundStyle(mono ? GG.sage : GG.ink)
-        }
     }
 }
 
@@ -849,10 +832,10 @@ private struct Offer: View {
     @Environment(UpgradeModel.self) private var um
 
     private let points: [(String, String)] = [
-        ("equal.circle", "Deterministic, with replays"),
-        ("terminal", "A headless runner and an MCP server for your agent"),
-        ("cube", "An isometric toolkit"),
-        ("brain.head.profile", "Memory for your agents, through GlassWitness"),
+        ("equal.circle", "Deterministic, with replays you can verify"),
+        ("terminal", "An MCP server your coding agent drives"),
+        ("camera", "A headless runner, with screenshots"),
+        ("cube", "Isometric math and a renderer, with scenes as data"),
     ]
 
     private var plans: [Plan] { um.engineUnlocked ? [.monthly, .annual] : Plan.allCases }
@@ -973,7 +956,7 @@ private struct Finishing: View {
 
 // MARK: - The key, in the window
 
-/// The license, at the top of the section after a purchase: the key, a Copy key, and where else it went.
+/// The license, at the top of the Engine tab after one is saved here: the key, a Copy key, and where else it went.
 struct LicenseCard: View {
     @Environment(UpgradeModel.self) private var um
     var note: LicenseNote
@@ -1011,8 +994,6 @@ struct LicenseCard: View {
             }
             .padding(12).well()
             Text("We also emailed this to you.").font(.system(size: 12)).foregroundStyle(GG.ink3)
-            EngineInstallRow()
-            ManageBillingButton()
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1098,7 +1079,7 @@ private struct PlanCard: View {
     }
 }
 
-private struct LicenseDisclosure<Content: View>: View {
+struct LicenseDisclosure<Content: View>: View {
     @Binding var open: Bool
     @ViewBuilder var content: Content
 

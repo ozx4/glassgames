@@ -30,18 +30,17 @@ public sealed record StatusLine(string Text, bool Warn);
 /// </summary>
 public static class ManageJson
 {
+    /// <summary>What a run that hit its time limit says (never passed to the GitHub error mapper).</summary>
+    public const string TookTooLong = "ggd took too long to answer, so it was stopped.";
+
     private const string Unreadable = "ggd gave an answer this app can't read";
 
     /// <summary>The object a call gave: its own message when it failed (kept plain, with anything that looks like a token removed).</summary>
     public static JsonElement Object(int code, string stdout, string stderr)
     {
-        JsonElement? parsed = null;
-        try
-        {
-            using var doc = JsonDocument.Parse(stdout);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object) parsed = doc.RootElement.Clone();
-        }
-        catch (JsonException) { }
+        // The answer is the last stdout line that begins with "{", whole (GgdAnswer): a progress line before it never breaks the parse.
+        var parsed = Licensing.GgdAnswer.Object(stdout);
+        if (code == 124) throw new GgdException(TookTooLong);
         if (code != 0)
         {
             if (parsed is { } p && p.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String && e.GetString() is { Length: > 0 } msg)

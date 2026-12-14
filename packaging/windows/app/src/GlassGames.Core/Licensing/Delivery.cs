@@ -74,24 +74,47 @@ public static class BillingLink
     }
 }
 
-/// <summary>What <c>ggd engine status --json</c> says.</summary>
-public sealed record EngineStatus(bool Installed, string? Version, string? Latest, bool UpdateAvailable, bool Mcp)
+/// <summary>
+/// ggd's <c>--json</c> answer: one JSON object on one line on stdout (its progress goes to stderr). The last stdout line that begins
+/// with <c>{</c> is parsed whole. Never search for the last <c>{</c> character: the answers nest objects (<c>mcpConfig</c>), and a
+/// parse from the innermost one fails ("ggd didn't answer" after Claude Code had in fact been connected; found live, 2026-12-14).
+/// </summary>
+public static class GgdAnswer
 {
-    public static EngineStatus? Parse(string text)
+    /// <summary>The answer object, or null when stdout has none.</summary>
+    public static JsonElement? Object(string stdout)
     {
-        var i = text.IndexOf('{');
-        if (i < 0) return null;
+        var line = stdout.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith('{'));
+        if (line is null) return null;
         try
         {
-            using var doc = JsonDocument.Parse(text[i..]);
-            var o = doc.RootElement;
-            if (o.ValueKind != JsonValueKind.Object) return null;
-            string? S(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-            bool B(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
-            return new EngineStatus(B("installed"), S("version"), S("latest"), B("updateAvailable"), B("mcp"));
+            using var doc = JsonDocument.Parse(line);
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? doc.RootElement.Clone() : null;
         }
         catch (JsonException) { return null; }
     }
+}
+
+/// <summary>What <c>ggd engine status --json</c> says.</summary>
+public sealed record EngineStatus(bool Installed, string? Version, string? Latest, bool UpdateAvailable, bool Mcp, string? Path = null)
+{
+    public static EngineStatus? Parse(string text)
+    {
+        if (GgdAnswer.Object(text) is not { } o) return null;
+        string? S(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        bool B(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
+        return new EngineStatus(B("installed"), S("version"), S("latest"), B("updateAvailable"), B("mcp"), S("path"));
+    }
+}
+
+/// <summary>
+/// What <c>ggd engine install|update|register --json</c> answered. <see cref="Mcp"/> is the link to the coding agent: "registered",
+/// "no-agent" (Claude Code isn't on this PC: <see cref="McpConfig"/> is the server to add by hand), "failed", "declined" or "not-asked".
+/// </summary>
+public sealed record EngineAnswer(bool Answered, bool Ok, string? Message, string? Mcp, string? McpConfig)
+{
+    /// <summary>The install's own failure, in one plain line; null when it worked, or when the answer is about the coding agent (<see cref="Mcp"/>).</summary>
+    public string? Failure => Ok || Mcp is not null ? null : Message;
 }
 
 /// <summary>
@@ -120,30 +143,39 @@ public static class EngineInstall
     public static async Task<EngineStatus?> StatusAsync() =>
         File.Exists(Ggd.Exe) ? EngineStatus.Parse((await Runner.RunAsync(Ggd.Exe, ["engine", "status", "--json"], env: StoreEnv(), timeout: TimeSpan.FromMinutes(1))).Out) : null;
 
-    /// <summary>install or update. The failure text, or null on success.</summary>
-    public static async Task<string?> RunAsync(string verb, Action<string> line)
+    /// <summary>
+    /// install or update (<paramref name="mcp"/>: and connect it to Claude Code, which the person's purchase or unlock already said yes to).
+    /// </summary>
+    public static async Task<EngineAnswer> RunAsync(string verb, Action<string> line, bool mcp = false)
     {
-        var r = await Runner.RunAsync(Ggd.Exe, ["engine", verb, "--yes", "--json"], line: line, env: StoreEnv(), timeout: TimeSpan.FromMinutes(15));
-        return Result(r.Out, r.Err);
+        if (!File.Exists(Ggd.Exe)) return new EngineAnswer(false, false, "ggd isn't installed on this PC. Run GlassGames Setup first.", null, null);
+        string[] args = mcp ? ["engine", verb, "--yes", "--mcp", "--json"] : ["engine", verb, "--yes", "--json"];
+        var r = await Runner.RunAsync(Ggd.Exe, args, line: line, env: StoreEnv(), timeout: TimeSpan.FromMinutes(15));
+        return Parse(r.Out, r.Err);
     }
 
-    public static string? Result(string stdout, string stderr)
+    public static EngineAnswer Parse(string stdout, string stderr)
     {
-        var i = stdout.LastIndexOf('{');
-        if (i >= 0)
+        if (GgdAnswer.Object(stdout) is { } o)
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(stdout[i..]);
-                var o = doc.RootElement;
-                if (o.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True) return null;
-                if (o.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) return m.GetString();
-            }
-            catch (JsonException) { }
+            string? S(string k) => o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            var ok = o.TryGetProperty("ok", out var okv) && okv.ValueKind == JsonValueKind.True;
+            var config = o.TryGetProperty("mcpConfig", out var c) && c.ValueKind == JsonValueKind.Object ? JsonSerializer.Serialize(c, Indented) : null;
+            return new EngineAnswer(true, ok, S("message"), S("mcp"), config);
         }
-        return "ggd didn't answer" + (stderr.Trim().Split('\n').LastOrDefault() is { Length: > 0 } l ? $" ({l.Trim()})" : ".");
+        return new EngineAnswer(false, false, "ggd didn't answer" + (stderr.Trim().Split('\n').LastOrDefault() is { Length: > 0 } l ? $" ({l.Trim()})" : "."), null, null);
     }
 
-    public static async Task<string?> RegisterAsync() =>
-        Result((await Runner.RunAsync(Ggd.Exe, ["engine", "register", "--yes", "--json"], timeout: TimeSpan.FromMinutes(1))).Out, "");
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    /// <summary>The failure text, or null on success (an answer with ok true).</summary>
+    public static string? Result(string stdout, string stderr) => Parse(stdout, stderr) is { Ok: false } a ? a.Message ?? "ggd didn't say why." : null;
+
+    /// <summary>Connect the installed engine to Claude Code (the person's press is the yes).</summary>
+    public static async Task<EngineAnswer> RegisterAsync()
+    {
+        if (!File.Exists(Ggd.Exe)) return new EngineAnswer(false, false, "ggd isn't installed on this PC. Run GlassGames Setup first.", null, null);
+        var r = await Runner.RunAsync(Ggd.Exe, ["engine", "register", "--yes", "--json"], env: StoreEnv(), timeout: TimeSpan.FromMinutes(1));
+        return Parse(r.Out, r.Err);
+    }
 }

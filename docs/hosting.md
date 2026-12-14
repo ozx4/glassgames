@@ -334,7 +334,7 @@ How the managed engine behaves:
 | `ggd host people remove LOGIN` | The same, the other way (their claimed devices too). Also unshare the machine. |
 | `ggd host invite [ROLE] [--hours N] [--github USER]` | An invite code for one person (see Invite a co-dev, below). `invite list` shows what is waiting; `invite revoke ID` takes one back. `--link` makes the older Tailscale link instead. |
 | `ggd host requests`, `ggd host approve ID [--role R] [--github USER]`, `ggd host deny ID` | Who is waiting with a code, and your answer. |
-| `ggd manage [--popout]` | Requests, invites, people, the studio and the workspace settings on one screen. |
+| `ggd manage [--popout]` | The Studio Manager in a terminal: tabs 1 Games (`↵` open, `d` open by default, `a` add, `x` remove, `s` settings), 2 Engine (`i` install, `c` connect, `b` buy, `p` paste a license), 3 Invites, 4 Join requests, 5 People, 6 Studio, 7 Settings. A computer that doesn't host a studio shows Engine, Studio and Settings (1-3). Same tabs as the apps: `docs/studio-manager.md`. |
 | `ggd host devices add TAG LOGIN` | Devices tagged `TAG` count as that person (see Tagged devices, below). `remove TAG`, `list`. |
 | `ggd host logs [--follow]` | The container's log. |
 | `ggd host context` | Prints the folder the image is built from (a packaged `ggd` extracts its embedded context there first). |
@@ -498,7 +498,7 @@ who they are, then records a join request for you. Nobody comes in until you app
   down.
 - **The same from anywhere:**
   - your coding agent: the `join_requests`, `approve_join` and `deny_join` tools, which it should only use on your word;
-  - `ggd manage`, a screen with requests, invites, people and settings (`--popout` floats it in Rex);
+  - `ggd manage`, a screen with games, the engine, invites, requests, people, the studio and settings (`--popout` floats it in Rex);
   - the Mac app's Manage studio window.
   - A Mac or a Windows PC also shows a notification when someone knocks.
 - **Approving applies at once,** to the running studio, without ending anyone's session.

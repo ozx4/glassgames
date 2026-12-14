@@ -5,6 +5,7 @@
 //   ggd games remove GAME                                take a game out of the studio (its folder stays)
 //   ggd games rename GAME NEW NAME
 //   ggd games open GAME [--terminal rex|cmux|tmux] [--json]   the workspace opened on that game, with its settings
+//   ggd games default GAME [--json]                     make it the game the studio opens on without being told (what opening it does too, without opening it)
 //   ggd games settings GAME [set KEY VALUE | unset KEY] [--json]   your settings for the game (keys: layout, window, tab, theme, agent, bypass, default, hero, ownWindows)
 //   ggd games hero GAME ASSET|none [--json]              the asset or scene its thumbnail shows
 //   ggd games thumb [GAME] [--refresh] [--json]          draw the thumbnail again when the art changed (every game when none is named)
@@ -20,7 +21,7 @@ import { promisify } from "node:util";
 import type { Loaded } from "./core/load.ts";
 import { findAsset } from "./core/shot.ts";
 import { loadConfig, type HubConfig } from "./config.ts";
-import { addGame, setAssetCommand, effectiveSettings, findGame, gamesOf, GAME_KEYS, lastGame, loadGameSettings, removeGame, renameGame, setGameSetting, withGame, type Game } from "./games.ts";
+import { addGame, noteOpened, setAssetCommand, effectiveSettings, findGame, gamesOf, GAME_KEYS, lastGame, loadGameSettings, removeGame, renameGame, setGameSetting, withGame, type Game } from "./games.ts";
 import { assetThumbs, ensureThumb, thumbNow, type Thumb } from "./game_thumb.ts";
 import { splitCommand } from "./init.ts";
 import { gitBin } from "./save.ts";
@@ -40,7 +41,10 @@ export interface GamesDeps {
   /** The game's art as it is now (tests pass a fixed one). */
   loadArt?: (cfg: HubConfig, sourceId: string) => Promise<Loaded>;
   /** Making a game's folder: the setup's own (a test passes fakes). */
-  ctx?: () => Promise<GameCtx>;
+  /** Setup's tools for making a game's folder; `progress` is where their human lines go (stderr under --json). */
+  ctx?: (progress: (line: string) => void) => Promise<GameCtx>;
+  /** Human progress lines under --json, which keeps stdout to the one JSON answer (default: stderr). */
+  err?: (line: string) => void;
   /** The studio is being hosted from this computer. */
   hosting?: () => boolean;
   now?: () => number;
@@ -155,7 +159,9 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
     const how = [o.folder, o.github, o.newGithub, o.newGame ? "new" : undefined].filter((x) => x !== undefined);
     if (how.length !== 1) throw new Error("ggd games add needs one of: --folder PATH (a game's folder here), --github OWNER/NAME (a GitHub game), --new-github OWNER/NAME [--public] [--description TEXT] (a new repo on GitHub), --new [--name NAME] (a new local workspace)");
     const { newWorkspace, cloneGame, createGame } = await import("./setup.ts");
-    const ctx = await (d.ctx ?? defaultCtx(say))();
+    // With --json, stdout is the one JSON line the apps read; clone and create progress goes to stderr.
+    const progress = o.json ? (d.err ?? ((l: string) => void process.stderr.write(`${l}\n`))) : say;
+    const ctx = await (d.ctx ?? defaultCtx)(progress);
     let repo: string;
     let github: string | undefined;
     if (o.folder !== undefined) {
@@ -226,6 +232,14 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
     return d.open(g.id);
   }
 
+  if (sub === "default") {
+    const g = one();
+    noteOpened(g.id, (d.now ?? Date.now)(), file);
+    if (o.json) json({ default: g.id, name: g.name });
+    else say(`${g.name} opens by default now.`);
+    return 0;
+  }
+
   if (sub === "settings") {
     const g = one();
     pos.shift();
@@ -293,7 +307,7 @@ export async function gamesCommand(pos: string[], o: GameOptions, d: GamesDeps):
 }
 
 /** The real folder-making tools, as setup has them. */
-const defaultCtx = (say: (l: string) => void) => async (): Promise<GameCtx> => {
+const defaultCtx = async (say: (l: string) => void): Promise<GameCtx> => {
   const { realDeps } = await import("./setup.ts");
   return { d: realDeps(), say };
 };

@@ -33,6 +33,7 @@ internal sealed class MainWindow : Window
     private bool _wasHome;
     private bool _sized;
     private int _surface;
+    private int _saved;
 
     public MainWindow()
     {
@@ -43,6 +44,7 @@ internal sealed class MainWindow : Window
         _foot = new EngineFoot(_upgrade);
         _manageView = new ManageView(_manage, _setup, _upgrade, _foot, _updates);
         _setupView = new SetupView(_setup);
+        _foot.OpenEngine = () => _manageView.Select(Section.Engine);
 
         ExtendsContentIntoTitleBar = true;
         var drag = new Border { Height = 32, VerticalAlignment = VerticalAlignment.Top, Background = G.Clear };
@@ -190,6 +192,8 @@ internal sealed class MainWindow : Window
             Bring();
         }
         var home = _setup.Home && !_setup.Launching;
+        // A license was newly saved (a purchase, the unlock link, a pasted key): the Engine tab, where the install has started by itself.
+        if (_upgrade.Saved != _saved && home) { _saved = _upgrade.Saved; _manage.Section = Section.Engine; }
         Title = home ? (_setup.A.Side == Setup.Side.Join ? "Your studio" : "Manage studio") : "GlassGames";
         if (home != _wasHome || !_sized) Size(home);
         _purchase.Element.Visibility = home ? _purchase.Element.Visibility : Visibility.Collapsed;

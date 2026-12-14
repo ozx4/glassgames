@@ -60,7 +60,7 @@ public static class GameName
 
     /// <summary>owner/name, each part of letters, digits, dots, dashes and underscores, never "." or "..", never starting with a dash (it would be an option).</summary>
     public static bool IsRepo(string s) =>
-        Regex.IsMatch(s, "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$") && s.Split('/').All(p => p is not ("." or "..") && !p.StartsWith('-'));
+        Regex.IsMatch(s, "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\z") && s.Split('/').All(p => p is not ("." or "..") && !p.StartsWith('-'));
 }
 
 /// <summary>What setup prints on stderr that the window acts on.</summary>

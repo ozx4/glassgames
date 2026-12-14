@@ -114,12 +114,41 @@ ggd games settings GAME [set KEY VALUE | unset KEY]      # layout, window, tab, 
 ggd games hero GAME ASSET|none      # the asset or scene (trooper/run, scene/intro) the thumbnail shows
 ggd games thumb [GAME] [--refresh]  # draw the thumbnail again: it follows the art's commit and the hero
 ggd games assets GAME --json        # the assets, each with a small picture, to choose a hero from
+ggd games import [GAME] [--dry-run] [--offline] [--screenshot] [--json]   # fill the studio from what the game's repo has
+ggd games asset-command GAME "CMD {repo}"   # the game's own art command (replaces the built-in scanner's source)
+ggd scan REPO [--stats]             # the built-in scanner: prints a glassgames/assets@1 manifest for a repo's art files
 ```
 
 GAME is an id, a name, a GitHub repo or a folder name. The thumbnail is a PNG ggd draws (960 by 540, pixel art at a whole
 multiple of its size) and keeps under the studio's data folder; with no art it is the game's initials on graphite, so a
 card is never blank. `ggd studio --game GAME` and `ggd workspace open --game GAME` open on one game; without `--game`,
 the game the person opened last. Add the game's own settings only when the person asks.
+
+### Importing a game that already exists
+
+`ggd games import` (also run by setup, by `ggd games add` and by the studio's first open of a game with nothing set up)
+reads the game's repo and fills only what is empty, and records what it made in `<data>/import/ID.json`, so a re-run
+updates its own entries and never a person's: a name or description they changed, a task they moved, an art command
+they set. It reads the repo, and GitHub through `gh` (read only, only when gh is signed in); it writes only the studio's
+own data. The MCP tool `game_import` does the same (`dry_run` looks first).
+
+- **Info:** name and description (README title and first paragraph, project files), engine and language, and the
+  build, run, test and demo commands (`run.sh`, `test.sh`, npm scripts, dotnet, cargo, Godot, Unity). They show in the
+  studio's Overview and in the import record.
+- **Assets:** with no art command, a built-in scanner (`ggd scan`) becomes the game's art source. It reads PNG, JPEG,
+  GIF (animated), BMP and Aseprite files as sprites (a sheet is cut only when its name says how: `walk_32x32.png`,
+  `run-strip8.png`); `.spritefont` and `.ttf` fonts as a sample line; WAV as a waveform (other audio gets an icon);
+  glTF, GLB and OBJ models as a 3/4-view thumbnail from a software rasterizer (FBX, DAE and others get an icon);
+  MonoGame `Content.mgcb` entries are counted. Build output and tool folders are skipped; the scan is capped and says what
+  it left out in the manifest's name. Unchanged files come from a cache in the repo's `.git` folder.
+- **Plan:** markdown checklists (`- [ ]`, `- [x]`), roadmap sections and a "Next, in order: a, then b" sentence in ROADMAP,
+  TODO, PLAN, README, AGENTS.md, docs/ and guides/; GitHub issues and milestones become tasks and phases. Each imported
+  task carries an `import:` ref and says where it came from. Activity already comes from the repo's git history.
+- **Code-drawn games** (a renderer in code and almost no art files) get the task "Add a GlassGames art command". Its brief
+  tells a coding agent how to write a command that prints a [`glassgames/assets@1`](spec/assets-1.md) manifest from the
+  game's own renderer; `ggd games asset-command GAME "CMD {repo}"` registers it. Screenshots are never taken automatically,
+  because running a game opens a window on the person's screen; `--screenshot` captures only where a virtual screen
+  exists (Linux with Xvfb and ImageMagick). A picture named screenshot, cover or banner in the repo is the thumbnail.
 
 ## Invite and join flow
 

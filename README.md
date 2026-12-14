@@ -23,9 +23,10 @@ Tailscale network. Everyone sees the same thing at once, while each person's cod
 CLI, OpenCode and others) works on their own computer, with an [MCP server](docs/agents.md) built in. The game can live
 on GitHub, or stay on your computer and be shared through the studio.
 
-Art is optional. The studio opens with no art source. Give it one with `--asset-command` (a command in your game's
-repo that prints its art) and the art tabs light up, showing the art as the game's own code
-draws it.
+Art is optional. A game that already exists is imported automatically: `ggd games import` reads its repo and fills the
+studio with its name, commands, images, fonts, audio and 3D models, and its checklists, roadmap and GitHub issues as tasks
+and phases, without overwriting anything you set. Give the studio your own art with `--asset-command` (a command in
+your game's repo that prints its art) and the art tabs show the art as the game's own code draws it.
 
 GlassGames is published by Drycraf, Inc. under the Apache-2.0 license. Site: glassgames.dev. Command: `ggd`.
 Status: an early release, 0.2.9.

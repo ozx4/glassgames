@@ -233,6 +233,12 @@ export interface Inspected {
   contextHash?: string;
 }
 
+/**
+ * An image ID without its `sha256:` prefix: Docker names an image `sha256:abc…` and Podman `abc…`, and the container's
+ * image is compared with the image's own ID (`image inspect --format {{.Id}}`), so both are read the same way.
+ */
+export const bareId = (id: string): string => id.trim().replace(/^sha256:/, "");
+
 /** `docker inspect NAME`'s output: one container, or none (an empty list or a failed call). */
 export function parseInspect(out: string): Inspected {
   let c: Record<string, any> | undefined;
@@ -244,7 +250,9 @@ export function parseInspect(out: string): Inspected {
   }
   if (!c || typeof c !== "object") return { state: "missing" };
   const st = c.State?.Status;
-  // "restarting" is Docker's own restart policy at work: not ours to interfere with.
+  // "restarting" is Docker's own restart policy at work: not ours to interfere with. Podman's states (created, configured,
+  // exited, stopped, paused) all mean "not running": the supervisor starts it itself, since a Podman machine doesn't
+  // bring `--restart unless-stopped` containers back after it restarts.
   const state: ContainerState = st === "running" || st === "restarting" ? "running" : "stopped";
   return {
     state,

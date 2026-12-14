@@ -40,7 +40,7 @@ async function observe(d: SupervisorDeps, s: HostState): Promise<Observed> {
 }
 
 /** One check. Returns the line it logged, if any (for tests). */
-export async function tick(d: SupervisorDeps): Promise<string | undefined> {
+export async function tick(d: SupervisorDeps, again = true): Promise<string | undefined> {
   const s = d.state();
   const todo = decide(await observe(d, s));
   // `ggd host down` may have landed while Docker was being asked: act only if the host is still meant to be up.
@@ -57,6 +57,9 @@ export async function tick(d: SupervisorDeps): Promise<string | undefined> {
       result = `engine start failed: ${firstLine((e as Error).message)}`;
     }
     d.log(`host: ${result}`);
+    // A Podman machine doesn't bring containers back when it starts (its restart service is off): start the container in
+    // this same check, so a sign-in costs one tick, not two. Colima's VM restarts its containers itself, as before.
+    if (again && result === "engine started" && d.engine!.engine().kind === "podman") return (await tick(d, false)) ?? result;
     return result;
   }
   if (todo.action === "none") {

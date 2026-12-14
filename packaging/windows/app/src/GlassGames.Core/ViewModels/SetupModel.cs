@@ -75,7 +75,14 @@ public sealed class SetupModel
     /// <summary>Waiting for the person to approve the studio in the browser: setup runs again by itself until it is.</summary>
     public bool Approving { get; set; }
     public bool WaitingForTools { get; set; }
-    public bool StartingDocker { get; set; }
+    /// <summary>What the studio's engine is doing now (its programs downloading, its machine starting), from setup's own lines.</summary>
+    public string? EnginePhase { get; set; }
+    /// <summary>A host's PC has no WSL: waiting for the person to press "Allow GlassGames to install WSL" (the one Windows prompt follows).</summary>
+    public bool NeedsWsl { get; set; }
+    /// <summary>The person allowed it: setup runs with --allow-wsl from now on.</summary>
+    public bool AllowWsl { get; set; }
+    /// <summary>WSL is installed and Windows has to restart before the studio can start.</summary>
+    public bool RestartNeeded { get; set; }
 
     /// <summary>Asked for a folder (the app shows the picker); null in a test.</summary>
     public Func<string, string, Task<string?>>? ChooseFolder { get; set; }
@@ -296,7 +303,7 @@ public sealed class SetupModel
     {
         get
         {
-            if (Running is not null || Installing || Approving || WaitingForTools || StartingDocker) return false;
+            if (Running is not null || Installing || Approving || WaitingForTools || NeedsWsl) return false;
             switch (CurrentStep)
             {
                 case Step.Run: return Report?.Complete == true || Failure is not null || Stuck;
@@ -386,6 +393,7 @@ public sealed class SetupModel
             {
                 // Only the game, and whether the agent is added: the rest of setup has its defaults.
                 var f = new List<string> { "--host", "--no-open" };
+                if (AllowWsl) f.Add("--allow-wsl");
                 if (A.GameKind == "local") f.AddRange(["--new-workspace", "--name", LocalFolder]);
                 else if (A.GameKind == "github" && CreatingRepo) { f.AddRange(["--new-github", NewRepoFull]); if (A.NewRepoPublic == true) f.Add("--public"); }
                 else if (A.GameKind == "github") f.AddRange(["--github", A.Github.Trim()]);
@@ -459,23 +467,6 @@ public sealed class SetupModel
             }
             finally { WaitingForTools = false; }
         }
-        // A host's studio runs in Docker: installed but not running, it is started rather than left to stop setup.
-        if (A.Side == Side.Host && DockerEngine.Cli is not null && !await DockerEngine.RunningAsync())
-        {
-            StartingDocker = true;
-            Notify();
-            try
-            {
-                DockerEngine.Start();
-                for (var i = 0; i < 40; i++)
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(3));
-                    if (CurrentStep != Step.Run) return;
-                    if (await DockerEngine.RunningAsync()) break;
-                }
-            }
-            finally { StartingDocker = false; }
-        }
         await RefreshAsync();
         if (CurrentStep != Step.Run || Failure is not null) return;
         if (Report?.Complete == true) { Finished(); return; }
@@ -489,7 +480,9 @@ public sealed class SetupModel
         {
             if (Installing) return "Installing GlassGames on this PC";
             if (WaitingForTools) return $"Waiting for {string.Join(" and ", MissingTools.Select(t => t.Name))} to be installed";
-            if (StartingDocker) return "Starting Docker";
+            if (NeedsWsl) return "Waiting for you to allow WSL";
+            if (RestartNeeded) return "Restart Windows to finish";
+            if (Running is not null && EnginePhase is { } phase && (Current is null or "host-up")) return phase;
             if (ApprovalPending) return "Waiting for you to approve the studio in your browser";
             if (Failure is not null) return "Setup stopped";
             var id = Current ?? Report?.Steps.FirstOrDefault(s => s.Status == "needed")?.Id;
@@ -511,7 +504,7 @@ public sealed class SetupModel
     }
 
     /// <summary>Setup ran and stopped short of done with nothing running or waited on: the key runs it again.</summary>
-    public bool Stuck => Report is not null && !Report.Complete && Running is null && !Installing && !WaitingForTools && !StartingDocker && !Approving;
+    public bool Stuck => Report is not null && !Report.Complete && Running is null && !Installing && !WaitingForTools && !NeedsWsl && !Approving;
 
     /// <summary>How far setup is: the steps done or not needed, of all of them.</summary>
     public double Progress
@@ -568,8 +561,12 @@ public sealed class SetupModel
         r.Steps.Any(s => (s.Id is "host-up" or "finish") && s.Status is not ("done" or "skipped"));
 
     /// <summary>A line setup printed on stderr: the studio's sign-in link (opened once each), and the line for co-devs.</summary>
-    private void Watch(string line)
+    public void Watch(string line)
     {
+        if (SetupLines.ReachedElevation(line)) _elevated = true;
+        if (SetupLines.EnginePhase(line) is { } phase) EnginePhase = phase;
+        if (SetupLines.NeedsWslConsent(line)) NeedsWsl = true;
+        if (SetupLines.NeedsRestart(line)) RestartNeeded = true;
         if (SetupLines.SignInUrl(line) is { } u)
         {
             SignInUrl = u;
@@ -583,6 +580,27 @@ public sealed class SetupModel
         if (SignInUrl is { } u) Opener.Url(u);
     }
 
+    /// <summary>The person pressed "Allow GlassGames to install WSL": setup runs again with --allow-wsl (Windows asks once, then it carries on).</summary>
+    private bool _elevated;
+
+    /// <summary>
+    /// A run ended. The Allow answer was for one run's one prompt: when that run reached the prompt (and whichever way it
+    /// went, a Yes, a No or a failure), the next run asks again rather than carrying the permission along.
+    /// </summary>
+    public void RunEnded()
+    {
+        if (_elevated) AllowWsl = false;
+        _elevated = false;
+    }
+
+    public async Task AllowWslAsync()
+    {
+        AllowWsl = true;
+        NeedsWsl = false;
+        Notify();
+        await RunAllAsync();
+    }
+
     /// <summary>One step's own key: <c>--only STEP</c> with the flag that lets it reach outside this PC.</summary>
     public async Task PerformAsync(string id, IReadOnlyList<string> flags)
     {
@@ -590,6 +608,9 @@ public sealed class SetupModel
         Running = id;
         Current = id == "all" ? null : id;
         Failure = null;
+        EnginePhase = null;
+        NeedsWsl = false;
+        RestartNeeded = false;
         Log.Add("");
         Log.Add($"$ ggd setup {(id == "all" ? "" : $"--only {id} ")}{string.Join(' ', flags)}".TrimEnd());
         Notify();
@@ -612,6 +633,7 @@ public sealed class SetupModel
         }
         Running = null;
         Current = null;
+        RunEnded();
         // This run finished setup: on to the end, and with "Open when installed" the workspace opens.
         if (!wasComplete && Report?.Complete == true) Finished();
         Notify();

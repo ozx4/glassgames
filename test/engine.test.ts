@@ -19,16 +19,19 @@ const bad = (err = "no"): RunResult => ({ ok: false, out: "", err });
 
 // ---------- which engine ----------
 
-test("a new Mac host gets GlassGames' own Colima, a new Linux or Windows host the docker it has; --engine docker keeps Docker Desktop or OrbStack available", () => {
+test("a new Mac host gets GlassGames' own Colima, a new Windows host its own Podman, a new Linux host the docker it has; --engine docker keeps Docker Desktop or OrbStack available", () => {
   assert.deepEqual(chooseEngine({ platform: "darwin", hasHost: false }), { record: { kind: "colima", profile: "glassgames" }, why: "new host" });
   assert.equal(chooseEngine({ platform: "linux", hasHost: false }).record.kind, "docker");
-  assert.equal(chooseEngine({ platform: "win32", hasHost: false }).record.kind, "docker");
+  assert.deepEqual(chooseEngine({ platform: "win32", hasHost: false }), { record: { kind: "podman", machine: "glassgames" }, why: "new host" });
+  assert.equal(chooseEngine({ platform: "win32", hasHost: false, flag: "docker" }).record.kind, "docker", "--engine docker keeps Docker Desktop on Windows");
   assert.deepEqual(chooseEngine({ platform: "darwin", hasHost: false, flag: "docker" }), { record: { kind: "docker" }, why: "chosen" });
   for (const v of ["docker", "desktop", "orbstack", "Docker"]) assert.equal(parseKind(v), "docker");
   assert.equal(parseKind("colima"), "colima");
   assert.equal(parseKind(undefined), undefined);
-  assert.throws(() => parseKind("podman"), /colima .* or docker/);
+  assert.equal(parseKind("podman"), "podman");
+  assert.throws(() => parseKind("kubernetes"), /colima .* podman .* or docker/);
   assert.throws(() => chooseEngine({ platform: "linux", hasHost: false, flag: "colima" }), /for a Mac/);
+  assert.throws(() => chooseEngine({ platform: "darwin", hasHost: false, flag: "podman" }), /for Windows/);
 });
 
 test("a host made before engines were recorded (0.2.x) stays on Docker; a recorded engine wins; moving a host to another engine is refused, never done", () => {
@@ -55,7 +58,8 @@ test("the host state keeps the engine: written, read back, and a host file witho
   assert.deepEqual(recordedEngine(dir), { record: rec, hasHost: true });
   assert.deepEqual(recordedEngine(tmp()), { hasHost: false }, "no state at all: a new host");
   // Junk is dropped, never trusted.
-  assert.equal(cleanEngine({ kind: "podman" }), undefined);
+  assert.deepEqual(cleanEngine({ kind: "podman", machine: "Bad Name", profile: "x" }), { kind: "podman" });
+  assert.equal(cleanEngine({ kind: "kubernetes" }), undefined);
   assert.deepEqual(cleanEngine({ kind: "colima", profile: "Bad Name", mounts: ["rel", "/ok", "/a:b", 3] }), { kind: "colima", mounts: ["/ok"] });
   assert.deepEqual(cleanEngine({ kind: "docker", context: "desktop-linux", profile: "x" }), { kind: "docker", context: "desktop-linux" });
 });
@@ -417,6 +421,18 @@ test("host up on a new Mac host starts GlassGames' own engine, records it, and n
   assert.match(t.out.join("\n"), /"engine": "Colima/);
 });
 
+test("host up on a new Windows host chooses its own Podman and records the machine (the engine answers: no WSL step, no prompt); --engine docker keeps Docker Desktop", async () => {
+  const t = hostSetup("win32");
+  assert.equal(await hostCommand(["up"], { config: t.configFile }, t.deps), 0, t.out.join("\n"));
+  assert.deepEqual(readState(t.dir).engine, { kind: "podman", machine: "glassgames", engineHome: path.join(t.home, "eng") }, "the engine's folders are recorded with it, like Colima's");
+  assert.match(t.out.join("\n"), /Podman, GlassGames' own/);
+  assert.ok(t.calls.some((c) => c[0] === "docker" && c[1] === "run"));
+  assert.ok(!t.calls.some((c) => c[0] === "docker" && c[1] === "context"), "no docker context call");
+  const d = hostSetup("win32");
+  assert.equal(await hostCommand(["up"], { config: d.configFile, engine: "docker" }, d.deps), 0, d.out.join("\n"));
+  assert.equal(readState(d.dir).engine?.kind, "docker");
+});
+
 test("host up for a folder outside the home folder shares it with the VM (a config home outside $HOME)", async () => {
   const outside = tmp();
   const t = hostSetup("darwin", { XDG_CONFIG_HOME: path.join(outside, "cfg") });
@@ -451,7 +467,7 @@ test("--engine docker on a new Mac host chooses Docker Desktop or OrbStack: no V
   assert.equal(await hostCommand(["up"], { config: t.configFile, engine: "docker" }, t.deps), 0, t.out.join("\n"));
   assert.ok(!t.calls.some((c) => c[0] === "colima"));
   assert.equal(readState(t.dir).engine?.kind, "docker");
-  await assert.rejects(hostCommand(["up"], { config: t.configFile, engine: "podman" }, t.deps), /--engine podman/);
+  await assert.rejects(hostCommand(["up"], { config: t.configFile, engine: "kubernetes" }, t.deps), /--engine kubernetes/);
 });
 
 // ---------- the programs (src/tools.ts) ----------
@@ -902,4 +918,29 @@ test("nit: an Apple-silicon Mac under Rosetta gets arm64 tools; macOS older than
   const home = tmp();
   const m = makeEngineManager({ platform: "darwin", home, env: {}, run: async () => ok(), recorded: () => ({ hasHost: false }), osRelease: () => "21.6.0", noSocketCheck: true });
   await assert.rejects(m.start([], () => undefined), /needs macOS 13 or newer .*macOS 12/);
+});
+
+test("host remove --purge on a Podman engine: an engine that can't start, or a machine that isn't there, never stops the removal; the machine is deleted and the host state cleared", async () => {
+  for (const present of [true, false]) {
+    const t = hostSetup("win32");
+    writeState(t.dir, { enabled: true, people: {}, engine: { kind: "podman", machine: "glassgames" }, run: { ...SETTINGS, platform: "win32", hubJson: path.join(t.dir, "hub.json"), tokenFile: path.join(t.home, "data", "bridge.token"), mirrorRoot: t.deps.mirrorRoot } });
+    const log: string[] = [];
+    const engine = {
+      engine: () => ({ kind: "podman", managed: true, label: "Podman", cli: "podman", env: {} }),
+      present: async () => present,
+      start: async () => { log.push("start"); throw new Error("the Podman machine glassgames was made without user-mode networking"); },
+      destroy: async () => void log.push("destroy"),
+      record: () => ({ kind: "podman" }),
+    } as unknown as EngineManager;
+    const deps: HostDeps = { ...t.deps, engine, run: async () => bad("Cannot connect") };
+    assert.equal(await hostCommand(["remove"], { config: t.configFile, purge: true }, deps), 0, t.out.join("\n"));
+    assert.deepEqual(log, present ? ["start", "destroy"] : ["destroy"], present ? "tried to start, then destroyed anyway" : "no machine: nothing to start");
+    assert.ok(!fs.existsSync(path.join(t.dir, "state.json")) && !fs.existsSync(t.dir), "the host state is gone");
+    if (present) assert.match(t.out.join("\n"), /engine didn't start .*user-mode networking.*removing what can be removed/);
+  }
+  // A Docker engine that isn't reachable still stops the removal, as before.
+  const d = hostSetup("win32");
+  writeState(d.dir, { enabled: true, people: {}, engine: { kind: "docker" }, run: { ...SETTINGS, platform: "win32", hubJson: path.join(d.dir, "hub.json"), tokenFile: path.join(d.home, "data", "bridge.token"), mirrorRoot: d.deps.mirrorRoot } });
+  const docker = { engine: () => ({ kind: "docker", managed: false }), destroy: async () => undefined } as unknown as EngineManager;
+  assert.equal(await hostCommand(["remove"], { config: d.configFile }, { ...d.deps, engine: docker, run: async () => bad("Cannot connect") }), 1);
 });

@@ -7,18 +7,22 @@
 //           ggd keeps its own copies of colima, limactl and docker (src/engine_tools.ts) and its own COLIMA_HOME, and
 //           always reaches the engine by DOCKER_HOST: it never uses, starts or changes the person's own Colima
 //           profiles, and never depends on or changes their current docker context.
+//   podman  A GlassGames-owned Podman machine (a WSL 2 distro with user-mode networking). The default on Windows: free
+//           and open source (Apache 2.0), no Docker Desktop, no admin rights except the one that installs WSL itself on a
+//           PC that lacks it (a host's one UAC prompt, src/engine_win.ts). ggd keeps its own podman.exe (src/tools.ts)
+//           and always names its machine with --connection, so it never uses or changes the person's own machines.
 //   docker  Whatever docker the computer already has (Docker Desktop, OrbStack, Docker Engine on Linux). Hosts made
 //           before the engine was recorded (0.2.x) are this one, and stay on it.
 //
 // The pure half is here (what to choose, the environment, the mounts); the half that touches the disk, the network
-// and the VM is src/engine_manage.ts. A Windows Podman engine adds a kind here and a case in `resolveEngine`.
+// and the VM is src/engine_manage.ts (the Windows half of it is src/engine_win.ts).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { plannedPath, toolsRoot } from "./tools.ts";
 
-export type EngineKind = "colima" | "docker";
-export const ENGINE_KINDS: readonly EngineKind[] = ["colima", "docker"];
+export type EngineKind = "colima" | "docker" | "podman";
+export const ENGINE_KINDS: readonly EngineKind[] = ["colima", "docker", "podman"];
 
 /** What the host state keeps about the engine: enough to find the same engine again, never a secret. */
 export interface EngineRecord {
@@ -29,6 +33,8 @@ export interface EngineRecord {
   context?: string;
   /** colima: the folders the VM was last started sharing (read-only): the ones the studio's container binds. */
   mounts?: string[];
+  /** podman: the machine (and connection) name ggd owns. */
+  machine?: string;
   /**
    * colima: where this host's engine folder and tools folder are, when they aren't the defaults. Recorded so every
    * process that touches the host (setup, the launchd service and its supervisor, the app) finds the same VM and the
@@ -47,11 +53,15 @@ export interface Engine {
   label: string;
   /** ggd starts and stops it (a VM it owns), as opposed to one the person runs. */
   managed: boolean;
-  /** The docker program: an absolute path for a managed engine, else the name `docker` (found on the PATH). */
+  /** The docker program: an absolute path for a managed engine, else the name `docker` (found on the PATH). For Podman, podman.exe. */
   cli: string;
+  /** Words the CLI gets before every docker-style command: Podman's `--connection NAME`, so a call can only reach ggd's own machine. */
+  prefix?: string[];
   /** Set where the value is a string, removed where it is undefined (a context or host the person has chosen must not leak in). */
   env: Record<string, string | undefined>;
   profile?: string;
+  /** podman: the machine and the folders of the engine's own, for the manager. */
+  podman?: { machine: string; dir: string; podman: string; bin: string };
   /** colima: the folders (and files) of the engine's own, for the manager. */
   colima?: { dir: string; colima: string; limactl: string; docker: string; home: string; socket: string; dockerConfig: string };
 }
@@ -64,17 +74,23 @@ export const PROFILE_NAME = /^[a-z][a-z0-9-]{0,30}$/;
 export const DOCKER_APP_BIN = "/Applications/Docker.app/Contents/Resources/bin";
 export const orbstackBin = (home: string): string => path.join(home, ".orbstack", "bin");
 
-/** The engine a new host gets on a platform. Windows (Podman) changes its line here. */
+/** The engine a new host gets on a platform: Colima on a Mac, Podman on Windows, the computer's own Docker Engine on Linux. */
 export function defaultKind(platform: NodeJS.Platform): EngineKind {
-  return platform === "darwin" ? "colima" : "docker";
+  return platform === "darwin" ? "colima" : platform === "win32" ? "podman" : "docker";
 }
+
+/** The Podman machine GlassGames owns. `GLASSGAMES_PODMAN_MACHINE` names another (tests and side-by-side proofs). */
+export const PODMAN_MACHINE = "glassgames";
+/** The name Podman gives the machine a person makes with a plain `podman machine init`: never ggd's. */
+export const RESERVED_MACHINES: readonly string[] = ["podman-machine-default"];
+const machineName = (m: string): boolean => PROFILE_NAME.test(m) && !RESERVED_MACHINES.includes(m);
 
 export function parseKind(v: string | undefined): EngineKind | undefined {
   if (v === undefined) return undefined;
   const k = v.trim().toLowerCase();
   // "desktop" and "orbstack" name the same thing as "docker": the docker the computer already has.
   const kind = k === "desktop" || k === "orbstack" ? "docker" : k;
-  if (!(ENGINE_KINDS as readonly string[]).includes(kind)) throw new Error(`--engine ${v}: choose colima (GlassGames' own free engine, the default on a Mac) or docker (Docker Desktop, OrbStack or Docker Engine, as already installed)`);
+  if (!(ENGINE_KINDS as readonly string[]).includes(kind)) throw new Error(`--engine ${v}: choose colima (GlassGames' own free engine, the default on a Mac), podman (GlassGames' own free engine, the default on Windows) or docker (Docker Desktop, OrbStack or Docker Engine, as already installed)`);
   return kind as EngineKind;
 }
 
@@ -82,20 +98,22 @@ export function parseKind(v: string | undefined): EngineKind | undefined {
 export function cleanEngine(raw: unknown): EngineRecord | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
-  if (r.kind !== "colima" && r.kind !== "docker") return undefined;
+  if (r.kind !== "colima" && r.kind !== "docker" && r.kind !== "podman") return undefined;
   const mounts = Array.isArray(r.mounts) ? r.mounts.filter((m): m is string => typeof m === "string" && path.isAbsolute(m) && !/[\r\n\0:,]/.test(m)) : [];
   return {
     kind: r.kind,
     ...(r.kind === "colima" && typeof r.profile === "string" && PROFILE_NAME.test(r.profile) ? { profile: r.profile } : {}),
     ...(r.kind === "docker" && typeof r.context === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(r.context) ? { context: r.context } : {}),
     ...(r.kind === "docker" && typeof r.host === "string" && validSocketHost(r.host) ? { host: r.host } : {}),
-    ...(r.kind === "colima" && typeof r.engineHome === "string" && validFolder(r.engineHome) ? { engineHome: r.engineHome } : {}),
-    ...(r.kind === "colima" && typeof r.toolsHome === "string" && validFolder(r.toolsHome) ? { toolsHome: r.toolsHome } : {}),
+    ...((r.kind === "colima" || r.kind === "podman") && typeof r.engineHome === "string" && validFolder(r.engineHome) ? { engineHome: r.engineHome } : {}),
+    ...((r.kind === "colima" || r.kind === "podman") && typeof r.toolsHome === "string" && validFolder(r.toolsHome) ? { toolsHome: r.toolsHome } : {}),
     ...(r.kind === "colima" && mounts.length ? { mounts } : {}),
+    ...(r.kind === "podman" && typeof r.machine === "string" && machineName(r.machine) ? { machine: r.machine } : {}),
   };
 }
 
-const validFolder = (v: string): boolean => path.isAbsolute(v) && !/[\r\n\0:,]/.test(v);
+/** An absolute folder: no line break, comma or colon (but a Windows drive's), and none of PowerShell's quote characters (a Windows folder may reach an elevated script). */
+const validFolder = (v: string): boolean => path.isAbsolute(v) && !/[\r\n\0,'\u2018\u2019\u201A\u201B]/.test(v) && !v.replace(/^[A-Za-z]:(?=[\\/])/, "").includes(":");
 /** `unix:///absolute/socket`: the only DOCKER_HOST a host is kept on (a remote daemon can't see this computer's folders). */
 export const validSocketHost = (v: string): boolean => /^unix:\/\/\/[^\r\n\0]+$/.test(v) && !v.includes("..");
 
@@ -103,6 +121,7 @@ export const validSocketHost = (v: string): boolean => /^unix:\/\/\/[^\r\n\0]+$/
 export function envHomes(env: NodeJS.ProcessEnv): { engineHome?: string; toolsHome?: string } {
   const e = env.GLASSGAMES_ENGINE_HOME;
   const t = env.GLASSGAMES_TOOLS_HOME;
+  if (t) toolsRoot(env); // refuses a folder holding PowerShell's quote characters, loudly
   return { ...(e && validFolder(e) ? { engineHome: e } : {}), ...(t && validFolder(t) ? { toolsHome: t } : {}) };
 }
 
@@ -126,20 +145,26 @@ export interface ChoiceInput {
 export function chooseEngine(i: ChoiceInput): { record: EngineRecord; why: "recorded" | "existing host" | "new host" | "chosen" } {
   const profile = i.env?.GLASSGAMES_COLIMA_PROFILE;
   if (profile !== undefined && !PROFILE_NAME.test(profile)) throw new Error(`GLASSGAMES_COLIMA_PROFILE=${profile}: a profile name is lowercase letters, digits and dashes`);
+  const machine = i.env?.GLASSGAMES_PODMAN_MACHINE;
+  if (machine !== undefined && !machineName(machine)) throw new Error(`GLASSGAMES_PODMAN_MACHINE=${machine}: a machine name is lowercase letters, digits and dashes, and not podman-machine-default (the machine a plain \`podman machine init\` makes is the person's own)`);
   const current: EngineRecord | undefined = i.recorded ?? (i.hasHost ? { kind: "docker" } : undefined);
   if (current) {
     if (i.flag && i.flag !== current.kind) {
       throw new Error(
-        `this studio runs on ${current.kind === "colima" ? "GlassGames' own engine (Colima)" : "Docker"}, where its data and its Tailscale sign-in are, and --engine ${i.flag} would start it again with none: ` +
+        `this studio runs on ${current.kind === "colima" ? "GlassGames' own engine (Colima)" : current.kind === "podman" ? "GlassGames' own engine (Podman)" : "Docker"}, where its data and its Tailscale sign-in are, and --engine ${i.flag} would start it again with none: ` +
           `ggd host remove (--purge deletes its data) first, then ggd host up --engine ${i.flag}`,
       );
     }
-    return { record: withProfile(current, profile), why: i.recorded ? "recorded" : "existing host" };
+    return { record: withMachine(withProfile(current, profile), machine), why: i.recorded ? "recorded" : "existing host" };
   }
   const kind = i.flag ?? defaultKind(i.platform);
   if (kind === "colima" && i.platform !== "darwin") throw new Error("the managed Colima engine is for a Mac: use --engine docker here");
-  return { record: withProfile({ kind }, profile, i.env, true), why: i.flag ? "chosen" : "new host" };
+  if (kind === "podman" && i.platform !== "win32") throw new Error("the managed Podman engine is for Windows: use --engine docker here");
+  return { record: withMachine(withProfile({ kind }, profile, i.env, true), machine, i.env, true), why: i.flag ? "chosen" : "new host" };
 }
+
+const withMachine = (r: EngineRecord, machine: string | undefined, env?: NodeJS.ProcessEnv, fresh = false): EngineRecord =>
+  r.kind === "podman" ? { ...r, machine: r.machine ?? machine ?? PODMAN_MACHINE, ...(fresh && env ? envHomes(env) : {}) } : r;
 
 /** A colima record for a new host names its profile and any non-default folders from the environment; an existing record is used as it is. */
 const withProfile = (r: EngineRecord, profile: string | undefined, env?: NodeJS.ProcessEnv, fresh = false): EngineRecord =>
@@ -196,13 +221,25 @@ export function colimaEnv(c: NonNullable<Engine["colima"]>): Record<string, stri
   return { COLIMA_HOME: c.home, PATH: colimaPath(c), LIMA_HOME: path.join(c.home, "_lima") };
 }
 
+/** The managed Podman engine's paths: the machine it owns and the pinned podman.exe (planned, not looked up). */
+export function podmanPaths(dir: string, machine: string, tools: { root?: string; target?: { platform: NodeJS.Platform; arch: string } } = {}): NonNullable<Engine["podman"]> {
+  const t = { ...(tools.root ? { root: tools.root } : {}), ...(tools.target ? { target: tools.target } : {}) };
+  // Windows paths are written with backslashes whatever computer computes them (the tests run on a Mac).
+  const podman = plannedPath("podman", t);
+  return { machine, dir, podman, bin: podman.replace(/[\\/][^\\/]*$/, "") };
+}
+
 /** Variables that could point the docker CLI somewhere other than the engine ggd chose. */
 const DOCKER_STEERING = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG", "DOCKER_API_VERSION", "DOCKER_DEFAULT_PLATFORM", "BUILDX_BUILDER", "DOCKER_BUILDKIT", "COMPOSE_FILE", "COLIMA_HOME", "LIMA_HOME", "COLIMA_PROFILE"] as const;
+/** Variables that could point podman at another machine, another configuration or another machine provider (Hyper-V needs admin). */
+const PODMAN_STEERING = ["CONTAINER_HOST", "CONTAINER_CONNECTION", "CONTAINER_SSHKEY", "CONTAINERS_CONF", "CONTAINERS_CONF_OVERRIDE", "CONTAINERS_REGISTRIES_CONF", "CONTAINERS_STORAGE_CONF", "PODMAN_CONNECTIONS_CONF", "XDG_CONFIG_HOME"] as const;
 
 export interface ResolveInput {
   platform: NodeJS.Platform;
   home: string;
   env: NodeJS.ProcessEnv;
+  /** The computer's CPU architecture (process.arch): which pinned build of a tool is meant. */
+  arch?: string;
 }
 
 /** The engine for a record: its CLI and the environment that reaches it. Pure: nothing is looked up on the disk. */
@@ -219,10 +256,36 @@ export function resolveEngine(r: EngineRecord, i: ResolveInput): Engine {
       env: { ...env, ...colimaEnv(c), DOCKER_HOST: `unix://${c.socket}`, DOCKER_CONFIG: c.dockerConfig, DOCKER_BUILDKIT: "0" },
     };
   }
+  if (r.kind === "podman") {
+    const machine = r.machine ?? PODMAN_MACHINE;
+    const p = podmanPaths(r.engineHome ?? engineHome({}, i.home), machine, { root: r.toolsHome ?? toolsRoot({}, i.home), target: { platform: i.platform, arch: i.arch ?? process.arch } });
+    const env: Record<string, string | undefined> = Object.fromEntries([...DOCKER_STEERING, ...PODMAN_STEERING].map((k) => [k, undefined]));
+    return {
+      kind: "podman", label: "Podman (GlassGames' own engine)", managed: true, cli: p.podman, prefix: ["--connection", machine], profile: machine, podman: p,
+      // WSL 2 is the provider: Hyper-V machines need admin rights, and a provider set in the person's shell must not change that.
+      env: { ...env, CONTAINERS_MACHINE_PROVIDER: "wsl" },
+    };
+  }
   // The docker the computer has. A context recorded when the host was made keeps the host where it was made, whatever
   // the person selects later; DOCKER_HOST in their shell is theirs and is left as it is.
   const env: Engine["env"] = r.context ? { DOCKER_CONTEXT: r.context } : r.host ? { DOCKER_HOST: r.host, DOCKER_CONTEXT: undefined } : {};
   return { kind: "docker", label: "Docker", managed: false, cli: "docker", env };
+}
+
+/**
+ * The words a docker-style call is run with on this engine. Docker and Colima take it as it is. Podman gets its machine
+ * named (`--connection`, so the call can only reach ggd's own machine whatever the person's default connection is), and
+ * the few places its CLI differs from docker's are mapped here, once, instead of at every call:
+ *   info --format {{.ServerVersion}}  is podman's {{.Version.Version}} (podman info has its own structure)
+ *   build                             writes docker-format images (--format docker), so a HEALTHCHECK or SHELL in a
+ *                                     Dockerfile is kept (OCI images drop them); the Dockerfile's own FROM is fully named
+ */
+export function engineArgs(e: Pick<Engine, "kind" | "prefix"> | undefined, args: string[]): string[] {
+  if (e?.kind !== "podman") return args;
+  let a = args;
+  if (a[0] === "info") a = a.map((w) => (w === "{{.ServerVersion}}" ? "{{.Version.Version}}" : w));
+  if (a[0] === "build" && !a.includes("--format")) a = ["build", "--format", "docker", ...a.slice(1)];
+  return [...(e.prefix ?? []), ...a];
 }
 
 /** The PATH a `docker`-kind engine runs with: the caller's, plus where Docker Desktop and OrbStack keep their CLIs. */

@@ -71,7 +71,7 @@ import { png, type Ground } from "./view/draw.ts";
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -260,7 +260,7 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "host") {
     // Hosting the shared studio on this computer: the background service, its Docker container, its Tailscale sign-in.
     const { hostCommand } = await import("./host.ts");
-    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]) });
+    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
   }
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
   if (cmd === "setup" || cmd === "open") {

@@ -36,6 +36,11 @@ export interface HubConfig {
    * only on them, never on an untagged device signed in as them (tailnets that tag their owners' devices refuse those).
    */
   devices?: Record<string, string>;
+  /**
+   * Tagged machines let in one at a time, by their Tailscale node ID (StableID), to a key in people: what approving a
+   * machine's join request adds. Exact, unlike devices: another machine with the same tags is not let in.
+   */
+  machines?: Record<string, string>;
   sources: SourceConfig[];
   /** Where built manifests are kept between restarts. */
   dataDir: string;
@@ -166,6 +171,7 @@ export function parseConfig(raw: unknown, baseDir: string): HubConfig {
   }
   const hosting = o.hosting === undefined ? undefined : parseHosting(o.hosting);
   const devices = o.devices === undefined ? undefined : parseDevices(o.devices, people, hosting?.tags ?? []);
+  const machines = o.machines === undefined ? undefined : parseMachines(o.machines, people);
   if (o.github !== undefined && (typeof o.github !== "string" || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(o.github) || o.github.split("/").some((p) => p === "." || p === ".."))) fail("github must be owner/repo, like example-org/example-game");
   return {
     name: str("name", "GlassGames"),
@@ -175,6 +181,7 @@ export function parseConfig(raw: unknown, baseDir: string): HubConfig {
     hostnames: ((o.hostnames as unknown[]) ?? ["localhost", "127.0.0.1"]).map(String).map((h) => h.toLowerCase()),
     people,
     ...(devices && Object.keys(devices).length ? { devices } : {}),
+    ...(machines && Object.keys(machines).length ? { machines } : {}),
     sources,
     dataDir: path.resolve(baseDir, str("dataDir", "data")),
     ...(work ? { work } : {}),
@@ -183,6 +190,18 @@ export function parseConfig(raw: unknown, baseDir: string): HubConfig {
     ...(shared ? { shared } : {}),
     ...(hosting ? { hosting } : {}),
   };
+}
+
+/** hub.json's machines: Tailscale node IDs to keys in people. */
+export function parseMachines(raw: unknown, people: Record<string, Role>): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail("machines must map Tailscale node IDs to keys in people");
+  const out: Record<string, string> = Object.create(null);
+  for (const [id, key] of Object.entries(raw as Record<string, unknown>)) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) fail(`machines: "${id.slice(0, 70)}" isn't a Tailscale node ID`);
+    if (typeof key !== "string" || !Object.hasOwn(people, key.toLowerCase())) fail(`machines: ${id} must name a key in people`);
+    out[id] = key.toLowerCase();
+  }
+  return out;
 }
 
 export const TS_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;

@@ -84,14 +84,14 @@ function studio(o: { tailscale?: "online" | "login"; keyMode?: number; ghFails?:
   const run1 = { image: "glassgames:0.1.0", platform: "darwin" as const, hostname: "glassgames", tags: ["tag:glassgames"], port: 8791, mirrorRoot: path.join(home, "mirror"), mirrorNames: ["g"], hubJson: path.join(dir, "hub.json"), tokenFile: path.join(data, "bridge.token") };
   writeState(dir, { enabled: true, people: { "owner@github": "owner" }, run: run1 });
   const o2 = { config: configFile };
-  return { home, dir, configFile, keyFile, calls, run, ts, out, now, deps, o2, say: () => out.join("\n"), restarts: () => calls.filter((c) => c[0] === "docker" && c[1] === "restart").length };
+  return { home, dir, configFile, keyFile, calls, run, ts, out, now, deps, o2, say: () => out.join("\n"), restarts: () => calls.filter((c) => c[0] === "docker" && (c[1] === "restart" || (c[1] === "exec" && c.includes("/run/hub/hub.json")))).length };
 }
 
 const sentLine = (t: { out: string[] }): string => t.out.find((l) => l.includes("install.sh"))!.trim();
 
 test("an invite is created with the right method, path, body and auth, kept as pending with the key file's path (never the key), and the line to send is printed", async () => {
   const t = studio();
-  assert.equal(await hostCommand(["invite", "dev"], { ...t.o2, email: "alex@example.com", github: "alex-dev", tailscaleApiKeyFile: t.keyFile }, t.deps), 0, t.say());
+  assert.equal(await hostCommand(["invite", "dev"], { link: true, ...t.o2, email: "alex@example.com", github: "alex-dev", tailscaleApiKeyFile: t.keyFile }, t.deps), 0, t.say());
   const post = t.ts.calls.find((c) => c.method === "POST")!;
   assert.equal(post.url, `https://api.tailscale.com/api/v2/device/${NODE}/device-invites`);
   assert.deepEqual(JSON.parse(post.body!), [{ multiUse: false, allowExitNode: false, email: "alex@example.com" }]);
@@ -110,7 +110,7 @@ test("an invite is created with the right method, path, body and auth, kept as p
   assert.ok(!/Warning: an owner/.test(t.say()), "no owner warning for a dev");
   assert.match(t.say(), /Add these yourself/, "a new person may need the policy lines");
   // No email: nothing in the body but the flags. The key never appears in anything said, run or kept.
-  await hostCommand(["invite", "viewer"], t.o2, t.deps);
+  await hostCommand(["invite", "viewer"], { ...t.o2, link: true }, t.deps);
   assert.deepEqual(JSON.parse(t.ts.calls.filter((c) => c.method === "POST")[1].body!), [{ multiUse: false, allowExitNode: false }], "the kept key file is reused");
   for (const dump of [t.say(), JSON.stringify(t.calls), fs.readFileSync(path.join(t.dir, "state.json"), "utf8")]) assert.ok(!dump.includes(KEY));
 });
@@ -118,12 +118,12 @@ test("an invite is created with the right method, path, body and auth, kept as p
 test("the GitHub invite follows the role: push for a dev, pull for a viewer, none for an owner; a refused one doesn't lose the Tailscale invite", async () => {
   const t = studio();
   const perm = (): string[] => t.calls.filter((c) => c[0] === "gh").map((c) => c.at(-1)!);
-  await hostCommand(["invite", "viewer"], { ...t.o2, github: "v-user", tailscaleApiKeyFile: t.keyFile }, t.deps);
-  await hostCommand(["invite", "owner"], { ...t.o2, github: "o-user" }, t.deps);
+  await hostCommand(["invite", "viewer"], { link: true, ...t.o2, github: "v-user", tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "owner"], { link: true, ...t.o2, github: "o-user" }, t.deps);
   assert.deepEqual(perm(), ["permission=pull"]);
   assert.match(t.say(), /owner has the repo already/);
   const f = studio({ ghFails: true });
-  assert.equal(await hostCommand(["invite", "dev"], { ...f.o2, github: "x-user", tailscaleApiKeyFile: f.keyFile }, f.deps), 0);
+  assert.equal(await hostCommand(["invite", "dev"], { link: true, ...f.o2, github: "x-user", tailscaleApiKeyFile: f.keyFile }, f.deps), 0);
   assert.match(f.say(), /GitHub refused the repo invite for x-user/);
   assert.equal(readState(f.dir).invites?.length, 1, "kept");
   assert.ok(sentLine(f).includes(URL));
@@ -131,12 +131,12 @@ test("the GitHub invite follows the role: push for a dev, pull for a viewer, non
 
 test("bad input is refused before anything is sent: role, email, GitHub name, an invite link that isn't Tailscale's, a studio that isn't up", async () => {
   const t = studio();
-  const go = (pos: string[], o: object = {}) => hostCommand(pos, { ...t.o2, tailscaleApiKeyFile: t.keyFile, ...o }, t.deps);
+  const go = (pos: string[], o: object = {}) => hostCommand(pos, { ...t.o2, tailscaleApiKeyFile: t.keyFile, link: true, ...o }, t.deps);
   await assert.rejects(go(["invite", "boss"]), /role/);
   await assert.rejects(go(["invite"]), /role/);
   await assert.rejects(go(["invite", "dev"], { email: "not an email" }), /isn't an email/);
   await assert.rejects(go(["invite", "dev"], { github: "-bad" }), /GitHub username/);
-  await assert.rejects(hostCommand(["invite", "dev"], t.o2, t.deps), /API key file is needed/);
+  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, link: true }, t.deps), /API key file is needed/);
   assert.equal(t.ts.calls.length, 0);
   // The API answers with a link that isn't Tailscale's invite page: refused, nothing recorded.
   for (const bad of ["https://evil.example/admin/invite/abcdef", "http://login.tailscale.com/admin/invite/abcdef", "https://login.tailscale.com/admin/invite/ab", "https://login.tailscale.com/admin/invite/abc/../def", "javascript:alert(1)"]) {
@@ -146,36 +146,36 @@ test("bad input is refused before anything is sent: role, email, GitHub name, an
   assert.equal(readState(t.dir).invites, undefined);
   // The studio must be up and signed in to Tailscale.
   const login = studio({ tailscale: "login" });
-  await assert.rejects(hostCommand(["invite", "dev"], { ...login.o2, tailscaleApiKeyFile: login.keyFile }, login.deps), /Tailscale isn't signed in/);
+  await assert.rejects(hostCommand(["invite", "dev"], { link: true, ...login.o2, tailscaleApiKeyFile: login.keyFile }, login.deps), /Tailscale isn't signed in/);
   assert.equal(login.ts.calls.length, 0);
   const down = studio();
   down.deps.run = async (cmd, args) => (cmd === "docker" && args[0] === "info" ? { ok: false, out: "", err: "Cannot connect" } : down.run(cmd, args));
-  await assert.rejects(hostCommand(["invite", "dev"], { ...down.o2, tailscaleApiKeyFile: down.keyFile }, down.deps), /Docker isn't reachable/);
+  await assert.rejects(hostCommand(["invite", "dev"], { link: true, ...down.o2, tailscaleApiKeyFile: down.keyFile }, down.deps), /Docker isn't reachable/);
 });
 
 test("Tailscale refusing the key says it must be a user key (an OAuth client can't), and a network failure is a plain sentence", async () => {
   const t = studio();
   t.ts.s.status = 403;
-  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps), /HTTP 403.*user API key.*OAuth client/);
+  await assert.rejects(hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps), /HTTP 403.*user API key.*OAuth client/);
   assert.equal(readState(t.dir).apiKeyFile, undefined, "a key that failed isn't kept");
   t.ts.s.status = 200;
   t.ts.s.down = true;
-  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps), /didn't answer/);
+  await assert.rejects(hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps), /didn't answer/);
 });
 
 test("a key file other users can read is warned about; an unreadable or empty one is said without its contents", async () => {
   const t = studio({ keyMode: 0o644 });
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   assert.match(t.say(), /Warning: .*can be read by other users/);
-  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: path.join(t.home, "none") }, t.deps), /can't read the Tailscale API key file/);
+  await assert.rejects(hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: path.join(t.home, "none") }, t.deps), /can't read the Tailscale API key file/);
   fs.writeFileSync(path.join(t.home, "empty"), "\n");
-  await assert.rejects(hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: path.join(t.home, "empty") }, t.deps), /is empty/);
+  await assert.rejects(hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: path.join(t.home, "empty") }, t.deps), /is empty/);
 });
 
-test("an accepted invite adds the login with the role, applies it (the container restarts), and drops the pending entry; status and list both look", async () => {
+test("an accepted invite adds the login with the role, applies it to the running studio, and drops the pending entry; status and list both look", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
-  await hostCommand(["invite", "viewer"], t.o2, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "viewer"], { ...t.o2, link: true }, t.deps);
   t.out.length = 0;
   // Not accepted yet: one GET each, nothing changes.
   await hostCommand(["invite", "list"], t.o2, t.deps);
@@ -195,7 +195,7 @@ test("an accepted invite adds the login with the role, applies it (the container
   assert.deepEqual(s.invites?.map((i) => i.id), ["inv2"], "the accepted one is dropped, the other stays");
   assert.equal(t.restarts(), restarts + 1, "applied the way people add applies it");
   assert.match(t.say(), /alex@example\.com accepted the invite and may join as dev/);
-  assert.match(t.say(), /ended every session/);
+  assert.match(t.say(), /Applied to the running studio \(nobody's session ended\)/);
   assert.match(t.say(), /Add these yourself/);
   assert.match(t.say(), /invites\s+1 pending/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).people["alex@example.com"], "dev", "the container's config has them");
@@ -209,7 +209,7 @@ test("an accepted invite adds the login with the role, applies it (the container
 
 test("an accepted invite never lowers the role the person has", async () => {
   const t = studio();
-  await hostCommand(["invite", "viewer"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "viewer"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.ts.accept("inv1", "owner@github");
   await hostCommand(["invite", "list"], t.o2, t.deps);
   assert.equal(readState(t.dir).people["owner@github"], "owner");
@@ -217,7 +217,7 @@ test("an accepted invite never lowers the role the person has", async () => {
 
 test("a 404 doesn't drop the invite: it is marked unknown, said once, shown in list, and dropped only by revoke", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.ts.invites.clear(); // a key from another tailnet, or an invite Tailscale deleted
   t.out.length = 0;
   await hostCommand(["invite", "list"], t.o2, t.deps);
@@ -234,7 +234,7 @@ test("a 404 doesn't drop the invite: it is marked unknown, said once, shown in l
 
 test("an invite Tailscale hasn't known for 7 days is no longer asked about, and stays listed until revoked", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.ts.invites.clear();
   await hostCommand(["invite", "list"], t.o2, t.deps);
   const asked = () => t.ts.calls.filter((c) => c.method === "GET" && c.url.endsWith("/device-invites/inv1")).length;
@@ -250,7 +250,7 @@ test("an invite Tailscale hasn't known for 7 days is no longer asked about, and 
 
 test("after a 404 the device's own invite list is tried: an accepted invite listed there lets its login in", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.ts.accept("inv1", "lee@example.com");
   t.ts.hidden.add("inv1");
   await hostCommand(["invite", "list"], t.o2, t.deps);
@@ -261,7 +261,7 @@ test("after a 404 the device's own invite list is tried: an accepted invite list
 
 test("accepted with no login is kept and retried; a login that arrives later is added", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.ts.invites.set("inv1", { accepted: true });
   await hostCommand(["invite", "list"], t.o2, t.deps);
   assert.equal(readState(t.dir).invites?.length, 1);
@@ -272,15 +272,15 @@ test("accepted with no login is kept and retried; a login that arrives later is 
 
 test("an owner invite warns and suggests dev; any invite says the link works for whoever holds it", async () => {
   const t = studio();
-  await hostCommand(["invite", "owner"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "owner"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   assert.match(t.say(), /Warning: an owner can do everything.*whoever opens this link becomes one.*use dev/);
   assert.match(t.say(), /Anyone who holds the link/);
 });
 
 test("when the login that accepted differs from the email the invite was for, a warning names both; the same login doesn't warn", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, email: "alex@example.com", tailscaleApiKeyFile: t.keyFile }, t.deps);
-  await hostCommand(["invite", "dev"], { ...t.o2, email: "sam@example.com" }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, email: "alex@example.com", tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, email: "sam@example.com" }, t.deps);
   t.ts.accept("inv1", "someone-else@github");
   t.ts.accept("inv2", "Sam@Example.com");
   t.out.length = 0;
@@ -292,7 +292,7 @@ test("when the login that accepted differs from the email the invite was for, a 
 
 test("status shows the policy lines once after an invite let someone in (the service can't print them)", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.ts.accept("inv1", "pat@example.com");
   // What the service does: accepts and logs, applies, prints nothing else.
   const logs: string[] = [];
@@ -310,7 +310,7 @@ test("status shows the policy lines once after an invite let someone in (the ser
 
 test("a login that fails validLogin is refused: nobody is added, the entry is dropped, the reason is one line", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   const restarts = t.restarts();
   for (const login of ["two words@example.com", "a,b@example.com", "x=y@example.com", "tag:evil", "x".repeat(101), "bad\u001b[31m@example.com"]) {
     t.ts.accept("inv1", login);
@@ -325,7 +325,7 @@ test("a login that fails validLogin is refused: nobody is added, the entry is dr
   assert.equal(t.restarts(), restarts, "nothing applied");
   // A reply that says accepted but names nobody is no one either.
   const bare = studio();
-  await hostCommand(["invite", "dev"], { ...bare.o2, tailscaleApiKeyFile: bare.keyFile }, bare.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...bare.o2, tailscaleApiKeyFile: bare.keyFile }, bare.deps);
   bare.ts.invites.set("inv1", { accepted: true, login: "" });
   await hostCommand(["invite", "list"], bare.o2, bare.deps);
   assert.deepEqual(Object.keys(readState(bare.dir).people), ["owner@github"]);
@@ -334,7 +334,7 @@ test("a login that fails validLogin is refused: nobody is added, the entry is dr
 
 test("revoke deletes the invite at Tailscale and forgets it; list shows what is waiting", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, email: "a@example.com", github: "a-user", tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, email: "a@example.com", github: "a-user", tailscaleApiKeyFile: t.keyFile }, t.deps);
   t.out.length = 0;
   await hostCommand(["invite", "list"], t.o2, t.deps);
   assert.match(t.say(), /^inv1\tdev\ta@example\.com\tgithub a-user\tsent 2026-12-10 12:00/);
@@ -354,7 +354,7 @@ test("revoke deletes the invite at Tailscale and forgets it; list shows what is 
 
 test("host up keeps the pending invites and the key file's path (the state it writes is rebuilt, so they must be carried)", async () => {
   const t = studio();
-  await hostCommand(["invite", "dev"], { ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
+  await hostCommand(["invite", "dev"], { link: true, ...t.o2, tailscaleApiKeyFile: t.keyFile }, t.deps);
   const before = readState(t.dir);
   fs.mkdirSync(path.join(t.home, "data"), { recursive: true });
   // writeState through the people command keeps them too.
@@ -452,7 +452,7 @@ test("checkInvites does nothing without pending invites or a key file", async ()
   assert.equal(t.ts.calls.length, 0);
 });
 
-test("the running service checks invites on its own timer, once in two minutes however often it ticks, and applies an accepted one (the container restarts, said in the log)", async () => {
+test("the running service checks invites on its own timer, once in two minutes however often it ticks, and applies an accepted one (said in the log)", async () => {
   const t = studio();
   writeState(t.dir, { ...readState(t.dir), apiKeyFile: t.keyFile, invites: [{ id: "inv1", role: "dev", created: "" }] });
   t.ts.invites.set("inv1", { accepted: false });
@@ -470,7 +470,7 @@ test("the running service checks invites on its own timer, once in two minutes h
   assert.equal(readState(t.dir).people["pat@example.com"], "dev");
   assert.equal(readState(t.dir).invites, undefined);
   assert.ok(logs.some((l) => /^invites: pat@example\.com accepted the invite and may join as dev; the tailnet policy may need them/.test(l)), logs.join("|"));
-  assert.ok(logs.some((l) => /^host: Restarted the container to apply it \(this ended every session/.test(l)), logs.join("|"));
+  assert.ok(logs.some((l) => /^host: Applied to the running studio \(nobody's session ended\)/.test(l)), logs.join("|"));
   assert.ok(!logs.some((l) => /Add these yourself/.test(l)), "no policy lines in a log");
   assert.equal(t.restarts(), 1);
   // The container's own checks went on beside it.

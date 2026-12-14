@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Role } from "./config.ts";
 import type { RunSettings } from "./host_core.ts";
+import { cleanCodes, cleanRequests, type CodeInvite, type JoinRequest } from "./host_join.ts";
 
 export interface HostState {
   /** `ggd host up` set it and `ggd host down` clears it: the service keeps the container up only while it is true. */
@@ -19,6 +20,12 @@ export interface HostState {
   apiKeyFile?: string;
   /** Share invites sent and not yet accepted. */
   invites?: PendingInvite[];
+  /** Tagged machines approved one at a time: Tailscale node ID to a key in people. */
+  machines?: Record<string, string>;
+  /** Invite codes (src/host_join.ts): the code's id, its role and a hash of its join token, never the code. */
+  codes?: CodeInvite[];
+  /** Knocks on the studio's door with a code, waiting for the host, or answered. */
+  requests?: JoinRequest[];
   /** An invite let someone in since the tailnet policy lines were last shown: `ggd host status` shows them once. */
   policyDue?: boolean;
   /** What `docker run` needs, so the service can make the container again without ggd's help. */
@@ -91,7 +98,12 @@ export function readState(dir: string): HostState {
     const j = JSON.parse(fs.readFileSync(files(dir).state, "utf8")) as Partial<HostState>;
     const devices = cleanDevices(j.devices);
     const invites = cleanInvites(j.invites);
-    return { enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}) };
+    const codes = cleanCodes(j.codes);
+    const requests = cleanRequests(j.requests);
+    return {
+      ...(codes ? { codes } : {}),
+      ...(j.machines && typeof j.machines === "object" && !Array.isArray(j.machines) ? { machines: Object.fromEntries(Object.entries(j.machines as Record<string, unknown>).filter(([id, k]) => /^[A-Za-z0-9_-]{1,64}$/.test(id) && typeof k === "string").map(([id, k]) => [id, (k as string).toLowerCase()])) } : {}),
+      ...(requests ? { requests } : {}), enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}) };
   } catch {
     return { enabled: false, people: {} };
   }

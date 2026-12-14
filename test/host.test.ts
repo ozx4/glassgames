@@ -484,13 +484,16 @@ test("status says when the studio runs older code, in the text and in --json; up
   assert.equal(await hostCommand(["status"], { config: t.configFile }, newer), 0, t.out.join("\n"));
 });
 
-test("host people keep the list in the host state and restart a running container to apply it", async () => {
+const applied = (calls: string[][]) => calls.some((c) => c[0] === "docker" && c[1] === "exec" && c.join(" ").includes("install -o root -g studio -m 440 /root/secrets/hub.json /run/hub/hub.json"));
+
+test("host people keep the list in the host state and apply it to a running studio without ending anyone's session", async () => {
   const t = setup();
   await hostCommand(["up"], { config: t.configFile }, t.deps);
   const n = t.f.calls.length;
   await hostCommand(["people", "add", "New@GitHub", "dev"], { config: t.configFile }, t.deps);
   assert.deepEqual(readState(t.dir).people, { "owner@github": "owner", "new@github": "dev" });
-  assert.ok(t.f.calls.slice(n).some((c) => c[1] === "restart"));
+  assert.ok(applied(t.f.calls.slice(n)), "the new config is copied into the running studio");
+  assert.ok(!t.f.calls.slice(n).some((c) => c[1] === "restart"), "and nobody's session ends");
   assert.ok(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).people["new@github"] === "dev");
   await hostCommand(["people", "remove", "new@github"], { config: t.configFile }, t.deps);
   assert.deepEqual(Object.keys(readState(t.dir).people), ["owner@github"]);
@@ -609,7 +612,7 @@ test("host devices: kept in the host state, applied to a running container, gone
   t.out.length = 0;
   await hostCommand(["devices", "add", "tag:Owner-Mac", "Owner@GitHub"], { config: t.configFile }, t.deps);
   assert.deepEqual(readState(t.dir).devices, { "tag:owner-mac": "owner@github" });
-  assert.ok(t.f.calls.slice(n).some((c) => c[1] === "restart"), "a running container is restarted to apply it");
+  assert.ok(applied(t.f.calls.slice(n)) && !t.f.calls.slice(n).some((c) => c[1] === "restart"), "applied to the running studio, no restart");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).devices, { "tag:owner-mac": "owner@github" });
   assert.match(t.out.join("\n"), /"src": \["tag:owner-mac"\]/, "the policy lines name the tag, not the login");
   t.out.length = 0;

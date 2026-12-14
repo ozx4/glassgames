@@ -26,6 +26,7 @@ import { firstLine, realRun, type Run } from "./host_run.ts";
 import { ensureDir, files, hostDir, readMirror, readState, withFresh, writePrivate, writeState, type HostState } from "./host_state.ts";
 import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
+import { approve as approveRequest, codeId, deny as denyRequest, formatCode, hashToken, inviteApi, newCode, newRevoke, newToken, sealInvite, waiting, type InviteApi, type JoinRequest } from "./host_join.ts";
 import { realFetch, type Fetch } from "./setup_tailscale.ts";
 import { contextFiles, contextHash, CONTEXT_ASSET, decodeContext, extractContext, type ContextFile } from "./host_context.ts";
 import { HUB_ROOT, packaged, readAsset, version } from "./self.ts";
@@ -51,6 +52,12 @@ export interface HostOptions {
   tailscaleApiKeyFile?: string;
   /** Setup has recorded the tailnet policy as done: `up` doesn't print the lines to add. */
   policyDone?: boolean;
+  /** `ggd host approve ID --role R`: a role other than the invite's. */
+  role?: string;
+  /** `ggd host invite ROLE --hours N`: how long a code is good for (24 unless given; a week at most). */
+  hours?: number;
+  /** `ggd host invite ROLE --link`: the older Tailscale link that adds whoever accepts it, instead of a code. */
+  link?: boolean;
 }
 
 export interface HostDeps {
@@ -76,6 +83,8 @@ export interface HostDeps {
   service: { ensure: (t: { config: string; game?: string }) => Promise<"unchanged" | "installed">; probe: () => Promise<Probe> };
   /** How long to wait, in milliseconds: for Docker to start, the bridge to answer, a person to sign in. */
   wait: { docker: number; service: number; login: number; poll: number };
+  /** glassgames.dev's invite boxes (src/host_join.ts); the real one unless a test gives its own. */
+  invites?: InviteApi;
 }
 
 /** The build context: the source tree, or the files embedded in the executable, extracted on first use. */
@@ -159,7 +168,7 @@ async function ensureDocker(d: HostDeps): Promise<void> {
 // ---------- the container's config ----------
 
 /** Write the container's hub.json (0600, in place, since the container mounts it); whether it changed. */
-function writeContainerConfig(dir: string, cfg: HubConfig, s: { people: HostState["people"]; devices?: HostState["devices"]; tags?: string[]; hostname: string; platform: "darwin" | "linux"; port: number }): boolean {
+function writeContainerConfig(dir: string, cfg: HubConfig, s: { people: HostState["people"]; devices?: HostState["devices"]; machines?: HostState["machines"]; tags?: string[]; hostname: string; platform: "darwin" | "linux"; port: number }): boolean {
   const config = containerConfig(cfg, s);
   parseConfig(config, "/"); // what the container's own loader will accept
   const text = `${JSON.stringify(config, null, 2)}\n`;
@@ -224,7 +233,7 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   // The config, and the auth key if the owner gave one (never printed; mounted as a file only root in the container sees).
   // The service may have let someone in while Docker and the build ran: they stay.
   Object.assign(people, withFresh(dir, prior, { enabled: false, people }).people);
-  const configChanged = writeContainerConfig(dir, cfg, { people, devices, tags, hostname, platform: d.platform, port: PORT });
+  const configChanged = writeContainerConfig(dir, cfg, { people, devices, ...(prior.machines ? { machines: prior.machines } : {}), tags, hostname, platform: d.platform, port: PORT });
   if (o.authKeyFile) {
     const key = fs.readFileSync(path.resolve(o.authKeyFile));
     if (key.toString("utf8").trim().length === 0) throw new Error("the auth key file is empty");
@@ -427,6 +436,7 @@ export async function people(sub: string, pos: string[], o: HostOptions, d: Host
   ensureDir(dir);
   const s = readState(dir);
   if (sub === "list") {
+    if (o.json) return d.out(JSON.stringify({ people: s.people, devices: s.devices ?? {}, machines: s.machines ?? {} })), 0;
     const all = Object.entries(s.people);
     const tagsOf = (l: string): string => Object.entries(s.devices ?? {}).filter(([, x]) => x === l).map(([tag]) => tag).join(",");
     d.out(all.length ? all.map(([l, r]) => `${l}\t${r}${tagsOf(l) ? `\ton devices ${tagsOf(l)}` : ""}`).join("\n") : "Nobody yet: ggd host people add LOGIN ROLE");
@@ -438,16 +448,23 @@ export async function people(sub: string, pos: string[], o: HostOptions, d: Host
     s.people[validLogin(login)] = validRole(role);
     d.out(`${validLogin(login)} may join as ${role}.`);
   } else if (sub === "remove") {
-    const login = validLogin(pos[0]);
+    // A person's login, or machine:NAME for a machine let in by itself.
+    const login = /^machine:[a-z0-9][a-z0-9._-]{0,62}$/i.test(pos[0] ?? "") ? pos[0]!.toLowerCase() : validLogin(pos[0]);
     if (!Object.hasOwn(s.people, login)) throw new Error(`${login} isn't in the list (ggd host people list)`);
     delete s.people[login];
     // Their devices go with them: a claim for nobody would come back to life if the login were added again.
     for (const [tag, l] of Object.entries(s.devices ?? {})) if (l === login) delete s.devices![tag];
     if (s.devices && Object.keys(s.devices).length === 0) delete s.devices;
+    // A machine let in by itself goes too (its key is machine:NAME).
+    for (const [node, l] of Object.entries(s.machines ?? {})) if (l === login) delete s.machines![node];
+    if (s.machines && Object.keys(s.machines).length === 0) delete s.machines;
     d.out(`${login} may no longer join.`);
   } else throw new Error("ggd host people add LOGIN ROLE | remove LOGIN | list");
   writeState(dir, s);
-  return applyPeople(d, o, dir, s, sub === "add");
+  if (!o.json) return applyPeople(d, o, dir, s, sub === "add");
+  await applyPeople({ ...d, out: () => undefined }, o, dir, s, false);
+  d.out(JSON.stringify({ people: s.people }));
+  return 0;
 }
 
 // ---------- host devices ----------
@@ -499,12 +516,17 @@ export async function applyPeople(d: Pick<HostDeps, "run" | "out">, o: Pick<Host
     d.out("Saved. ggd host up starts the studio with them.");
     return 0;
   }
-  // The container copies its config when it starts, and a studio session keeps its role until it ends.
+  // The container copies its config when it starts; the door reads that copy for each new session, so copying it again
+  // applies a change without ending anyone's session. A studio session keeps its role until it ends.
   const cfg = loadConfig(o.config);
   const hostname = s.run.hostname;
-  if (writeContainerConfig(dir, cfg, { people: s.people, ...(s.devices ? { devices: s.devices } : {}), tags: s.run.tags, hostname, platform: s.run.platform, port: s.run.port }) && (await dockerUp(d)) && (await inspect(d)).state === "running") {
-    must(await d.run("docker", ["restart", CONTAINER], { timeoutMs: 60_000 }), "docker restart");
-    d.out("Restarted the container to apply it (this ended every session in the studio).");
+  if (writeContainerConfig(dir, cfg, { people: s.people, ...(s.devices ? { devices: s.devices } : {}), ...(s.machines ? { machines: s.machines } : {}), tags: s.run.tags, hostname, platform: s.run.platform, port: s.run.port }) && (await dockerUp(d)) && (await inspect(d)).state === "running") {
+    const live = await d.run("docker", ["exec", CONTAINER, "install", "-o", "root", "-g", "studio", "-m", "440", "/root/secrets/hub.json", "/run/hub/hub.json"], { timeoutMs: 30_000 });
+    if (live.ok) d.out("Applied to the running studio (nobody's session ended).");
+    else {
+      must(await d.run("docker", ["restart", CONTAINER], { timeoutMs: 60_000 }), "docker restart");
+      d.out("Restarted the container to apply it (this ended every session in the studio).");
+    }
   } else d.out("Applied.");
   if (showPolicy) {
     d.out("");
@@ -543,17 +565,31 @@ async function studioNodeId(d: HostDeps): Promise<string> {
 
 /** `ggd host invite ROLE [--email A] [--github U]`, `invite list`, `invite revoke ID`. */
 export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promise<number> {
-  const usage = "ggd host invite ROLE [--email ADDR] [--github GHUSER] [--tailscale-api-key-file PATH] | list | revoke ID";
+  const usage = "ggd host invite [ROLE] [--hours N] [--github GHUSER] [--tailscale-api-key-file PATH] | list | revoke ID (--link: the older Tailscale link, with --email)";
   const dir = hostDir(d.env, d.home);
   ensureDir(dir);
   const [first, second] = pos;
   if (first === "list") {
     if (readState(dir).apiKeyFile) await checkNow(d, o, dir);
     const s = readState(dir);
-    d.out(s.invites?.length ? s.invites.map(describeInvite).join("\n") : "No invites waiting: ggd host invite ROLE makes one");
+    const nowS = Math.floor(d.now() / 1000);
+    const codes = (s.codes ?? []).filter((c) => c.expires > nowS && !c.used);
+    if (o.json) {
+      d.out(JSON.stringify({ invites: [...codes.map((c) => ({ id: c.id, role: c.role, created: c.created, expires: c.expires, used: false })), ...(s.invites ?? []).map((i) => ({ id: i.id, role: i.role, created: Math.floor(Date.parse(i.created) / 1000) || 0, link: true }))] }));
+      return 0;
+    }
+    const lines = [...codes.map((c) => `${c.id}\t${c.role}\tcode, good for ${Math.max(1, Math.round((c.expires - nowS) / 3600))} more hours`), ...(s.invites ?? []).map(describeInvite)];
+    d.out(lines.length ? lines.join("\n") : "No invites waiting: ggd host invite makes a code");
     return 0;
   }
   const s = readState(dir);
+  if (first === "revoke" && second && (s.codes ?? []).some((c) => c.id === second.toUpperCase())) {
+    const c = s.codes!.find((x) => x.id === second.toUpperCase())!;
+    await inviteBox(d).revoke(c.id, c.revokeToken).catch((e: Error) => d.out(`glassgames.dev: ${e.message} Its token is dropped here all the same, so the code lets nobody in.`));
+    writeState(dir, { ...s, codes: s.codes!.filter((x) => x.id !== c.id), requests: (s.requests ?? []).filter((r) => r.invite !== c.id || r.status !== "waiting") });
+    say(d, o, { revoked: c.id }, [`Revoked code ${c.id}: it lets nobody knock now.`]);
+    return 0;
+  }
   if (first === "revoke") {
     if (!second) throw new Error(usage);
     validInviteId(second);
@@ -564,6 +600,8 @@ export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promis
     return 0;
   }
 
+  // A code unless the host asks for the older link (which adds whoever accepts it).
+  if (!o.link) return inviteCode(first, o, d);
   // Running this is the person's explicit consent to create the share invite.
   const role = validRole(first);
   if (role === "owner") d.out("Warning: an owner can do everything in the studio, and whoever opens this link becomes one. Unless you really mean it, use dev: ggd host invite dev");
@@ -608,6 +646,136 @@ export async function invite(pos: string[], o: HostOptions, d: HostDeps): Promis
   return 0;
 }
 
+// ---------- invite codes and join requests (src/host_join.ts) ----------
+
+const DAY = 86_400;
+const WEEK = 7 * DAY;
+const inviteBox = (d: HostDeps): InviteApi => (d.invites ?? inviteApi(d.fetch));
+/** Print a value as JSON (--json), or the lines. */
+const say = (d: HostDeps, o: HostOptions, json: unknown, lines: string[]) => (o.json ? d.out(JSON.stringify(json)) : lines.forEach((l) => d.out(l)));
+const ago = (now: number, at: number): string => {
+  const m = Math.max(0, Math.round((now - at) / 60));
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+};
+const who = (r: JoinRequest): string => (r.kind === "person" ? `${r.login}${r.name && r.name !== r.login ? ` (${r.name})` : ""} on ${r.machine}` : `the machine ${r.machine} (${(r.tags ?? []).join(", ")})`);
+
+/**
+ * `ggd host invite [ROLE]`: a code for one person or machine. It lets them knock and nothing more: they come in when the
+ * host approves their request. The code itself isn't kept here, only its id and a hash of its join token.
+ */
+async function inviteCode(roleArg: string | undefined, o: HostOptions, d: HostDeps): Promise<number> {
+  const role = validRole(roleArg ?? "dev");
+  const dir = hostDir(d.env, d.home);
+  ensureDir(dir);
+  const s = readState(dir);
+  const cfg = loadConfig(o.config);
+  if (!(await dockerUp(d))) throw new Error("Docker isn't reachable, so the studio can't be asked: start Docker, then run this again");
+  if ((await inspect(d)).state !== "running") throw new Error("the studio isn't running: ggd host up starts it, then run this again");
+  const ts = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+  if (!ts?.online) throw new Error("the studio's Tailscale isn't signed in yet: ggd host up shows the sign-in link, then run this again");
+  const hostname = s.run?.hostname ?? s.hostname ?? cfg.hosting?.hostname ?? DEFAULT_HOSTNAME;
+  const tailnet = ts.dnsName?.split(".").slice(1).join(".") || undefined;
+  if (o.github !== undefined && !GH_USER.test(o.github)) throw new Error("--github is a GitHub username");
+  const hours = o.hours === undefined ? 24 : o.hours;
+  if (!Number.isFinite(hours) || hours <= 0) throw new Error("--hours is a number of hours, up to 168 (a week)");
+  const ttl = Math.min(WEEK, Math.max(300, Math.round(hours * 3600)));
+  // A share link for someone on another tailnet, when the host keeps a Tailscale API key. It lets them reach the door,
+  // which still asks the host: it is not kept as a pending invite, whose acceptance would let them in on its own.
+  let share: string | undefined;
+  if (o.tailscaleApiKeyFile || s.apiKeyFile) {
+    const k = keyFor(s, o.tailscaleApiKeyFile, path.resolve);
+    if (!ts.selfId) throw new Error("the studio's Tailscale didn't give its node ID (tailscale status --json has no Self.ID)");
+    share = (await createDeviceInvite({ fetch: d.fetch, key: k.key }, ts.selfId)).url;
+  }
+  const repo = cfg.github ?? (() => {
+    try {
+      const g = gameOf(cfg);
+      return g.shared ? `studio:${g.name}` : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const box = inviteBox(d);
+  const nowS = Math.floor(d.now() / 1000);
+  for (let attempt = 0; ; attempt++) {
+    const code = newCode();
+    const id = codeId(code);
+    const token = newToken();
+    const rv = newRevoke();
+    const sealed = sealInvite(code, { v: 1, studio: hostname, token, role, ...(tailnet ? { tailnet } : {}), ...(repo ? { repo } : {}), ...(share ? { share } : {}), ...(cfg.project?.name ? { game: cfg.project.name } : {}) });
+    let expires: number;
+    try {
+      ({ expires } = await box.put(id, sealed, rv.hash, ttl));
+    } catch (e) {
+      if ((e as { status?: number }).status === 409 && attempt < 2) continue; // that id is someone else's: another code
+      throw e;
+    }
+    const fresh = readState(dir);
+    writeState(dir, { ...fresh, codes: [...(fresh.codes ?? []).filter((c) => c.expires > nowS || c.used), { id, role, tokenHash: hashToken(token), revokeToken: rv.token, created: nowS, expires }] });
+    const shown = formatCode(code);
+    const line = `ggd join ${shown}`;
+    const prompt = `Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with invite code ${shown}`;
+    const notes: string[] = [];
+    const permission = githubPermission(role);
+    if (o.github && permission && cfg.github) {
+      const r = await inviteCollaborator(d.run, d.env.GH_BIN ?? "gh", cfg.github, o.github, permission);
+      notes.push(r.ok ? `Invited ${o.github} to ${cfg.github} on GitHub (${permission}): GitHub emails them.` : `GitHub refused the repo invite for ${o.github} (${firstLine(r.err) || "failed"}): send it yourself.`);
+    }
+    if (!share) notes.push("The code works for someone on your tailnet. For someone on another one, make it with --tailscale-api-key-file KEYFILE, so it carries a link that lets them reach the studio.");
+    const hrs = Math.round((expires - nowS) / 3600);
+    say(d, o, { invite: { id, code: shown, role, expires, line, prompt, share: Boolean(share) } }, [
+      `Invite code: ${shown}`,
+      `  for one ${role}, good for ${hrs} hour${hrs === 1 ? "" : "s"}. It lets them ask to join; you approve them.`,
+      "",
+      `They run: ${line}`,
+      "Or they paste this into their coding agent:",
+      `  ${prompt}`,
+      "",
+      "When they knock: ggd host requests, then ggd host approve ID (or ask your coding agent, or ggd manage).",
+      ...(notes.length ? ["", ...notes] : []),
+    ]);
+    return 0;
+  }
+}
+
+/** `ggd host requests`: who is waiting at the door with a code. */
+async function requests(o: HostOptions, d: HostDeps): Promise<number> {
+  const s = readState(hostDir(d.env, d.home));
+  const nowS = Math.floor(d.now() / 1000);
+  const list = waiting(s, nowS);
+  say(d, o, { requests: list.map((r) => ({ id: r.id, kind: r.kind, ...(r.login ? { login: r.login } : {}), ...(r.name ? { name: r.name } : {}), machine: r.machine, ...(r.os ? { os: r.os } : {}), ...(r.tags ? { tags: r.tags } : {}), role: r.role, check: r.check, at: r.at })) },
+    list.length ? list.map((r) => `${r.id}\t${who(r)}${r.os ? `, ${r.os}` : ""}\twants ${r.role}\tcheck ${r.check}\t${ago(nowS, r.at)}`) : ["Nobody is waiting. ggd host invite makes a code to bring someone in."]);
+  return 0;
+}
+
+/** `ggd host approve ID [--role R]`, `ggd host deny ID`. Only the host's say-so lets anyone in. */
+async function answer(what: "approve" | "deny", id: string | undefined, o: HostOptions, d: HostDeps): Promise<number> {
+  if (!id || !/^r[0-9a-f]{8}$/.test(id)) throw new Error(`ggd host ${what} ID (ggd host requests lists them)`);
+  const dir = hostDir(d.env, d.home);
+  const s = readState(dir);
+  const nowS = Math.floor(d.now() / 1000);
+  const r = (s.requests ?? []).find((x) => x.id === id);
+  if (r && !waiting(s, nowS).some((x) => x.id === id) && r.status === "waiting") throw new Error("That request's code has expired or was used: make a new one with ggd host invite.");
+  if (what === "deny") {
+    writeState(dir, denyRequest(s, id));
+    say(d, o, { denied: id }, [`Denied ${r ? who(r) : id}. Their code still lets nobody in.`]);
+    return 0;
+  }
+  const done = approveRequest(s, id, nowS, o.role === undefined ? undefined : validRole(o.role));
+  writeState(dir, done.state);
+  // The box at glassgames.dev isn't needed any more: it goes now rather than when it expires (best effort).
+  const used = done.state.codes?.find((c) => c.id === r!.invite);
+  if (used) await inviteBox(d).revoke(used.id, used.revokeToken).catch(() => undefined);
+  if (!o.json) {
+    d.out(`${r ? who(r) : done.key} may join as ${done.role}.`);
+    if (done.note) d.out(done.note);
+  }
+  const quiet: HostDeps = o.json ? { ...d, out: () => undefined } : d;
+  await applyPeople(quiet, o, dir, done.state, false);
+  if (o.json) d.out(JSON.stringify({ approved: { id, key: done.key, role: done.role } }));
+  return 0;
+}
+
 // ---------- ggd doctor's line ----------
 
 /** One line for `ggd doctor`: whether host mode is set up and what the container is doing. Reads only. */
@@ -633,6 +801,9 @@ export async function hostCommand(pos: string[], o: HostOptions, d: HostDeps = r
     case "people": return people(pos[1] ?? "list", pos.slice(2), o, d);
     case "devices": return devices(pos[1] ?? "list", pos.slice(2), o, d);
     case "invite": return invite(pos.slice(1), o, d);
-    default: throw new Error("ggd host up | status | down | logs | context | remove | people | devices | invite");
+    case "requests": return requests(o, d);
+    case "approve": return answer("approve", pos[1], o, d);
+    case "deny": return answer("deny", pos[1], o, d);
+    default: throw new Error("ggd host up | status | down | logs | context | remove | people | devices | invite | requests | approve | deny");
   }
 }

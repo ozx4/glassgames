@@ -40,6 +40,8 @@ export interface ContainerConfigOptions {
   devices?: Record<string, string>;
   /** The studio's own tags (no claim may name one). */
   tags?: string[];
+  /** Machines approved one at a time: node ID to a key in people (one for someone not in people is left out). */
+  machines?: Record<string, string>;
   hostname: string;
   platform: "darwin" | "linux";
   port: number;
@@ -89,6 +91,10 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
     hostnames: [o.hostname, "localhost"],
     people: { ...o.people },
     ...devicesFor(o.people, o.devices, o.tags ?? []),
+    ...((): { machines?: Record<string, string> } => {
+      const m = Object.fromEntries(Object.entries(o.machines ?? {}).filter(([id, key]) => /^[A-Za-z0-9_-]{1,64}$/.test(id) && Object.hasOwn(o.people, key)));
+      return Object.keys(m).length ? { machines: m } : {};
+    })(),
     sources,
     dataDir: "/data",
     ...(cfg.project ? { project: { name: cfg.project.name, refs: cfg.project.refs, phases: cfg.project.phases } } : {}),

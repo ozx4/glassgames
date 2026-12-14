@@ -176,6 +176,8 @@ export interface JoinRequest {
   tags?: string[];
   /** Shown to the joiner and to the host: the same four characters on both sides. */
   check: string;
+  /** Wrong check values given when approving: three turn the request down. */
+  misses?: number;
   role: Role;
   /** Epoch seconds. */
   at: number;
@@ -239,7 +241,7 @@ export function cleanRequests(raw: unknown): JoinRequest[] | undefined {
     const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === "string" && TS_TAG.test(t)) : undefined;
     if (r.kind === "machine" && (!tags?.length || typeof r.nodeId !== "string" || !NODE_ID.test(r.nodeId))) return [];
     if (typeof r.check !== "string" || !/^[0-9A-Z]{4}$/.test(r.check)) return [];
-    return [{ id: r.id, invite: r.invite, kind: r.kind, machine: r.machine, role: r.role, at: r.at as number, status: r.status, check: r.check, ...(typeof r.nodeId === "string" ? { nodeId: r.nodeId } : {}), ...(typeof r.login === "string" ? { login: r.login } : {}), ...(typeof r.name === "string" ? { name: r.name.slice(0, 80) } : {}), ...(typeof r.os === "string" ? { os: r.os.slice(0, 20) } : {}), ...(tags?.length ? { tags } : {}) }];
+    return [{ id: r.id, invite: r.invite, kind: r.kind, machine: r.machine, role: r.role, at: r.at as number, status: r.status, check: r.check, ...(Number.isInteger(r.misses) ? { misses: r.misses as number } : {}), ...(typeof r.nodeId === "string" ? { nodeId: r.nodeId } : {}), ...(typeof r.login === "string" ? { login: r.login } : {}), ...(typeof r.name === "string" ? { name: r.name.slice(0, 80) } : {}), ...(typeof r.os === "string" ? { os: r.os.slice(0, 20) } : {}), ...(tags?.length ? { tags } : {}) }];
   });
 }
 

@@ -253,15 +253,17 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   // make one meanwhile, so it is switched off while this does.
   const next: HostState = { enabled: false, people, ...(Object.keys(devices).length ? { devices } : {}), ...(o.hostname ? { hostname: o.hostname } : prior.hostname ? { hostname: prior.hostname } : {}), ...(o.tags !== undefined ? { tags } : prior.tags ? { tags: prior.tags } : {}), run: settings };
   // Read again at each write: the service may have accepted an invite meanwhile (people, pending invites).
-  writeState(dir, withFresh(dir, prior, next));
+  const given = new Set(Object.keys(o.people ? parsePeople(o.people) : {}));
+  const save = (n: HostState) => withStateLock(dir, () => writeState(dir, withFresh(dir, prior, n, given)));
+  save(next);
   try {
     await makeItRun(d, settings, configChanged, imageId);
   } catch (e) {
     // A failed step leaves the service as it was: a studio that was up stays looked after.
-    writeState(dir, withFresh(dir, prior, { ...next, enabled: prior.enabled }));
+    save({ ...next, enabled: prior.enabled });
     throw e;
   }
-  writeState(dir, withFresh(dir, prior, { ...next, enabled: true }));
+  save({ ...next, enabled: true });
 
   if (tags.length && !settings.authKeyFile) d.out(`The machine asks for ${tags.join(", ")}: your tailnet policy must let you own it (tagOwners, below) or the sign-in is refused.`);
   await signIn(d, o);
@@ -373,7 +375,7 @@ export async function status(o: HostOptions, d: HostDeps): Promise<number> {
   let extra: string[] = [];
   if (s.policyDue && !o.json) {
     extra = policy(s.people, s.devices, s.run?.hostname ?? s.hostname ?? DEFAULT_HOSTNAME, s.run?.tags ?? s.tags ?? []);
-    writeState(dir, { ...s, policyDue: false });
+    withStateLock(dir, () => writeState(dir, { ...readState(dir), policyDue: false }));
   }
   return printStatus(d, { ...o }, dir, extra);
 }
@@ -391,7 +393,7 @@ export async function down(_o: HostOptions, d: HostDeps): Promise<number> {
   const dir = hostDir(d.env, d.home);
   const s = readState(dir);
   // First, so the service doesn't start it again.
-  if (s.enabled) writeState(dir, { ...s, enabled: false });
+  if (s.enabled) withStateLock(dir, () => writeState(dir, { ...readState(dir), enabled: false }));
   const r = await stopContainer(d);
   d.out(r === "stopped" ? `Stopped ${CONTAINER}.` : r === "not running" ? `${CONTAINER} wasn't running.` : "Docker isn't reachable, so the container is as it was; the service will no longer start it.");
   d.out("Its data, its Tailscale sign-in and the GlassGames service stay. ggd host up starts it again.");
@@ -410,7 +412,7 @@ export async function remove(o: HostOptions, d: HostDeps): Promise<number> {
     return 1;
   }
   const s = readState(dir);
-  if (s.enabled) writeState(dir, { ...s, enabled: false });
+  if (s.enabled) withStateLock(dir, () => writeState(dir, { ...readState(dir), enabled: false }));
   if ((await inspect(d)).state !== "missing") {
     await d.run("docker", ["stop", CONTAINER], { timeoutMs: 60_000 });
     must(await d.run("docker", ["rm", CONTAINER]), "docker rm");
@@ -469,7 +471,7 @@ function changePeople(sub: string, pos: string[], s: HostState, d: HostDeps): vo
     d.out(`${validLogin(login)} may join as ${role}.`);
   } else if (sub === "remove") {
     // A person's login, or machine:NAME for a machine let in by itself.
-    const login = /^machine:[a-z0-9][a-z0-9._-]{0,62}$/i.test(pos[0] ?? "") ? pos[0]!.toLowerCase() : validLogin(pos[0]);
+    const login = /^machine:[a-z0-9][a-z0-9._-]{0,80}$/i.test(pos[0] ?? "") ? pos[0]!.toLowerCase() : validLogin(pos[0]);
     if (!Object.hasOwn(s.people, login)) throw new Error(`${login} isn't in the list (ggd host people list)`);
     delete s.people[login];
     // Their devices go with them: a claim for nobody would come back to life if the login were added again.
@@ -510,10 +512,14 @@ export async function devices(sub: string, pos: string[], o: HostOptions, d: Hos
     delete claims[tag];
     d.out(`Devices tagged ${tag} no longer count as anyone.`);
   } else throw new Error(usage);
-  if (Object.keys(claims).length) s.devices = claims;
-  else delete s.devices;
-  writeState(dir, s);
-  return applyPeople(d, o, dir, s, sub === "add");
+  const saved = withStateLock(dir, () => {
+    const now = readState(dir);
+    if (Object.keys(claims).length) now.devices = claims;
+    else delete now.devices;
+    writeState(dir, now);
+    return now;
+  });
+  return applyPeople(d, o, dir, saved, sub === "add");
 }
 
 /** hub.json's hosting.tags, if it has any and loads. */
@@ -526,7 +532,10 @@ function ownTagsIn(config: string): string[] {
 }
 
 /** Write the container's config from the state, and restart the container if it changed and is running. */
-export async function applyPeople(d: Pick<HostDeps, "run" | "out">, o: Pick<HostOptions, "config">, dir: string, s: HostState, showPolicy: boolean): Promise<number> {
+export async function applyPeople(d: Pick<HostDeps, "run" | "out">, o: Pick<HostOptions, "config">, dir: string, _given: HostState, showPolicy: boolean): Promise<number> {
+  // The state as it is now, never the caller's copy: a copy applied late could bring back someone removed meanwhile
+  // (found in review). The config is written with the state locked; the copy into the studio takes whatever is newest.
+  const s = withStateLock(dir, () => readState(dir));
   if (!s.run) {
     d.out("Saved. ggd host up starts the studio with them.");
     return 0;
@@ -535,7 +544,12 @@ export async function applyPeople(d: Pick<HostDeps, "run" | "out">, o: Pick<Host
   // applies a change without ending anyone's session. A studio session keeps its role until it ends.
   const cfg = loadConfig(o.config);
   const hostname = s.run.hostname;
-  if (writeContainerConfig(dir, cfg, { people: s.people, ...(s.devices ? { devices: s.devices } : {}), ...(s.machines ? { machines: s.machines } : {}), tags: s.run.tags, hostname, platform: s.run.platform, port: s.run.port }) && (await dockerUp(d)) && (await inspect(d)).state === "running") {
+  const run = s.run;
+  const changed = withStateLock(dir, () => {
+    const f = readState(dir);
+    return writeContainerConfig(dir, cfg, { people: f.people, ...(f.devices ? { devices: f.devices } : {}), ...(f.machines ? { machines: f.machines } : {}), tags: run.tags, hostname, platform: run.platform, port: run.port });
+  });
+  if (changed && (await dockerUp(d)) && (await inspect(d)).state === "running") {
     const live = await d.run("docker", ["exec", CONTAINER, "install", "-o", "root", "-g", "studio", "-m", "440", "/root/secrets/hub.json", "/run/hub/hub.json"], { timeoutMs: 30_000 });
     if (live.ok) d.out("Applied to the running studio (nobody's session ended).");
     else {
@@ -559,8 +573,10 @@ async function checkNow(d: HostDeps, o: HostOptions, dir: string): Promise<void>
       dir, fetch: d.fetch, now: d.now, log: d.out,
       apply: async (s) => {
         await applyPeople(d, o, dir, s, true); // which shows the policy lines
-        const { policyDue: _shown, ...rest } = readState(dir);
-        writeState(dir, rest);
+        withStateLock(dir, () => {
+          const { policyDue: _shown, ...rest } = readState(dir);
+          writeState(dir, rest);
+        });
       },
     });
   } catch (e) {
@@ -785,7 +801,13 @@ async function answer(what: "approve" | "deny", id: string | undefined, o: HostO
   const { r, done } = withStateLock(dir, () => {
     const s = readState(dir);
     const r = (s.requests ?? []).find((x) => x.id === id);
-    if (o.check !== undefined && r && o.check.toUpperCase() !== r.check) throw new Error("That check value doesn't match this request: ask them to read theirs again, and turn it down if it still differs.");
+    if (o.check !== undefined && r && o.check.toUpperCase() !== r.check) {
+      // Three wrong check values turn the request down: a guess isn't a yes.
+      const misses = (r.misses ?? 0) + 1;
+      const next = { ...s, requests: (s.requests ?? []).map((x) => (x.id === id ? { ...x, misses, ...(misses >= 3 ? { status: "denied" as const } : {}) } : x)) };
+      writeState(dir, next);
+      throw new Error(misses >= 3 ? "That check value didn't match three times, so the request is turned down. Make a new code if it was them." : "That check value doesn't match this request: ask them to read theirs again, and turn it down if it still differs.");
+    }
     const done = approveRequest(s, id, nowS, o.role === undefined ? undefined : validRole(o.role));
     writeState(dir, done.state);
     return { r, done };

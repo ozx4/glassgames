@@ -1,6 +1,7 @@
 // What `ggd host` keeps on the host: ~/.config/glassgames/host/ (mode 0700), every file 0600. The people the shared
 // studio lets in, whether the background service should keep the container up, the settings to run it with, the
 // container's own config, and (only if the owner gave one) a Tailscale auth key.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -131,10 +132,13 @@ export function cleanDevices(raw: unknown): Record<string, string> | undefined {
  * `next`, made ready to write after a long wait (a build, Docker): what the service changed meanwhile is kept. People
  * added since `prior` was read stay, and the invites, their key file's path and the policy flag are the file's own now.
  */
-export function withFresh(dir: string, prior: HostState, next: HostState): HostState {
+export function withFresh(dir: string, prior: HostState, next: HostState, given: ReadonlySet<string> = new Set()): HostState {
   const now = readState(dir);
   const people = { ...next.people };
   for (const [login, role] of Object.entries(now.people)) if (!Object.hasOwn(prior.people, login) && !Object.hasOwn(people, login)) people[login] = role;
+  // Someone removed while this ran stays removed, unless this very command names them (found in review: a long host up
+  // brought back a person removed during its build).
+  for (const login of Object.keys(prior.people)) if (!Object.hasOwn(now.people, login) && !given.has(login)) delete people[login];
   const { apiKeyFile: _k, invites: _i, policyDue: _p, codes: _c, requests: _r, machines: _m, ...rest } = next;
   // Codes, their requests and the machines let in by them are the bridge's and the host's answers' to change, never up's.
   return { ...rest, people, ...(now.apiKeyFile ? { apiKeyFile: now.apiKeyFile } : {}), ...(now.invites ? { invites: now.invites } : {}), ...(now.policyDue ? { policyDue: true } : {}), ...(now.codes ? { codes: now.codes } : {}), ...(now.requests ? { requests: now.requests } : {}), ...(now.machines ? { machines: now.machines } : {}) };
@@ -148,16 +152,23 @@ export function withFresh(dir: string, prior: HostState, next: HostState): HostS
 export function withStateLock<T>(dir: string, fn: () => T): T {
   ensureDir(dir);
   const lock = path.join(dir, "state.lock");
+  const mine = `${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
   const wait = new Int32Array(new SharedArrayBuffer(4));
   for (let tries = 0; ; tries++) {
     try {
       fs.mkdirSync(lock);
+      fs.writeFileSync(path.join(lock, "owner"), mine);
       break;
     } catch {
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) fs.rmdirSync(lock);
+        // A dead holder's lock: moved aside in one step, so of two that see it stale only one takes it over.
+        if (Date.now() - fs.statSync(lock).mtimeMs > 10_000) {
+          const aside = `${lock}.stale.${mine}`;
+          fs.renameSync(lock, aside);
+          fs.rmSync(aside, { recursive: true, force: true });
+        }
       } catch {
-        // gone already: try again
+        // gone already, or another took it over: try again
       }
       if (tries > 200) throw new Error("the host's state is busy: try again in a moment");
       Atomics.wait(wait, 0, 0, 25);
@@ -166,7 +177,12 @@ export function withStateLock<T>(dir: string, fn: () => T): T {
   try {
     return fn();
   } finally {
-    fs.rmdirSync(lock);
+    // Only the lock this call made: never one another process took over meanwhile.
+    try {
+      if (fs.readFileSync(path.join(lock, "owner"), "utf8") === mine) fs.rmSync(lock, { recursive: true, force: true });
+    } catch {
+      // already gone
+    }
   }
 }
 

@@ -10,6 +10,7 @@ import { hostDir, readState, writeState, type HostState } from "../src/host_stat
 import { startSupervisor } from "../src/host_supervisor.ts";
 import type { Fetch } from "../src/setup_tailscale.ts";
 import { knockHere } from "../src/bridge.ts";
+import { applyPeople } from "../src/host.ts";
 import { hashToken, openInvite, parseCode } from "../src/host_join.ts";
 
 const KEY = "tskey-api-VERYSECRETKEY999";
@@ -570,4 +571,24 @@ test("a code can be denied, revoked or listed, and a code for a longer time or a
   t.out.length = 0;
   await hostCommand(["requests"], t.o2, deps);
   assert.match(t.say(), /Nobody is waiting/);
+});
+
+test("three wrong check values turn a request down, and a late, stale copy of the people can't bring a removed person back", async () => {
+  const t = studio();
+  const box = fakeBox();
+  const deps = { ...t.deps, invites: box.api };
+  await hostCommand(["invite"], { ...t.o2, json: true }, deps);
+  const p = openInvite(parseCode(JSON.parse(t.out.at(-1)!).invite.code)!, box.puts[0].box);
+  knockHere({ token: p.token, login: "eve@example.com", machine: "eves-laptop" }, t.dir, Math.floor(t.now.t / 1000), () => undefined);
+  const id = readState(t.dir).requests![0].id;
+  for (const n of [1, 2]) await assert.rejects(hostCommand(["approve", id], { ...t.o2, check: "ZZZZ" }, deps), /doesn't match/, `miss ${n}`);
+  await assert.rejects(hostCommand(["approve", id], { ...t.o2, check: "ZZZZ" }, deps), /three times, so the request is turned down/);
+  assert.equal(readState(t.dir).requests![0].status, "denied");
+  await assert.rejects(hostCommand(["approve", id], t.o2, deps), /already denied/);
+  // a stale copy that still has someone the host has since removed
+  await hostCommand(["people", "add", "sam@example.com", "dev"], t.o2, deps);
+  const stale = readState(t.dir);
+  await hostCommand(["people", "remove", "sam@example.com"], t.o2, deps);
+  await applyPeople(deps, t.o2, t.dir, stale, false);
+  assert.ok(!Object.hasOwn(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).people, "sam@example.com"), "the studio's config follows the state, not the stale copy");
 });

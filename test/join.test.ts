@@ -234,3 +234,22 @@ test("ggd host up keeps codes, requests and machines it never changes (found in 
   assert.equal(merged.people["machine:build-box-1a2b3c"], "dev", "and the machine's person entry");
   fs.rmSync(dir, { recursive: true });
 });
+
+test("host up keeps a removal made while it ran, unless it names that person itself", async () => {
+  const { withFresh } = await import("../src/host_state.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-fresh2-"));
+  const prior = { enabled: true, people: { "owner@example.com": "owner" as const, "sam@example.com": "dev" as const } };
+  writeState(dir, { enabled: true, people: { "owner@example.com": "owner" } }); // sam removed during the build
+  assert.deepEqual(withFresh(dir, prior, { enabled: true, people: { ...prior.people } }).people, { "owner@example.com": "owner" });
+  assert.deepEqual(withFresh(dir, prior, { enabled: true, people: { ...prior.people } }, new Set(["sam@example.com"])).people, prior.people, "named again by this command: kept");
+  fs.rmSync(dir, { recursive: true });
+});
+
+test("the state lock removes only its own lock, never one another process took over", async () => {
+  const { withStateLock } = await import("../src/host_state.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gg-lock2-"));
+  const lock = path.join(dir, "state.lock");
+  withStateLock(dir, () => fs.writeFileSync(path.join(lock, "owner"), "someone-else"));
+  assert.ok(fs.existsSync(lock), "left for its new owner");
+  fs.rmSync(dir, { recursive: true });
+});

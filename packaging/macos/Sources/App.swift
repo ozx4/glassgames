@@ -143,7 +143,7 @@ enum Snapshot {
 
     @MainActor static func seed(_ m: SetupModel) {
         let side = Side(rawValue: Env.process["GG_SIDE"] ?? "host") ?? .host
-        m.bundledVersion = "ggd 0.2.8"
+        m.bundledVersion = "ggd 0.2.9"
         m.a.side = side
         m.tools = [
             Tool(id: "git", name: "Git", need: .required, does: "reads and clones the game's repo", found: true, get: nil),
@@ -179,7 +179,7 @@ enum Snapshot {
             m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         }
         let step = SetupModel.Step(rawValue: Env.process["GG_STEP"] ?? "welcome") ?? .welcome
-        if step == .run || step == .done || manage { m.installedVersion = "ggd 0.2.8"; seedRun(m, side, defaultState: manage ? "complete" : "waiting") }
+        if step == .run || step == .done || manage { m.installedVersion = "ggd 0.2.9"; seedRun(m, side, defaultState: manage ? "complete" : "waiting") }
         m.step = manage ? .done : step
         m.home = manage
         UpdateModel.shared.seed()

@@ -79,6 +79,17 @@ last stdout line that begins with `{` and parse that whole line. Never search fo
 objects (`mcpConfig`), and a parse from the innermost one fails. That is how "ggd didn't answer." showed after Claude Code
 had in fact been connected (found live, 2026-12-14).
 
+## Where the faces differ, on purpose
+
+- **The terminal** can't tell someone who joined a studio from a computer with no studio, and its Studio tab shows only a
+  host's status, so a computer that doesn't host opens `ggd manage` on Engine. It says a license is "good through DATE"
+  (ggd can't know whether a membership renews), has no Manage billing or Become a member (`b` opens `{site}/engine/` for
+  both), shows no key in the key card (the person just pasted it), and closing it during an install stops the install.
+- **Without ggd**: Windows says "ggd isn't installed on this PC. Run GlassGames Setup first." The Mac app installs its own
+  ggd before Manage opens, and the terminal screen is ggd, so neither has that state.
+- Each face keeps its platform's look (SF Symbols on the Mac, Segoe glyphs on Windows); the tabs, the rows, their order
+  and their words are the same.
+
 ## The sidebar's foot
 
 - Nothing bought: the "Buy GlassGames Engine" pill, with "Or become a member" under it. The pill opens the purchase panel;

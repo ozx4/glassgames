@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadConfig, parseConfig, type HubConfig } from "../config.ts";
-import { findGame, gamesOf, readRaw, withGame, writeRaw, type Game, type Raw } from "../games.ts";
+import { findGame, gamesOf, readRaw, slugId, withGame, writeRaw, type Game, type Raw } from "../games.ts";
 import { ensureThumb } from "../game_thumb.ts";
 import { flatten, workProvider } from "../project/work.ts";
 import { tidy, type Ion, type State } from "../project/provider.ts";
@@ -213,7 +213,8 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
   const baseName = path.basename(repo);
   const curName = String(project?.name ?? game.name);
   const defaultName = !curName || norm(curName) === norm(baseName) || norm(curName) === norm(game.id) || curName === "Project" || curName === set.name;
-  if (info.name && defaultName && info.name !== curName && !entries.some((g) => g !== entry && String(g.name).toLowerCase() === info.name!.toLowerCase())) {
+  // A one-game studio's id is made from the project's name, so it is renamed only when the id stays the same.
+  if (info.name && defaultName && info.name !== curName && (entry || slugId(info.name) === game.id) && !entries.some((g) => g !== entry && String(g.name).toLowerCase() === info.name!.toLowerCase())) {
     for (const p of projects) p.name = info.name;
     if (entry) entry.name = info.name;
     set.name = info.name;

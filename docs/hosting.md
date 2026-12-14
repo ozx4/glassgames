@@ -98,15 +98,19 @@ you can join from it. If nobody will join from this computer (a tagged server, s
 
 Setup then installs the background service and runs `ggd host up`. The studio's machine joins your tailnet as an
 ordinary machine of whoever approves its sign-in: setup shows the sign-in link and opens it, and approving it in your
-browser is the only Tailscale step. There is no tag, no tailnet policy to edit and no API key. For each co-dev it
-can offer a GitHub invite to the game's repo (`gh`, push for a dev, pull for a viewer: a yes or no each) and an
-invite link for the studio's machine (see Invite a co-dev, below); owners need neither, so a studio of one is done at
-the sign-in. Setup ends with `ggd host status` and the one line to send each co-dev (the installer one-liner with
-`--join`, and `--repo` for the game). `ggd setup status --json` carries that line as `joinLine`.
+browser is the only Tailscale step. There is no tag, no tailnet policy to edit and no API key. Setup invites no one and
+sends nothing about people: a studio of one is done at the sign-in. It ends with `ggd host status` and a short summary
+(the studio is ready, with its name and address). Bring people in afterward, from the Studio Manager's Invites page or by
+asking your coding agent (see Invite a co-dev, below); for a game on GitHub, give their GitHub username there and the
+GitHub invite goes with it (push for a dev, pull for a viewer), after your confirmation. Connecting your coding agent
+(adding the MCP server to Claude Code) is optional too: setup completes without it, and the Studio Manager's
+"Connect your coding agent" card adds it when you click. `ggd setup status --json` still carries the installer line as
+`joinLine`.
 
 A coding agent drives the same thing with flags and no prompts: `ggd setup --yes --host --new-workspace --name NAME`
 (or `--github OWNER/NAME`, `--new-github OWNER/NAME`, or `--repo PATH`). Anything that reaches outside this computer
-runs only with its own flag (`--new-github`, `--invite-github`, `--add-claude-mcp`). `ggd setup status --json` lists each step (done, needed, blocked) and the
+runs only with its own flag (`--new-github`, `--add-claude-mcp`). The old `--invite-github` and `--github-users` flags do
+nothing now (setup says where invites live). `ggd setup status --json` lists each step (done, needed, blocked) and the
 exact command that does it; `ggd skill show` prints the agent's guide. Keys are only ever files
 (`--tailscale-api-key-file`, `--auth-key-file`), never a flag's value.
 
@@ -329,7 +333,7 @@ How the managed engine behaves:
 | `ggd host people add LOGIN ROLE` | Let a person in (viewer, dev or owner). Restarts the container to apply it, which ends every session. |
 | `ggd host people remove LOGIN` | The same, the other way (their claimed devices too). Also unshare the machine. |
 | `ggd host invite [ROLE] [--hours N] [--github USER]` | An invite code for one person (see Invite a co-dev, below). `invite list` shows what is waiting; `invite revoke ID` takes one back. `--link` makes the older Tailscale link instead. |
-| `ggd host requests`, `ggd host approve ID [--role R]`, `ggd host deny ID` | Who is waiting with a code, and your answer. |
+| `ggd host requests`, `ggd host approve ID [--role R] [--github USER]`, `ggd host deny ID` | Who is waiting with a code, and your answer. |
 | `ggd manage [--popout]` | Requests, invites, people, the studio and the workspace settings on one screen. |
 | `ggd host devices add TAG LOGIN` | Devices tagged `TAG` count as that person (see Tagged devices, below). `remove TAG`, `list`. |
 | `ggd host logs [--follow]` | The container's log. |

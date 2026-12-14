@@ -19,8 +19,9 @@ Set up GlassGames for the person you are working with.
 3. Show every link setup returns (the Tailscale sign-in for the studio's machine, which the person approves in their
    browser; invite links) and say what it is for. Wait for the person to do it,
    then run setup again: it resumes where it stopped.
-4. Before any outward step (GitHub invites, a Tailscale invite, `--add-claude-mcp`), say plainly what it will do and
+4. Setup sends no invites; people are invited afterward, on what the person tells you. GitHub repo access is never sent by you: ask the person to run `ggd host invite ROLE --github GHUSER` themselves. Before any outward step
+   (a Tailscale policy write, `--add-claude-mcp`), say plainly what it will do and
    get the person's yes. Never put a secret in chat or in a flag: keys are files the person makes, and you pass the path.
    This plugin already registers the MCP server, so pass `--no-agent` and skip `--add-claude-mcp`.
 5. Finish when `ggd setup status --json` says `"complete": true`, and tell the person the next command
-   (`ggd workspace open ...` for a co-dev, the `joinLine` to send co-devs for a host).
+   (`ggd workspace open ...` for a co-dev, the Studio Manager's Invites page or `ggd host invite` for a host who wants to bring people in).

@@ -449,7 +449,12 @@ internal sealed class SetupView
         if (_m.NeedsWsl) cards.Children.Add(WslCard());
         if (_m.A.Side == Setup.Side.Join && _m.Report?.Steps is { } steps)
             foreach (var st in steps.Where(x => (x.Id is "tailscale" or "host-reachable") && x.Status is "needed" or "blocked")) cards.Children.Add(JoinCard(st));
-        if (_m.Failure is { } f) cards.Children.Add(FailureCard(f));
+        // What stopped setup, in the words of the step holding it (never the log's last line). A joiner's own part
+        // (Tailscale, the invite) has its card above, with the key; no second card for it.
+        var stop = SetupStop.Of(_m.Report);
+        var ownCard = _m.A.Side == Setup.Side.Join && stop?.StepId is "tailscale" or "host-reachable";
+        if (_m.Failure is not null || (_m.Stuck && stop is not null && !ownCard && !_m.ApprovalPending && !_m.WaitingForTools && !_m.NeedsWsl))
+            cards.Children.Add(FailureCard(SetupStop.CardText(_m.Report, _m.Failure) ?? "Setup stopped", stop));
         s.Children.Add(cards);
 
         var detailsLabel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { G.Icon(_m.ShowLog ? "" : "", 10, G.Ink2), G.Text("Details", 12.5, G.Ink2) } };
@@ -540,11 +545,19 @@ internal sealed class SetupView
         return G.Raised(Parts.Cols("auto * auto", G.MetalTile(ts ? "" : "", 36), texts, key), 14, pad: new Thickness(16));
     }
 
-    private static FrameworkElement FailureCard(string text)
+    private static FrameworkElement FailureCard(string text, SetupStop? stop)
     {
         var t = G.Text(text, 12.5, G.Ink, wrap: true);
+        t.FontWeight = FontWeights.Medium;
         t.IsTextSelectionEnabled = true;
-        var s = Parts.VStack(3, t, G.Text("Try Again runs setup from where it stopped. Details has the whole log.", 11.5, G.Ink3, wrap: true));
+        var s = Parts.VStack(4, t);
+        if (stop is not null)
+        {
+            s.Children.Add(G.Text($"Step: {stop.Title}", 11.5, G.Ink2, wrap: true));
+            if (stop.Command is { } cmd) { var c = G.Text(cmd, 11, G.Ink3, wrap: true, mono: true); c.IsTextSelectionEnabled = true; s.Children.Add(c); }
+            if (stop.Button is { } b) s.Children.Add(G.Text($"This one needs you: use the \u201C{b}\u201D key.", 11.5, G.Sage, wrap: true));
+        }
+        s.Children.Add(G.Text("Try Again runs setup from where it stopped. Details has the whole log.", 11.5, G.Ink3, wrap: true));
         s.Margin = new Thickness(12, 0, 0, 0);
         var icon = G.Icon("", 15, G.Amber);
         icon.VerticalAlignment = VerticalAlignment.Top;
@@ -596,8 +609,6 @@ internal sealed class SetupView
         var idle = _m.Running is null;
         switch (_m.A.Side, step.Id)
         {
-            case (Setup.Side.Host, "github-invites"):
-                return G.Key("Send Invites", () => _ = _m.PerformAsync("github-invites", ["--invite-github"]), G.KeyKind.Compact, idle);
             case (_, "agent"):
                 var b = G.Key("Add…", () => { }, G.KeyKind.Compact, idle);
                 var menu = new MenuFlyout();

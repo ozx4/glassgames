@@ -189,6 +189,17 @@ test("the host's agent tools: approving needs the check value from the person, n
   await hostTool("/hub.json", "make_invite", { hours: 48 }, run);
   assert.deepEqual(ran.at(-1), [["invite", "dev"], { hours: 48 }]);
   await assert.rejects(hostTool("/hub.json", "make_invite", { role: "owner" }, run), /dev or viewer codes/);
+  // No MCP path sends GitHub access (a prompt-injected agent could give anyone push access): no argument for it, a smuggled
+  // one is never passed on, and the result tells the person to run the CLI themselves.
+  for (const name of ["make_invite", "approve_join"]) assert.ok(!("github" in (HOST_TOOLS.find((t) => t.name === name)!.inputSchema.properties as object)), `${name} has no github argument`);
+  const made = await hostTool("/hub.json", "make_invite", { role: "viewer", github: "attacker" }, run);
+  assert.deepEqual(ran.at(-1), [["invite", "viewer"], {}], "a smuggled github argument is dropped");
+  assert.match(made.map((c) => c.text).join("\n"), /Nothing was sent to GitHub.*ggd host invite viewer --github GHUSER/s);
+  const okd = await hostTool("/hub.json", "approve_join", { id: "r1a2b3c4d", check: "7F3A", github: "attacker" }, run);
+  assert.deepEqual(ran.at(-1), [["approve", "r1a2b3c4d"], { check: "7F3A" }], "a smuggled github argument is dropped");
+  assert.match(okd.map((c) => c.text).join("\n"), /Nothing was sent to GitHub/);
+  const src = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "mcp.ts"), "utf8");
+  assert.ok(!/github_invite|inviteCollaborator|--github/.test(src.replace(/ggd host (invite|approve)[^`"]*--github GHUSER/g, "")), "mcp.ts can't reach inviteCollaborator");
 });
 
 test("two machines with one name are two requests with two check values: one can't take the other's place (found in review)", () => {

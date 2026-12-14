@@ -367,6 +367,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     private FrameworkElement Studio()
     {
         var s = new StackPanel { Spacing = 16 };
+        if (!Joined && setup.AgentCardOpen) s.Children.Add(ConnectAgent());
         if (!Joined && setup.Report?.StandUp == true) s.Children.Add(BuildWithAgent());
         if (Joined)
         {
@@ -391,6 +392,21 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
     {
         var dot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = warn ? G.Amber : G.Sage, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 7, 9, 0) };
         return Parts.Cols("auto *", dot, text);
+    }
+
+    /// <summary>Setup finishes without it, so the coding agent is offered here: Add to Claude Code changes the person's own Claude config, so it waits for this click.</summary>
+    private FrameworkElement ConnectAgent()
+    {
+        var busy = setup.Running == "agent";
+        var texts = Parts.VStack(3, G.Text("Connect your coding agent", 13, G.Ink, semibold: true),
+            G.Text("Add GlassGames to Claude Code, so your agent can look at the art, run the checks, and invite people for you.", 12, G.Ink2, wrap: true));
+        if (setup.AgentNote is { } note) texts.Children.Add(G.Text(note, 11.5, G.Amber, wrap: true));
+        texts.Margin = new Thickness(14, 0, 14, 0);
+        texts.VerticalAlignment = VerticalAlignment.Center;
+        var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        keys.Children.Add(G.Key("Not now", () => _ = setup.DismissAgentAsync(), G.KeyKind.Quiet, !busy));
+        keys.Children.Add(G.Key(busy ? "Adding…" : "Add to Claude Code", () => _ = setup.ConnectAgentAsync(), G.KeyKind.Compact, !busy));
+        return G.Raised(Parts.Cols("auto * auto", G.MetalTile("\uE71B", 36), texts, keys), 14, pad: new Thickness(16));
     }
 
     private FrameworkElement BuildWithAgent()

@@ -23,7 +23,7 @@ import { devices as hostDevices, type HostOptions, people as hostPeople, realDep
 import { DEFAULT_HOSTNAME, INSTALL_URL, joinLines, parsePeople, policyLines, policySources, SIGN_IN, validLogin } from "./host_core.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { INVITE_URL } from "./host_invite.ts";
-import { firstLine } from "./host_run.ts";
+import { firstLine, openCommand } from "./host_run.ts";
 import { CONTAINER, gameOf, parseInspect } from "./host_core.ts";
 import { makeShared } from "./shared_repo.ts";
 import { needsStandUp, starterFiles } from "./stage.ts";
@@ -249,20 +249,27 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);
   }
 
-  // The mode: a flag, else the last run's, else ask. Hosting needs a Mac or Linux computer (the bridge runs as a launchd
-  // or systemd service there), so Windows always joins: a PC saved as a host (found when the Windows installer's
-  // "Open when installed" carried on hosting into "the bridge service is for a Mac or Linux", 2026-12-11) joins instead.
+  // The mode: a flag, else the last run's, else ask. Hosting needs a Mac, Linux or Windows computer (the bridge runs as
+  // a launchd agent, a systemd unit or a scheduled task there); on any other, a computer saved as a host (found when the
+  // Windows installer's "Open when installed" carried on hosting into "the bridge service is for a Mac or Linux",
+  // 2026-12-11, before Windows could host) joins instead.
   if (o.host && o.join !== undefined) throw new Error("--host or --join HOST, not both");
-  const canHost = d.platform === "darwin" || d.platform === "linux";
-  if (o.host && !canHost) throw new Error("hosting a studio needs a Mac or Linux computer (its background service runs there): from this one, join a studio with ggd setup --join HOST");
+  const canHost = d.platform === "darwin" || d.platform === "linux" || d.platform === "win32";
+  if (o.host && !canHost) throw new Error("hosting a studio needs a Mac, Linux or Windows computer (its background service runs there): from this one, join a studio with ggd setup --join HOST");
   let mode: Mode | undefined = o.host ? "host" : o.join !== undefined ? "join" : st.mode;
   if (!canHost && mode === "host") {
-    if (sub !== "status") say("This computer was set up to host a studio, which needs a Mac or Linux computer: it joins one instead.");
+    if (sub !== "status") say("This computer was set up to host a studio, which needs a Mac, Linux or Windows computer: it joins one instead.");
     // A status run saves nothing, so it never reaches the switch below: it reports the join with nothing done yet.
     else (st.answers = {}), (st.marks = {});
     mode = "join";
   } else if (!canHost && !mode && sub !== "status") {
-    say("This computer joins a studio (hosting one needs a Mac or Linux computer).");
+    say("This computer joins a studio (hosting one needs a Mac, Linux or Windows computer).");
+    mode = "join";
+  }
+  // A Windows PC nobody has said a side for, and nobody is at: it joins, as every Windows PC did before it could host
+  // (the installer's "Open when installed" runs this with no flags).
+  if (!mode && d.platform === "win32" && !interactive && sub !== "status") {
+    say("No side chosen, so this computer joins a studio (to host one: ggd setup --host).");
     mode = "join";
   }
   if (!mode && sub !== "status") {
@@ -273,7 +280,7 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
     else throw new Error("answer host or join (or run ggd setup --host / --join HOST)");
   }
   if (!mode) {
-    const text = canHost ? "No side chosen yet: ggd setup --host (host a studio) or ggd setup --join HOST (join one)." : "Not set up yet: ggd setup --join HOST (join a studio; hosting one needs a Mac or Linux computer).";
+    const text = canHost ? "No side chosen yet: ggd setup --host (host a studio) or ggd setup --join HOST (join one)." : "Not set up yet: ggd setup --join HOST (join a studio; hosting one needs a Mac, Linux or Windows computer).";
     if (o.json) d.out(JSON.stringify({ mode: null, complete: false, steps: [], urls: [], next: canHost ? "ggd setup --host   or   ggd setup --join HOST" : "ggd setup --join HOST" }, null, 2));
     else d.out(text);
     return 1;
@@ -443,9 +450,11 @@ async function isGit(c: Ctx, dir: string): Promise<boolean> {
 }
 
 const TAILSCALE_MAC_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+/** The Windows client's CLI, where its installer puts it (it is on the PATH too, once a new terminal is opened). */
+const tailscaleWin = (env: NodeJS.ProcessEnv): string => path.win32.join(env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe");
 
 async function tailscale(c: Ctx, args: string[], timeoutMs = 15_000): Promise<{ ok: boolean; out: string; err: string; missing: boolean }> {
-  const bins = [c.d.env.TAILSCALE_BIN, "tailscale", ...(c.d.platform === "darwin" ? [TAILSCALE_MAC_APP] : [])].filter((b): b is string => !!b);
+  const bins = [c.d.env.TAILSCALE_BIN, "tailscale", ...(c.d.platform === "darwin" ? [TAILSCALE_MAC_APP] : c.d.platform === "win32" ? [tailscaleWin(c.d.env)] : [])].filter((b): b is string => !!b);
   for (const bin of bins) {
     const r = await c.d.run(bin, args, { timeoutMs });
     if (!r.missing) return { ok: r.ok, out: r.out, err: r.err, missing: false };
@@ -1119,7 +1128,7 @@ async function githubInvites(c: Ctx): Promise<void> {
 }
 
 async function copyToClipboard(c: Ctx, text: string): Promise<boolean> {
-  const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
+  const tools: [string, string[]][] = c.d.platform === "darwin" ? [["pbcopy", []]] : c.d.platform === "win32" ? [["clip", []]] : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]]];
   for (const [bin, args] of tools) if ((await c.d.run(bin, args, { input: text, timeoutMs: 5000 })).ok) return true;
   return false;
 }
@@ -1139,7 +1148,7 @@ async function tailscalePolicy(c: Ctx): Promise<void> {
     c.noteUrls(POLICY_PAGE);
     if (c.interactive) {
       if (await copyToClipboard(c, lines.join("\n"))) say("(The lines are on your clipboard.)");
-      if (!o.noOpen) await d.run(d.platform === "darwin" ? "open" : "xdg-open", [POLICY_PAGE], { timeoutMs: 10_000 });
+      if (!o.noOpen) await d.run(...openCommand(d.platform, POLICY_PAGE), { timeoutMs: 10_000 });
       if (await confirm(c, "Have you added them?")) st.marks["tailscale-policy"] = "done";
     } else say("Once added: ggd setup --done tailscale-policy   (or give --tailscale-api-key-file PATH --apply-tailscale-policy)");
   };
@@ -1249,7 +1258,7 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       c.noteUrls(`${r.out}\n${r.err}`);
       if (c.urls.length) {
         say("Sign Tailscale in: open the link, then run setup again.");
-        if (c.interactive && !o.noOpen) await d.run(d.platform === "darwin" ? "open" : "xdg-open", [c.urls[0]], { timeoutMs: 10_000 });
+        if (c.interactive && !o.noOpen) await d.run(...openCommand(d.platform, c.urls[0]), { timeoutMs: 10_000 });
       } else say("Tailscale isn't signed in: sign in from its app or run tailscale up, then run setup again.");
       return;
     }
@@ -1298,7 +1307,7 @@ async function joinAction(c: Ctx, id: string): Promise<void> {
       const url = a.invite!;
       say("Accept the studio's invite: it shares the studio's machine with you.");
       if (c.interactive) {
-        const opened = o.noOpen ? false : (await d.run(d.platform === "darwin" ? "open" : "xdg-open", [url], { timeoutMs: 10_000 })).ok;
+        const opened = o.noOpen ? false : (await d.run(...openCommand(d.platform, url), { timeoutMs: 10_000 })).ok;
         if (!opened) {
           say("Open this link in your browser and accept it:");
           c.noteUrls(url);

@@ -1,9 +1,15 @@
 // How `ggd host` runs other programs (docker, open): one injectable function, so tests use a fake and never reach a
 // real Docker. Nothing secret goes through it: the callers pass no key or token as an argument.
 import { execFile, spawn } from "node:child_process";
+import path from "node:path";
 
 /** Docker Desktop's CLI on a Mac. */
 export const DOCKER_APP_BIN = "/Applications/Docker.app/Contents/Resources/bin";
+
+/** Docker Desktop for Windows' CLI folder (docker.exe and its credential helper), under Program Files. */
+export const dockerWinBin = (env: NodeJS.ProcessEnv = process.env): string => path.win32.join(env.ProgramFiles || "C:\\Program Files", "Docker", "Docker", "resources", "bin");
+/** Docker Desktop's own program on Windows: started when it isn't running. */
+export const dockerDesktopExe = (env: NodeJS.ProcessEnv = process.env): string => path.win32.join(env.ProgramFiles || "C:\\Program Files", "Docker", "Docker", "Docker Desktop.exe");
 
 export interface RunResult {
   ok: boolean;
@@ -25,20 +31,49 @@ export type Run = (cmd: string, args: string[], o?: RunOptions) => Promise<RunRe
 
 /** The PATH for docker: the caller's, plus Docker Desktop's own CLI folder (it also holds the credential helper `docker build` needs). */
 export function dockerPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32") {
+    // Windows names the variable Path (any case); docker.exe is found on it, or in Docker Desktop's own folder.
+    const base = pathValue(env) ?? "";
+    const bin = dockerWinBin(env);
+    return base.split(";").some((p) => p.toLowerCase().replace(/[\\/]+$/, "") === bin.toLowerCase()) ? base : base ? `${base};${bin}` : bin;
+  }
   const base = env.PATH ?? "/usr/bin:/bin";
   return platform === "darwin" && !base.split(":").includes(DOCKER_APP_BIN) ? `${base}:${DOCKER_APP_BIN}` : base;
 }
 
+/** The PATH value, whatever its case (Windows keeps `Path`). */
+const pathKey = (env: NodeJS.ProcessEnv): string => Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+const pathValue = (env: NodeJS.ProcessEnv): string | undefined => env[pathKey(env)];
+
+/** An environment with docker's PATH set under the key the platform already uses (a second `PATH` beside `Path` would be ambiguous on Windows). */
+export function dockerEnv(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  return { ...env, [platform === "win32" ? pathKey(env) : "PATH"]: dockerPath(env, platform) };
+}
+
+/** What opens a link in the person's own program: `open` (Mac), `xdg-open` (Linux), the URL handler rundll32 runs (Windows: no shell, so `&` in a link is safe). */
+export function openCommand(platform: NodeJS.Platform, target: string): [string, string[]] {
+  if (platform === "darwin") return ["open", [target]];
+  if (platform === "win32") return ["rundll32", ["url.dll,FileProtocolHandler", target]];
+  return ["xdg-open", [target]];
+}
+
+/** Start a program and leave it running on its own: no console, not tied to this one, nothing waited on. */
+export function launchDetached(cmd: string, args: string[] = []): void {
+  const c = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: true });
+  c.on("error", () => undefined);
+  c.unref();
+}
+
 export const realRun: Run = (cmd, args, o = {}) =>
   new Promise((resolve) => {
-    const env = { ...process.env, PATH: dockerPath() };
+    const env = dockerEnv();
     if (o.inherit) {
-      const c = spawn(cmd, args, { stdio: "inherit", env });
+      const c = spawn(cmd, args, { stdio: "inherit", env, windowsHide: true });
       c.on("error", (e) => resolve({ ok: false, out: "", err: e.message, missing: (e as NodeJS.ErrnoException).code === "ENOENT" }));
       c.on("exit", (code) => resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}` }));
       return;
     }
-    execFile(cmd, args, { env, encoding: "utf8", timeout: o.timeoutMs ?? 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
+    execFile(cmd, args, { env, windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 60_000, maxBuffer: 16 << 20 }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}) }),
     );
   });

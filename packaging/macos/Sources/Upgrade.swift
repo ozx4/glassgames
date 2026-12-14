@@ -34,7 +34,7 @@ struct LicenseNote: Equatable {
 final class UpgradeModel {
     static let shared = UpgradeModel()
 
-    enum Stage: Equatable { case offer, paying, finishing }
+    enum Stage: Equatable { case offer, paying, finishing, billing }
 
     /// What this Mac has unlocked.
     var engine: EngineLicense.Payload?
@@ -65,6 +65,15 @@ final class UpgradeModel {
     var unlockFrozen: Double?
     /// The key card at the top of the section.
     var note: LicenseNote?
+    /// Billing (Delivery.swift): whether the Manage billing button shows, Stripe's portal page while the panel is on it, and a
+    /// plain line when the store couldn't make one.
+    var billingAvailable = false
+    var billingBusy = false
+    var billingError: String?
+    var portal: URL?
+    /// The installed engine (what `ggd engine status` says) and the install in progress.
+    var engineStatus: EngineStatus?
+    var installState: EngineInstall.State = .idle
 
     let fake = Env.process["GG_FAKE"] == "1"
     private var syncing = false
@@ -165,14 +174,26 @@ final class UpgradeModel {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// The billing panel: Stripe's portal in the same inset panel the purchase uses.
+    func openBillingPanel() {
+        error = nil
+        token = UUID()
+        stage = .billing
+        animate { panelOpen = true }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     func closePanel() {
+        let wasBilling = stage == .billing
         error = nil
         token = UUID()
         animate { panelOpen = false }
         Task {
             try? await Task.sleep(for: .seconds(0.7))
-            if !panelOpen { stage = .offer }
+            if !panelOpen { stage = .offer; portal = nil }
         }
+        // A cancel or a plan switch in the portal changes the subscription: ask the store for the license it now allows.
+        if wasBilling { Task { await sync(); await refreshBilling() } }
     }
 
     /// "Continue to payment": the panel grows into the checkout page.
@@ -728,7 +749,8 @@ private struct BadgeStatus: View {
                     row("Plan", m.plan == "annual" ? "Annual" : "Monthly")
                     row(um.stopping ? "Ends" : "Renews", m.ends.formatted(date: .long, time: .omitted))
                 }
-                Button("Manage subscription (coming next)") {}.buttonStyle(GraphiteKey()).disabled(true)
+                ManageBillingButton()
+                EngineInstallRow()
                 Button("Remove membership") { um.badgePopover = false; um.removeMembership() }.buttonStyle(QuietKey())
             } else if let e = um.engine {
                 twoTone("GlassGames ", "Engine").font(.system(size: 14, weight: .semibold))
@@ -736,7 +758,8 @@ private struct BadgeStatus: View {
                     row("Purchase", e.purchase, mono: true)
                     row("Date", e.date.formatted(date: .long, time: .omitted))
                 }
-                Button("Install the engine (coming next)") {}.buttonStyle(GraphiteKey()).disabled(true)
+                EngineInstallRow()
+                ManageBillingButton()
                 Button("Become a member") { um.badgePopover = false; um.open(.annual) }.buttonStyle(GraphiteKey())
                 Button("Remove license") { um.badgePopover = false; um.remove() }.buttonStyle(QuietKey())
             } else if let m = um.ended {
@@ -777,6 +800,7 @@ struct PurchasePanel: View {
             case .offer: Offer()
             case .paying: Paying()
             case .finishing: Finishing()
+            case .billing: BillingPanelView()
             }
         }
         .frame(width: paying ? full.width : min(600, full.width), height: paying ? full.height : min(full.height, 560), alignment: .top)
@@ -987,11 +1011,35 @@ struct LicenseCard: View {
             }
             .padding(12).well()
             Text("We also emailed this to you.").font(.system(size: 12)).foregroundStyle(GG.ink3)
+            EngineInstallRow()
+            ManageBillingButton()
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .raised(radius: 14)
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(GG.gold.opacity(0.5), lineWidth: 1) }
+    }
+}
+
+/// "Manage billing": Stripe's portal (cancel, switch monthly or annual, update the card), when the store has a billing account.
+struct ManageBillingButton: View {
+    @Environment(UpgradeModel.self) private var um
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if um.billingAvailable {
+                Button { Task { await um.openBilling() } } label: {
+                    HStack(spacing: 6) {
+                        if um.billingBusy { ProgressView().controlSize(.small) }
+                        Text("Manage billing")
+                    }
+                }
+                .buttonStyle(GraphiteKey())
+                .disabled(um.billingBusy)
+                if let e = um.billingError { Text(e).font(.system(size: 11.5)).foregroundStyle(GG.amber).fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+        .task { await um.refreshBilling() }
     }
 }
 

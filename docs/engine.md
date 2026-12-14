@@ -1,0 +1,30 @@
+# The GlassGames Engine: `ggd engine`
+
+Buy the engine (or a membership) in the GlassGames app or on glassgames.dev; there is no purchase in the terminal. With a
+license, `ggd engine` installs it:
+
+```
+ggd engine install [--license-file F|-] [--yes] [--mcp] [--json]
+ggd engine status  [--license-file F|-] [--json]
+ggd engine update  [--license-file F|-] [--yes] [--json]
+ggd engine remove  [--yes] [--json]
+ggd engine register [--yes] [--json]     # register the engine's MCP server with Claude Code
+```
+
+- **The license** is read from the app's saved copy (macOS `~/Library/Application Support/GlassGames`, Windows
+  `%LOCALAPPDATA%\GlassGames`, else `~/.config/glassgames`: `membership-license`, then `engine-license`), or from
+  `--license-file F` (`-` for stdin). It is sent to the store in an `Authorization` header, never on a command line or in a URL.
+- **Nothing installs without a yes**: `--yes`, or a yes in a terminal. The MCP server is registered only on its own yes
+  (`--mcp`, `ggd engine register --yes`, or a terminal's answer); with `--json` an agent gets the config to add by hand otherwise.
+- **What is checked**: the store's manifest carries a signature (ECDSA P-256 / SHA-256) by the GlassGames release key, the
+  same key as `packaging/glassgames-release.pub`; the bundle's size and SHA-256 equal the signed manifest's entry; the unpacked
+  files are plain files; the executable has its Developer ID (macOS) or Authenticode (Windows) signature, which a release
+  build must have; and it runs and reports the manifest's version. A failure leaves nothing installed.
+- **Where**: `~/.glassgames/engine/` (versions, a stable `bin/ggengine`), and `ggengine` is linked into `~/.local/bin` on macOS
+  and Linux or added to the user PATH on Windows. `remove` takes all of it, and the MCP registration, away.
+- `status` says the installed version, whether the license is valid, expired or invalid (the store decides), and whether
+  an update is available. `update` is the same verified path and never goes backward.
+
+Tests against a local store: `GGD_ENGINE_STORE=http://127.0.0.1:PORT` with `--test-pubkey FILE` (the PEM of the key that signed
+that store's manifest). Both are needed, the store must be a loopback address, and ggd says TEST MODE. A release install uses
+only its built-in store and key.

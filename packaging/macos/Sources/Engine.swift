@@ -91,12 +91,12 @@ struct RunResult {
 
 enum Runner {
     /// Runs a program to its end, handing each line it prints on stderr to `line` (on the main actor) as it comes.
-    static func run(_ exe: String, _ args: [String], cwd: URL? = nil, line: (@MainActor (String) -> Void)? = nil) async -> RunResult {
+    static func run(_ exe: String, _ args: [String], cwd: URL? = nil, line: (@MainActor (String) -> Void)? = nil, env: [String: String] = [:]) async -> RunResult {
         await withCheckedContinuation { (k: CheckedContinuation<RunResult, Never>) in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: exe)
             p.arguments = args
-            p.environment = Env.forChild()
+            p.environment = Env.forChild().merging(env) { _, new in new }
             p.currentDirectoryURL = cwd ?? Env.home
             p.standardInput = FileHandle.nullDevice
             let out = Pipe(), err = Pipe()

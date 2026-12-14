@@ -7,23 +7,28 @@
 // hub.json entries, task list, and data folder.
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { loadConfig, parseConfig, type HubConfig } from "../config.ts";
 import { findGame, gamesOf, readRaw, slugId, withGame, writeRaw, type Game, type Raw } from "../games.ts";
 import { ensureThumb } from "../game_thumb.ts";
 import { flatten, workProvider } from "../project/work.ts";
 import { tidy, type Ion, type State } from "../project/provider.ts";
-import { pngOf } from "../view/draw.ts";
-import { githubCandidates, markdownCandidates, realGh, type GhResult, type GhRun, type PhaseCand, type TaskCand } from "./data.ts";
-import { detectGame, listRepo, type GameInfo } from "./detect.ts";
-import { decodeBmp, decodeGif, decodeJpeg, decodePng, fit, type Img } from "./pix.ts";
+import { runCapped } from "../run.ts";
+import { selfArgv } from "../self.ts";
+import { githubCandidates, realGh, type GhResult, type GhRun, type PhaseCand, type TaskCand } from "./data.ts";
+import type { GameInfo } from "./detect.ts";
+import { type Gathered, type WorkerJob } from "./gather.ts";
 import { loadRecord, saveRecord, type ImportRecord } from "./record.ts";
-import { SCANNER_REV, scanArgs, scanRepo, type ScanResult } from "./scan.ts";
+import { SCANNER_REV, scanArgs } from "./scan.ts";
 
 export const ART_TASK_KEY = "art-command";
 export const SPEC_URL = "https://github.com/ozx4/glassgames/blob/main/docs/spec/assets-1.md";
 
 export interface ImportDeps {
+  /** The worker's command and deadline (tests pass a stuck one to see it killed). */
+  workerCommand?: (job: WorkerJob) => string[];
+  workerTimeoutMs?: number;
   gh?: GhRun;
   /** Runs a program: for the optional screenshot. */
   run?: (cmd: string, args: string[], o: { timeoutMs: number; cwd?: string }) => Promise<{ ok: boolean; out: string; err: string }>;
@@ -85,36 +90,6 @@ function rawProjects(raw: Raw, id: string): { projects: Rec[]; entry?: Rec; entr
 /** Where the picture the importer kept lives. */
 export const pictureFile = (cfg: Pick<HubConfig, "dataDir">, id: string): string => path.join(cfg.dataDir, "import", id, "picture.png");
 
-const PICTURE = /(screenshot|cover|banner|hero|splash|title[-_ ]?screen|key[-_ ]?art|capsule|promo|preview|gameplay)/i;
-
-/** A picture in the repo that shows the game, by its name (a screenshot, cover or banner), best first. */
-export function findPicture(repo: string, files: { rel: string; abs: string; ext: string; size: number }[]): { rel: string; abs: string } | undefined {
-  const rank = (f: { rel: string }): number => {
-    const b = path.basename(f.rel);
-    const m = PICTURE.exec(b);
-    if (!m) return 99;
-    const order = ["screenshot", "gameplay", "cover", "key", "capsule", "hero", "banner", "title", "promo", "splash", "preview"];
-    const i = order.findIndex((o) => m[1].toLowerCase().startsWith(o));
-    return (i < 0 ? 9 : i) * 10 + f.rel.split("/").length;
-  };
-  return files
-    .filter((f) => ["png", "jpg", "jpeg", "gif"].includes(f.ext) && f.size < 24 << 20 && rank(f) < 99)
-    .sort((a, b) => rank(a) - rank(b) || a.rel.localeCompare(b.rel))[0];
-}
-
-function decodeAny(file: string): Img {
-  const b = fs.readFileSync(file);
-  const ext = path.extname(file).slice(1).toLowerCase();
-  return ext === "png" ? decodePng(b) : ext === "gif" ? decodeGif(b).frames[0] : ext === "bmp" ? decodeBmp(b) : decodeJpeg(b);
-}
-
-/** Write a picture, at most 960 pixels wide, as the game's kept picture. */
-export function keepPicture(src: Img, out: string): void {
-  const img = fit(src, 960);
-  fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(out, pngOf(img.w, img.h, 4, img.rgba));
-}
-
 const realRun: NonNullable<ImportDeps["run"]> = (cmd, args, o) =>
   new Promise((resolve) => execFile(cmd, args, { timeout: o.timeoutMs, maxBuffer: 4 << 20, encoding: "utf8", ...(o.cwd ? { cwd: o.cwd } : {}) }, (err, out, e) => resolve({ ok: !err, out: String(out), err: String(e || err?.message || "") })));
 
@@ -128,11 +103,15 @@ export async function capture(info: GameInfo, repo: string, out: string, deps: I
   const platform = deps.platform ?? process.platform;
   const cmd = info.demo ?? info.run;
   if (!cmd) return { ok: false, why: "the game has no run command to capture" };
+  // The game's command is words from the repo: it is never given to a shell as text. Each word must be plain, and the words
+  // reach the fixed script below as its arguments ("$@"), so nothing in them is interpreted.
+  const words = cmd.trim().split(/\s+/);
+  if (words.length > 12 || !words.every((w) => /^[\w./=:@+-]{1,120}$/.test(w)) || words[0].startsWith("-")) return { ok: false, why: "the game's run command has characters a capture won't pass to a program" };
   if (platform !== "linux") return { ok: false, why: `a screenshot needs a screen the game can open a window on, and ${platform === "darwin" ? "macOS" : platform} has no virtual one: the game would open a window on your screen. Run it yourself and save a picture as ${path.basename(out)}, or give the game an art command (see the "Add a GlassGames art command" task)` };
   for (const tool of ["xvfb-run", "import"]) if (!(await run("sh", ["-c", `command -v ${tool}`], { timeoutMs: 5000 })).ok) return { ok: false, why: `needs ${tool} (Xvfb and ImageMagick) to capture without a window on a screen` };
   fs.mkdirSync(path.dirname(out), { recursive: true, mode: 0o700 });
-  const script = `${cmd} >/dev/null 2>&1 & pid=$!; sleep 12; import -window root "$GG_SHOT" ; kill $pid 2>/dev/null; wait 2>/dev/null; true`;
-  const r = await run("env", [`GG_SHOT=${out}`, "xvfb-run", "-a", "-s", "-screen 0 1280x720x24", "sh", "-c", script], { timeoutMs: 90_000, cwd: repo });
+  const script = '"$@" >/dev/null 2>&1 & pid=$!; sleep 12; import -window root "$GG_SHOT"; kill $pid 2>/dev/null; wait 2>/dev/null; true';
+  const r = await run("env", [`GG_SHOT=${out}`, "xvfb-run", "-a", "-s", "-screen 0 1280x720x24", "sh", "-c", script, "sh", ...words], { timeoutMs: 90_000, cwd: repo });
   if (!fs.existsSync(out)) return { ok: false, why: `the capture made no picture${r.err ? ` (${r.err.split("\n")[0].slice(0, 100)})` : ""}` };
   return { ok: true };
 }
@@ -160,6 +139,25 @@ A command, in this repo, that prints a \`glassgames/assets@1\` manifest on stdou
 \`ggd games asset-command GAME "<your command> {repo}"\` makes it the game's art source ("{repo}" becomes the repo's path). Run \`ggd games assets GAME\` or open the studio's Assets tab to check what it shows. Add a test that parses the manifest if the game has a test suite.
 `;
 
+const EMPTY: Gathered = { info: { rendererFiles: 0, artFiles: 0, codeDrawn: false, evidence: [] }, scan: { stats: { files: 0, images: 0, sheets: 0, animated: 0, fonts: 0, audio: 0, models: 0, listed: 0, mgcb: 0, fromCache: 0 }, notes: [], count: 0 }, md: { tasks: [], phases: [], files: 0, notes: [] } };
+
+/**
+ * Reading the repo's files happens in a child process with a deadline and an output cap (gather.ts): its files are
+ * untrusted, and a parser that hangs or blows up must not take the studio or the MCP server with it. A child that
+ * fails or runs out of time is a note, and the import goes on without what it would have read.
+ */
+export async function runWorker<T>(job: WorkerJob, deps: ImportDeps, fallback: T, notes: string[]): Promise<T> {
+  try {
+    const cmd = deps.workerCommand?.(job) ?? selfArgv(["import-worker", JSON.stringify(job)]);
+    const out = await runCapped(cmd, os.tmpdir(), { timeoutMs: deps.workerTimeoutMs ?? 90_000, maxBytes: 16 << 20 });
+    return JSON.parse(out.trim().split("\n").pop() ?? "") as T;
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    notes.push(`Reading the repo's files ${/time|too long/i.test(why) ? "ran out of time" : "failed"} (${why.split("\n")[0].slice(0, 100)}): ${job.op === "gather" ? "no info, assets or plan were read from it" : "no picture"}.`);
+    return fallback;
+  }
+}
+
 /** Run the import. Never throws for a missing optional input (no gh, no README); it says so in `notes`. */
 export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promise<ImportReport> {
   const file = path.resolve(o.config);
@@ -173,10 +171,9 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
   const notes: string[] = [];
   const old = loadRecord(cfg.dataDir, game.id);
 
-  const files = listRepo(repo);
-  const info = detectGame(repo, files);
-  const scan: ScanResult = scanRepo(repo, { noCache: o.dryRun === true });
-  const md = o.infoOnly ? { tasks: [], phases: [], files: 0, notes: [] } : markdownCandidates(files);
+  const g = await runWorker<Gathered>({ op: "gather", repo, noCache: o.dryRun === true, infoOnly: o.infoOnly === true, findPicture: true }, deps, EMPTY, notes);
+  const { info, md } = g;
+  const scan = { entries: { length: g.scan.count }, stats: g.scan.stats, notes: g.scan.notes };
   let gh: GhResult = { tasks: [], phases: [], files: 0, notes: [], skipped: "offline" };
   if (o.infoOnly) gh = { tasks: [], phases: [], files: 0, notes: [], skipped: "info only" };
   else if (!o.offline) {
@@ -197,15 +194,20 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
     if (r.ok) shot = shotFile;
     else (shotMsg = r.why), notes.push(`No screenshot: ${r.why}.`);
   } else if (fs.existsSync(shotFile)) shot = shotFile;
-  const found = findPicture(repo, files);
+  const found = g.found;
+  const useFound = !shot && !!found && (!old?.picture || old.picture.from.startsWith("the repo's"));
   if (!o.dryRun) {
-    try {
-      if (shot) (keepPicture(decodePng(fs.readFileSync(shot)), pictureFile(cfg, game.id)), (picture = { from: "a screenshot of the running game" }));
-      else if (found && (!old?.picture || old.picture.from.startsWith("the repo's"))) (keepPicture(decodeAny(found.abs), pictureFile(cfg, game.id)), (picture = { from: `the repo's ${found.rel}` }));
-    } catch (e) {
-      notes.push(`The picture ${found?.rel ?? "screenshot"} couldn't be read: ${(e as Error).message}.`);
+    // The picture is decoded in the worker too: image files are untrusted input.
+    const from = shot ? "a screenshot of the running game" : useFound ? `the repo's ${found}` : undefined;
+    if (from) {
+      const r = await runWorker<{ png?: string }>({ op: "picture", file: shot ?? path.join(repo, found!) }, deps, {}, notes);
+      if (r.png) {
+        fs.mkdirSync(path.dirname(pictureFile(cfg, game.id)), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(pictureFile(cfg, game.id), Buffer.from(r.png, "base64"));
+        picture = { from };
+      }
     }
-  } else if (found) picture = { from: `the repo's ${found.rel}` };
+  } else if (found) picture = { from: `the repo's ${found}` };
 
   // ---- hub.json: name, description, phases, the art source ----
   const raw = readRaw(file);
@@ -234,24 +236,26 @@ export async function importGame(o: ImportOptions, deps: ImportDeps = {}): Promi
   const sourcesRaw = (raw.sources ??= []) as Rec[];
   const mine = old?.source ? sourcesRaw.find((s) => s.id === old.source!.id) : undefined;
   const ids: string[] = Array.isArray(entry?.sources) ? (entry!.sources as string[]) : sourcesRaw.map((s) => String(s.id));
-  const others = ids.filter((id) => id !== old?.source?.id);
+  // It is the importer's while it still holds the command the importer wrote. One a person edited in place is theirs.
+  const ours = mine && old?.source && JSON.stringify(mine.command) === JSON.stringify(old.source.command) ? mine : undefined;
+  const others = ids.filter((id) => !(ours && id === old?.source?.id));
   const hasArt = !o.infoOnly && (scan.entries.length > 0 || !!picture);
   let source = old?.source;
   const cmdBase = deps.scanCommand?.() ?? ["ggd", ...scanArgs()];
   const command = shot ? [...cmdBase, "--shot", shot, "--shot-at", String(Math.round(fs.statSync(shot).mtimeMs))] : cmdBase;
   if (o.infoOnly) cfgReport.source = undefined;
   else if (others.length) {
-    if (mine) {
+    if (ours) {
       // They set their own art command: ours steps aside.
-      raw.sources = sourcesRaw.filter((s) => s !== mine);
+      raw.sources = sourcesRaw.filter((s) => s !== ours);
       if (entry && Array.isArray(entry.sources)) entry.sources = (entry.sources as string[]).filter((id) => id !== old!.source!.id);
       source = undefined;
       cfgReport.source = "removed";
     } else (cfgReport.source = "kept"), (source = undefined);
-  } else if (mine) {
-    if (JSON.stringify(mine.command) !== JSON.stringify(command)) (mine.command = command), (cfgReport.source = "updated");
-    mine.repo = repo;
-    source = { id: String(mine.id), command };
+  } else if (ours) {
+    if (JSON.stringify(ours.command) !== JSON.stringify(command)) (ours.command = command), (cfgReport.source = "updated");
+    ours.repo = repo;
+    source = { id: String(ours.id), command };
   } else if (hasArt) {
     let sid = game.id;
     const taken = new Set(sourcesRaw.map((s) => String(s.id)));

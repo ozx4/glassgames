@@ -365,6 +365,12 @@ export async function main(argv: string[]): Promise<number> {
     const { scanCommand } = await import("./import/scan.ts");
     return scanCommand(pos, opt, (l) => process.stdout.write(`${l}\n`), (l) => console.error(l));
   }
+  // The importer's worker: reads a game repo's files in this child process, never in the studio (src/import/gather.ts).
+  if (cmd === "import-worker") {
+    const { workerMain } = await import("./import/gather.ts");
+    process.stdout.write(`${workerMain(pos[0] ?? "")}\n`);
+    return 0;
+  }
   // `ggd games ...`: the studio's library of games, and your settings for each (src/games_cmd.ts).
   if (cmd === "games" || cmd === "game") {
     const config = path.resolve(str(opt.config) ?? defaultConfig());

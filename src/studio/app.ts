@@ -1050,7 +1050,7 @@ function workItem(): { key: string; b: BriefInput; ion?: Ion } | undefined {
   if (st.mode === "claims") {
     const i = curIon();
     if (!i) return undefined;
-    return { key: `task:${i.id}`, ion: i, b: { project, kind: "task", ref: i.id, title: i.title, detail: i.nextAction, subtasks: i.children.filter((c) => c.state !== "done" && c.state !== "dropped").map((c) => c.title), files: i.files, person: session.name || me() } };
+    return { key: `task:${i.id}`, ion: i, b: { project, kind: "task", ref: i.id, title: i.title, detail: i.nextAction, subtasks: i.children.filter((c) => c.state !== "done" && c.state !== "dropped").map((c) => c.title), files: i.files, person: session.name || me(), imported: i.refs.some((r) => r.startsWith("import:")) } };
   }
   if (st.mode === "features") {
     const f = curFeature();

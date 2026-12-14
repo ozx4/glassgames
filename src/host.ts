@@ -16,13 +16,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
-import { ensure as ensureService, linuxSocket, mirrorRoot, probe, type Probe } from "./bridge_service.ts";
+import { ensure as ensureService, linuxSocket, mirrorRoot, PORT_BUSY, probe, type Probe } from "./bridge_service.ts";
 import { loadConfig, parseConfig, type HubConfig } from "./config.ts";
 import {
-  buildArgs, buildStatus, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
+  buildArgs, buildStatus, type HostPlatform, CONTAINER, containerConfig, DATA_VOLUME, DEFAULT_HOSTNAME, joinLines, loginUrl, parseDevices, parseInspect, parsePeople, parseTailscale, policyLines, policySources, PREBUILT_IMAGE, PREBUILT_PUBLISHED, gameOf,
   runArgs, runKey, TAILSCALE_VOLUME, validLogin, validRole, validTag, type Inspected, type RunSettings, type StatusReport, type TailscaleView,
 } from "./host_core.ts";
-import { firstLine, realRun, type Run } from "./host_run.ts";
+import { dockerDesktopExe, firstLine, launchDetached, openCommand, realRun, type Run } from "./host_run.ts";
 import { ensureDir, files, hostDir, readMirror, readState, withFresh, withStateLock, writePrivate, writeState, type HostState } from "./host_state.ts";
 import { checkInvites, createDeviceInvite, describeInvite, dropInvite, keyFor, recordInvite, revokeDeviceInvite, validEmail, validInviteId } from "./host_invite.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
@@ -67,11 +67,15 @@ export interface HostDeps {
   /** The Tailscale API (invites). */
   fetch: Fetch;
   out: (line: string) => void;
-  platform: "darwin" | "linux";
+  platform: HostPlatform;
   home: string;
   env: NodeJS.ProcessEnv;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** Windows: start a program on its own (Docker Desktop), with no console. Real by default; tests fake it. */
+  launch?: (cmd: string, args: string[]) => void;
+  /** Whether a file is there (Docker Desktop's program). Real by default. */
+  exists?: (file: string) => boolean;
   /** A person is at the terminal: ask a question, open a link. */
   tty: boolean;
   ask: (question: string) => Promise<string>;
@@ -104,7 +108,7 @@ function realContext(): HostDeps["context"] {
 
 export function realDeps(): HostDeps {
   const platform = process.platform;
-  if (platform !== "darwin" && platform !== "linux") throw new Error("ggd host is for a Mac or Linux computer");
+  if (platform !== "darwin" && platform !== "linux" && platform !== "win32") throw new Error("ggd host is for a Mac, Linux or Windows computer");
   return {
     run: realRun,
     fetch: realFetch,
@@ -148,29 +152,43 @@ async function inspect(d: RunDeps): Promise<Inspected> {
   return r.ok ? parseInspect(r.out) : { state: "missing" };
 }
 
-/** Docker reachable, or an error that says what to do. On a Mac a Docker Desktop that isn't running is started. */
+/** Docker reachable, or an error that says what to do. On a Mac or Windows PC a Docker Desktop that isn't running is started. */
 async function ensureDocker(d: HostDeps): Promise<void> {
   const first = await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 });
   if (first.ok) return;
-  if (first.missing) throw new Error(d.platform === "darwin" ? "Docker isn't installed: install Docker Desktop (https://www.docker.com/products/docker-desktop/), then run ggd host up again" : "Docker isn't installed: install Docker Engine (https://docs.docker.com/engine/install/), then run ggd host up again");
-  if (d.platform !== "darwin") throw new Error("Docker isn't running (or you can't use it). Start the engine: sudo systemctl enable --now docker; and let your user use it: sudo usermod -aG docker $USER (then log in again)");
-  d.out("Docker Desktop isn't running: starting it (open -a Docker)...");
-  must(await d.run("open", ["-a", "Docker"]), "couldn't start Docker Desktop");
+  if (first.missing) {
+    if (d.platform === "win32") throw new Error("Docker isn't installed: install Docker Desktop for Windows (https://www.docker.com/products/docker-desktop/; it uses WSL 2), then run ggd host up again");
+    throw new Error(d.platform === "darwin" ? "Docker isn't installed: install Docker Desktop (https://www.docker.com/products/docker-desktop/), then run ggd host up again" : "Docker isn't installed: install Docker Engine (https://docs.docker.com/engine/install/), then run ggd host up again");
+  }
+  if (d.platform === "linux") throw new Error("Docker isn't running (or you can't use it). Start the engine: sudo systemctl enable --now docker; and let your user use it: sudo usermod -aG docker $USER (then log in again)");
+  if (d.platform === "win32") {
+    const exe = dockerDesktopExe(d.env);
+    if (!(d.exists ?? fs.existsSync)(exe)) throw new Error(`Docker isn't running, and Docker Desktop isn't at ${exe}: start it by hand (or install Docker Desktop for Windows, https://www.docker.com/products/docker-desktop/), then run ggd host up again`);
+    d.out("Docker Desktop isn't running: starting it...");
+    (d.launch ?? launchDetached)(exe, []);
+  } else {
+    d.out("Docker Desktop isn't running: starting it (open -a Docker)...");
+    must(await d.run("open", ["-a", "Docker"]), "couldn't start Docker Desktop");
+  }
   const until = d.now() + d.wait.docker;
+  let last = first;
   while (d.now() < until) {
     await d.sleep(d.wait.poll);
-    if (await dockerUp(d)) {
+    last = await d.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 20_000 });
+    if (last.ok) {
       d.out("Docker is up. Turn on \"Start Docker Desktop when you sign in\" (Docker Desktop > Settings > General), so the studio comes back after a restart.");
       return;
     }
   }
-  throw new Error(`Docker Desktop didn't come up within ${Math.round(d.wait.docker / 1000)} seconds: open it by hand, then run ggd host up again`);
+  // Docker Desktop shows its own problems (no WSL 2, virtualization off) in its window; what the CLI said is passed on as it is.
+  const said = d.platform === "win32" && firstLine(last.err) ? ` Docker said: ${firstLine(last.err)}.` : "";
+  throw new Error(`Docker Desktop didn't come up within ${Math.round(d.wait.docker / 1000)} seconds.${said} Open it by hand${d.platform === "win32" ? " and follow what it asks for (it needs WSL 2: wsl --install, then restart)" : ""}, then run ggd host up again`);
 }
 
 // ---------- the container's config ----------
 
 /** Write the container's hub.json (0600, in place, since the container mounts it); whether it changed. */
-function writeContainerConfig(dir: string, cfg: HubConfig, s: { people: HostState["people"]; devices?: HostState["devices"]; machines?: HostState["machines"]; tags?: string[]; hostname: string; platform: "darwin" | "linux"; port: number }): boolean {
+function writeContainerConfig(dir: string, cfg: HubConfig, s: { people: HostState["people"]; devices?: HostState["devices"]; machines?: HostState["machines"]; tags?: string[]; hostname: string; platform: HostPlatform; port: number }): boolean {
   const config = containerConfig(cfg, s);
   parseConfig(config, "/"); // what the container's own loader will accept
   const text = `${JSON.stringify(config, null, 2)}\n`;
@@ -217,7 +235,10 @@ export async function up(o: HostOptions, d: HostDeps): Promise<number> {
   const ensured = await d.service.ensure({ config: o.config, game: game.name });
   if (ensured === "installed") d.out("Installed the GlassGames service (the bridge).");
   const bridge = await waitFor(d, d.wait.service, async () => (await d.service.probe()).answers);
-  if (!bridge) throw new Error(`the bridge isn't answering (${(await d.service.probe()).logs})`);
+  if (!bridge) {
+    const p = await d.service.probe();
+    throw new Error(p.foreign ? `the bridge can't start: ${PORT_BUSY(p.where)}` : `the bridge isn't answering (${p.logs})`);
+  }
   const tokenFile = path.join(cfg.dataDir, "bridge.token");
   if (!(await waitFor(d, d.wait.service, async () => fs.existsSync(tokenFile)))) throw new Error(`the bridge hasn't made its token (${tokenFile})`);
 
@@ -314,7 +335,7 @@ async function signIn(d: HostDeps, o: HostOptions): Promise<void> {
     if (url && url !== shown) {
       shown = url;
       d.out(`Sign the studio's machine in to your tailnet: ${url}`);
-      if (d.tty && !o.noOpen) await d.run(d.platform === "darwin" ? "open" : "xdg-open", [url]);
+      if (d.tty && !o.noOpen) await d.run(...openCommand(d.platform, url, d.env));
     }
     if (d.now() >= until) {
       d.out(`Still waiting for the sign-in after ${Math.round(d.wait.login / 1000)} seconds: ggd host up carries on from here (or ggd host status).`);

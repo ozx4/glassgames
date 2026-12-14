@@ -22,11 +22,14 @@ export function joinLines(o: { hostname: string; repo?: string; shared?: string;
   const flags = `--join ${o.hostname}${from}${o.invite ? ` --invite ${o.invite}` : ""}`;
   return { unix: `curl -fsSL ${INSTALL_URL} | sh -s -- ${flags}`, windows: `& ([scriptblock]::Create((irm ${INSTALL_PS1_URL}))) ${flags}` };
 }
-/** Where the container reaches the bridge: Docker Desktop on a Mac forwards this name to the host's loopback. */
+/** Where the container reaches the bridge: Docker Desktop (Mac, Windows) forwards this name to the host: its backend process connects, so it arrives from the host itself, on loopback. */
 export const MAC_BRIDGE = (port: number): string => `http://host.docker.internal:${port}`;
 /** On Linux a container can't reach the host's loopback: the bridge's socket folder is mounted here instead. */
 export const LINUX_BRIDGE = "unix:/run/bridge/bridge.sock";
 /** A prebuilt image a packaged ggd could pull instead of building from its embedded context. Not published, so it builds. */
+/** Where `ggd host` runs. Docker Desktop on Windows (WSL 2) is a VM like the Mac's: the Mac's path, but for the mounts. */
+export type HostPlatform = "darwin" | "linux" | "win32";
+
 export const PREBUILT_IMAGE = "ghcr.io/glassgames/glassgames";
 export const PREBUILT_PUBLISHED = false;
 const RUN_LABEL = "dev.glassgames.run";
@@ -43,7 +46,7 @@ export interface ContainerConfigOptions {
   /** Machines approved one at a time: node ID to a key in people (one for someone not in people is left out). */
   machines?: Record<string, string>;
   hostname: string;
-  platform: "darwin" | "linux";
+  platform: HostPlatform;
   port: number;
 }
 
@@ -104,7 +107,7 @@ export function containerConfig(cfg: HubConfig, o: ContainerConfigOptions): Reco
 }
 
 /** The image's build arguments from the owner's choices: `docker build` words, none of them secret. */
-export function buildArgs(o: { image: string; context: string; contextHash: string; platform: "darwin" | "linux"; uid: number; hosting?: HostConfig }): string[] {
+export function buildArgs(o: { image: string; context: string; contextHash: string; platform: HostPlatform; uid: number; hosting?: HostConfig }): string[] {
   // The hash of the code the image is built from: a running studio is compared with it (ggd host status).
   const args = ["build", "-t", o.image, "--label", `${CONTEXT_LABEL}=${o.contextHash}`];
   // The studio user gets the host user's uid on Linux, so it can open the bridge's socket (docker/compose.linux.yml).
@@ -121,7 +124,7 @@ export function buildArgs(o: { image: string; context: string; contextHash: stri
 /** Everything `docker run` needs: kept in the host state, so the service can run it again without ggd's help. */
 export interface RunSettings {
   image: string;
-  platform: "darwin" | "linux";
+  platform: HostPlatform;
   /** The Tailscale machine name, also the container's own. */
   hostname: string;
   tags: string[];
@@ -148,9 +151,26 @@ function hostPath(label: string, p: string | undefined): string {
   return p;
 }
 
+/**
+ * A Windows path for a bind mount, in the forward-slash form Docker Desktop takes (C:/Users/me/x): a drive letter, no
+ * other colon, none of the characters that would end the mount's word or can't be in a Windows path. `--mount` is used
+ * there (below), so the drive's colon can't be taken for the `-v` separator.
+ */
+export function windowsMountPath(label: string, p: string | undefined): string {
+  // On a computer that isn't Windows (the tests, which run `win32` settings with temp folders) a plain absolute path stands in for the drive.
+  if (path.sep === "/" && p?.startsWith("/") && !/[,"\r\n\0]/.test(p) && !p.split("/").includes("..")) return p;
+  if (!p || !/^[A-Za-z]:[\\/]/.test(p) || /[:,"\r\n\0*?<>|]/.test(p.slice(2)) || p.split(/[\\/]/).includes("..")) throw new Error(`${label} must be an absolute path on a drive (C:\\...) without a colon, comma, quote, line break or .. segment: ${p ?? "(none)"}`);
+  return p.replace(/\\/g, "/");
+}
+
+/** The words of one bind mount: `-v SRC:DST:ro` on a Mac or Linux, `--mount` on Windows. */
+function bindMount(platform: HostPlatform, label: string, src: string | undefined, dst: string): string[] {
+  return platform === "win32" ? ["--mount", `type=bind,source=${windowsMountPath(label, src)},target=${dst},readonly`] : ["-v", `${hostPath(label, src)}:${dst}:ro`];
+}
+
 function check(s: RunSettings): void {
   if (!IMAGE.test(s.image)) throw new Error(`bad image name: ${s.image}`);
-  if (s.platform !== "darwin" && s.platform !== "linux") throw new Error("hosting is for a Mac or Linux");
+  if (s.platform !== "darwin" && s.platform !== "linux" && s.platform !== "win32") throw new Error("hosting is for a Mac, Linux or Windows computer");
   if (!TS_NAME.test(s.hostname)) throw new Error(`bad machine name: ${s.hostname}`);
   if (!s.tags.every((t) => TS_TAG.test(t))) throw new Error("tags look like tag:glassgames");
   if (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535) throw new Error("bad bridge port");
@@ -183,12 +203,12 @@ export function runArgs(s: RunSettings): string[] {
     "-v", `${DATA_VOLUME}:/data`,
     "-v", `${TAILSCALE_VOLUME}:/var/lib/tailscale`,
     // Read-only: the host's git works in this folder, so nothing in the container may write to it.
-    "-v", `${hostPath("the mirror folder", s.mirrorRoot)}:/mirror:ro`,
+    ...bindMount(s.platform, "the mirror folder", s.mirrorRoot, "/mirror"),
     // Secrets under /root (0700): only root in the container can read them; it copies what the studio user needs.
-    "-v", `${hostPath("the config", s.hubJson)}:/root/secrets/hub.json:ro`,
-    "-v", `${hostPath("the bridge token", s.tokenFile)}:/root/secrets/bridge-token:ro`,
-    ...(s.authKeyFile ? ["-v", `${hostPath("the auth key", s.authKeyFile)}:/root/secrets/ts-authkey:ro`] : []),
-    ...(s.platform === "linux" ? ["-v", `${hostPath("the bridge's socket folder", s.socketDir)}:/run/bridge:ro`] : []),
+    ...bindMount(s.platform, "the config", s.hubJson, "/root/secrets/hub.json"),
+    ...bindMount(s.platform, "the bridge token", s.tokenFile, "/root/secrets/bridge-token"),
+    ...(s.authKeyFile ? bindMount(s.platform, "the auth key", s.authKeyFile, "/root/secrets/ts-authkey") : []),
+    ...(s.platform === "linux" ? bindMount(s.platform, "the bridge's socket folder", s.socketDir, "/run/bridge") : []),
   ];
   // What the container was made from, so a changed setting shows as a changed label (and the container is made again).
   const key = crypto.createHash("sha256").update(base.join("\0")).update(s.image).digest("hex").slice(0, 16);
@@ -306,7 +326,7 @@ export function decide(o: Observed): Decision {
 // ---------- the status ----------
 
 export interface StatusInput {
-  service: { running: boolean; answers: boolean; where: string; loaded: string };
+  service: { running: boolean; answers: boolean; where: string; loaded: string; /** Windows: the Task Scheduler task that keeps it up. */ task?: string; /** Another program holds the bridge's port. */ foreign?: boolean };
   docker: { up: boolean };
   container: Inspected;
   tailscale?: TailscaleView;
@@ -347,10 +367,14 @@ export function buildStatus(i: StatusInput): StatusReport {
   const line = (k: string, v: string) => lines.push(`${k.padEnd(10)} ${v}`);
   const s = i.service;
   const svcOk = s.running && s.answers;
-  line("service", svcOk ? `running, answering on ${s.where}` : `${s.loaded}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
-  if (!svcOk) problems.push("ggd host up");
+  const by = s.task ? ` (scheduled task "${s.task}")` : "";
+  if (s.foreign) {
+    line("service", `${s.loaded}${by}; port ${s.where.replace(/^127\.0\.0\.1:/, "")} is in use by another program (it isn't the bridge)`);
+    problems.push("free the bridge's port (another program holds it), then ggd bridge install");
+  } else line("service", svcOk ? `running${by}, answering on ${s.where}` : `${s.loaded}${by}${s.answers ? "" : `; nothing answering on ${s.where}`}`);
+  if (!svcOk && !s.foreign) problems.push("ggd host up");
   line("docker", i.docker.up ? "reachable" : "not reachable");
-  if (!i.docker.up) problems.push("start Docker (ggd host up does it on a Mac)");
+  if (!i.docker.up) problems.push("start Docker (ggd host up does it on a Mac or Windows PC)");
   const c = i.container;
   const version = c.image?.includes(":") ? c.image.split(":").pop() : undefined;
   const unknown = c.state === "running" && i.contextMissing === true;

@@ -32,7 +32,7 @@ export const realSetupRun: SetupRun = (name, args, o = {}) =>
       c.on("exit", (code) => resolve({ ok: code === 0, out: "", err: code === 0 ? "" : `exit ${code}`, ...(code !== null ? { code } : {}) }));
       return;
     }
-    const c = execFile(cmd, args, { encoding: "utf8", timeout: o.timeoutMs ?? 30_000, maxBuffer: 8 << 20 }, (err, stdout, stderr) =>
+    const c = execFile(cmd, args, { windowsHide: true, encoding: "utf8", timeout: o.timeoutMs ?? 30_000, maxBuffer: 8 << 20 }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout ?? ""), err: String(stderr ?? "") || (err ? err.message : ""), ...(err && (err as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : {}), ...exitCode(err) }),
     );
     if (o.input !== undefined) {

@@ -260,7 +260,7 @@ export async function main(argv: string[]): Promise<number> {
     const { doctor } = await import("./doctor.ts");
     const svc = await import("./bridge_service.ts");
     const host = await import("./host.ts");
-    const report = await doctor({ config: path.resolve(str(opt.config) ?? defaultConfig()), ...(process.platform === "win32" ? {} : { service: () => svc.status(), host: () => host.summary(host.realDeps()) }) });
+    const report = await doctor({ config: path.resolve(str(opt.config) ?? defaultConfig()), service: () => svc.status(), host: () => host.summary(host.realDeps()) });
     console.log(report.lines.join("\n"));
     return report.ok ? 0 : 1;
   }
@@ -336,7 +336,7 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (cmd === "bridge") {
-    // The owner's computer (a Mac or Linux): what the shared studio's container asks for, as a background service.
+    // The owner's computer (a Mac, Linux or Windows PC): what the shared studio's container asks for, as a background service.
     const svc = await import("./bridge_service.ts");
     const sub = pos[0] ?? "status";
     const config = path.resolve(str(opt.config) ?? defaultConfig());
@@ -344,6 +344,7 @@ export async function main(argv: string[]): Promise<number> {
       const cfg = loadConfig(config);
       console.log(`Installed ${svc.install({ config, ...(cfg.github ? { github: cfg.github } : {}) })}`);
       if (process.platform === "linux") console.log(svc.LINGER_HINT);
+      if (process.platform === "win32") console.log(`The bridge runs as the scheduled task "${svc.TASK}" at logon (no window); its log: ${svc.winLog()}`);
       // docker-compose.yml mounts ../hub-mirror beside a source checkout; anywhere else, it needs to be told.
       if (cfg.github && packaged) console.log(`For docker compose: export HUB_MIRROR=${svc.mirrorRoot()}`);
       await new Promise((r) => setTimeout(r, 1500));

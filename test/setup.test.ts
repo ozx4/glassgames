@@ -784,24 +784,24 @@ test("open: setup ends in the studio without asking; an all-done setup opens it 
   assert.equal(opened(n).length, 0);
 });
 
-test("Windows joins: --host is refused, nobody is asked to host, and a PC saved as a host joins instead", async () => {
+test("a computer that can't host (not a Mac, Linux or Windows PC): --host is refused, nobody is asked to host, and one saved as a host joins instead", async () => {
   // Found from the Windows installer (2026-12-11): a PC saved as a host carried on into "the bridge service is for a
   // Mac (launchd) or Linux (systemd)", because the bridge runs as a service only there.
-  const win = (h: Harness) => ({ ...h.deps, platform: "win32" as NodeJS.Platform });
+  const win = (h: Harness) => ({ ...h.deps, platform: "freebsd" as NodeJS.Platform });
   const refused = harness({ tty: true });
-  await assert.rejects(setupCommand(undefined, { host: true, yes: true }, win(refused)), /hosting a studio needs a Mac or Linux computer.*ggd setup --join HOST/);
+  await assert.rejects(setupCommand(undefined, { host: true, yes: true }, win(refused)), /hosting a studio needs a Mac, Linux or Windows computer.*ggd setup --join HOST/);
   // fresh: straight to the studio's name, no host-or-join question
   const fresh = harness({ tty: true, answers: ["glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
   await setupCommand(undefined, { only: "tailscale" }, win(fresh));
   assert.ok(!fresh.out.some((l) => l.includes("host a studio for your team, or join one")), "not asked to host");
-  assert.ok(fresh.out.some((l) => l.includes("This computer joins a studio (hosting one needs a Mac or Linux computer).")));
+  assert.ok(fresh.out.some((l) => l.includes("This computer joins a studio (hosting one needs a Mac, Linux or Windows computer).")));
   assert.equal(JSON.parse(fs.readFileSync(fresh.deps.stateFile, "utf8")).mode, "join");
   // saved as a host (a Windows laptop, found live): it joins instead, the host answers set aside, and the service step never runs
   const saved = harness({ tty: true, answers: ["glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
   fs.mkdirSync(path.dirname(saved.deps.stateFile), { recursive: true });
   fs.writeFileSync(saved.deps.stateFile, JSON.stringify({ mode: "host", answers: { hostname: "glassgames", tasks: "list" }, marks: { people: "done" } }));
   await setupCommand(undefined, { only: "tailscale" }, win(saved));
-  assert.ok(saved.out.some((l) => l.includes("set up to host a studio, which needs a Mac or Linux computer: it joins one instead")));
+  assert.ok(saved.out.some((l) => l.includes("set up to host a studio, which needs a Mac, Linux or Windows computer: it joins one instead")));
   const st = JSON.parse(fs.readFileSync(saved.deps.stateFile, "utf8"));
   assert.equal(st.mode, "join");
   assert.equal(st.answers.host, "glassgames");
@@ -821,6 +821,42 @@ test("Windows joins: --host is refused, nobody is asked to host, and a PC saved 
   const st3 = harness({ tty: false });
   await setupCommand("status", { json: true }, win(st3));
   assert.equal(JSON.parse(st3.out.join("\n")).next, "ggd setup --join HOST");
+});
+
+test("Windows hosts: --host is allowed, a saved host stays a host, and with nobody there and no side chosen it joins as before", async () => {
+  const win = (h: Harness) => ({ ...h.deps, platform: "win32" as NodeJS.Platform });
+  const a = harness({ tty: false });
+  await setupCommand("status", { host: true, json: true }, win(a));
+  assert.equal(JSON.parse(a.out.join("\n")).mode, "host");
+  // saved as a host: it stays one (status saves nothing)
+  const b = harness({ tty: false });
+  fs.mkdirSync(path.dirname(b.deps.stateFile), { recursive: true });
+  fs.writeFileSync(b.deps.stateFile, JSON.stringify({ mode: "host", answers: { hostname: "glassgames" }, marks: { people: "done" } }));
+  await setupCommand("status", { json: true }, win(b));
+  assert.equal(JSON.parse(b.out.join("\n")).mode, "host");
+  // the installer's no-flags run: joins, and says how to host
+  const c = harness({ tty: false, answers: [] });
+  await setupCommand(undefined, { only: "tailscale", yes: true }, win(c)).catch(() => undefined);
+  assert.ok(c.out.some((l) => l.includes("No side chosen, so this computer joins a studio (to host one: ggd setup --host).")));
+  // at a terminal it ASKS (the installer's "Open when installed" runs ggd open in an interactive PowerShell), and
+  // hosts only when the person answers host
+  const asked: string[] = [];
+  const t = harness({ tty: true, answers: ["join", "glassgames"], run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(JSON.stringify({ BackendState: "Running", Peer: {} })) : undefined) });
+  const ask = t.deps.ask;
+  t.deps.ask = async (q) => (asked.push(q), ask(q));
+  await setupCommand(undefined, { only: "tailscale" }, win(t));
+  assert.ok(asked.some((q) => q.includes("host a studio for your team, or join one")), "asked which side");
+  assert.equal(JSON.parse(fs.readFileSync(t.deps.stateFile, "utf8")).mode, "join");
+  assert.equal(t.ensures, 0, "nothing hosted");
+  const h2 = harness({ tty: true, answers: ["host"] });
+  const q2: string[] = [];
+  const ask2 = h2.deps.ask;
+  h2.deps.ask = async (q) => (q2.push(q), ask2(q));
+  await setupCommand(undefined, { only: "people", yes: false }, win(h2)).catch(() => undefined);
+  assert.ok(q2[0].includes("host a studio for your team, or join one"));
+  assert.equal(JSON.parse(fs.readFileSync(h2.deps.stateFile, "utf8")).mode, "host", "hosts because the person said host");
+  // a Mac asked the same way still has to say which side
+  await assert.rejects(setupCommand(undefined, { yes: true }, { ...c.deps, platform: "darwin" }), /say which side/);
 });
 
 test("join: the studio's door answering a session with no terminal counts as reached; not listed and real failures say so", async () => {

@@ -467,7 +467,7 @@ test("ggd games open hands the game's id to the opener; without one it says so",
 
 test("MCP: games_list, game_open and game_settings, with the JSON the app gets", async () => {
   const names = GAME_TOOLS.map((t) => t.name);
-  assert.deepEqual(names, ["games_list", "game_open", "game_settings"]);
+  assert.deepEqual(names, ["games_list", "game_open", "game_settings", "game_import"]);
   const seen: string[][] = [];
   const run = async (pos: string[], o: { terminal?: string }) => (seen.push([...pos, ...(o.terminal ? [`terminal=${o.terminal}`] : [])]), "{\"ok\":true}");
   assert.equal((await gameTool("/c.json", "games_list", {}, run))[0].text, "{\"ok\":true}");

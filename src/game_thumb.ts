@@ -8,7 +8,7 @@ import { findAsset, shot } from "./core/shot.ts";
 import type { Game } from "./games.ts";
 import type { HubConfig } from "./config.ts";
 import { Sources } from "./sources.ts";
-import { pngOf, type Pic } from "./view/draw.ts";
+import { decodePng, pngOf, type Pic } from "./view/draw.ts";
 import type { Assets, Item } from "./view/model.ts";
 
 /** The card's size in pixels: drawn for a 2x screen, so a pixel-art sprite is a whole-number multiple of itself. */
@@ -18,7 +18,7 @@ const BACK: [number, number, number] = [13, 15, 21];
 const INK: [number, number, number] = [143, 179, 166];
 const EDGE: [number, number, number] = [34, 38, 47];
 
-export type ThumbKind = "hero" | "scene" | "animation" | "placeholder";
+export type ThumbKind = "hero" | "scene" | "animation" | "placeholder" | "picture";
 export interface Thumb {
   /** The PNG's path. */
   path: string;
@@ -29,6 +29,12 @@ export interface Thumb {
   key: string;
   /** It was already drawn for the art as it is now. */
   cached: boolean;
+}
+
+/** The picture the importer kept for a game (a screenshot it captured, or the repo's own), when there is one. */
+export function importedPicture(cfg: Pick<HubConfig, "dataDir">, id: string): string | undefined {
+  const f = path.join(cfg.dataDir, "import", id, "picture.png");
+  return fs.statSync(f, { throwIfNoEntry: false })?.isFile() ? f : undefined;
 }
 
 export const thumbsDir = (cfg: Pick<HubConfig, "dataDir">): string => path.join(cfg.dataDir, "thumbs");
@@ -58,7 +64,7 @@ export function cardOf(p: Pic, w = THUMB_W, h = THUMB_H): Buffer {
 }
 
 // A 5 by 7 font for the initials: one string a row, # for a lit pixel.
-const FONT: Record<string, string[]> = {
+export const FONT: Record<string, string[]> = {
   A: [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"], B: ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
   C: [".####", "#....", "#....", "#....", "#....", "#....", ".####"], D: ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."],
   E: ["#####", "#....", "#....", "####.", "#....", "#....", "#####"], F: ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
@@ -189,6 +195,25 @@ export async function ensureThumb(cfg: HubConfig, game: Game, o: { hero?: string
     }
     return { path: file, kind: "placeholder", key, cached: !!(have && have.key === key && !o.force) };
   };
+  // A picture the importer found or captured (src/import) is the thumbnail unless the person chose a hero.
+  const picFile = importedPicture(cfg, game.id);
+  if (!o.hero && picFile) {
+    const key = `picture|${fs.statSync(picFile).mtimeMs}|1`;
+    if (have && have.key === key && !o.force) return have;
+    try {
+      const p = decodePng(fs.readFileSync(picFile));
+      const rgb = new Uint8Array(p.w * p.h * 3);
+      for (let i = 0; i < p.w * p.h; i++) {
+        const a = p.channels === 4 ? p.data[i * 4 + 3] / 255 : 1;
+        for (let k = 0; k < 3; k++) rgb[i * 3 + k] = Math.round(p.data[i * p.channels + k] * a + BACK[k] * (1 - a));
+      }
+      write(file, cardOf({ w: p.w, h: p.h, rgb }));
+      write(metaFile, `${JSON.stringify({ key, kind: "picture", asset: "picture.png" })}\n`);
+      return { path: file, kind: "picture", asset: "picture.png", key, cached: false };
+    } catch {
+      // not a picture the studio can read: the art, or the placeholder
+    }
+  }
   const sourceId = game.sources[0];
   if (o.build === false || !sourceId) return have && o.build === false ? have : placeholder();
   let loaded: Loaded;

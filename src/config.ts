@@ -111,6 +111,8 @@ export interface ConnectorSettings {
 
 export interface ProjectConfig {
   name: string;
+  /** One or two sentences on the game (from its README when the import found one). */
+  description?: string;
   /** Ions carrying any of these refs are the project's work. */
   refs: string[];
   /** Phases in order; an Ion belongs to one by a phase:ID ref. */
@@ -210,6 +212,7 @@ function parseProject(raw: unknown, baseDir: string, where: string): ProjectConf
   const bt = pj.buildtime as Record<string, unknown> | undefined;
   return {
     name: typeof pj.name === "string" ? pj.name.slice(0, 80) : "Project",
+    ...(typeof pj.description === "string" && pj.description.trim() ? { description: pj.description.slice(0, 300) } : {}),
     refs: refs as string[],
     phases,
     ...(typeof pj.repo === "string" ? { repo: path.resolve(baseDir, pj.repo) } : {}),

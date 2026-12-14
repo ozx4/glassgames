@@ -5,7 +5,8 @@
 //   ggd workspace launch [--terminal rex|cmux|tmux] [--layout L] [--agent X] [--start] [--json]   the workspace in Rex, cmux or tmux, from outside a terminal
 //                      [--remote user@host --repo PATH | --local]   (remote: the shared studio over SSH; the agent in your own clone)
 //   ggd studio [--open ASSET] [--mode claims] [--game G] the studio: overview, phases, claims, features, assets, world… (on one game)
-//   ggd games [list|add|remove|rename|open|settings|hero|thumb|assets] [--json]   the games in this studio, each with its own settings (ggd games help)
+//   ggd games [list|add|remove|rename|open|settings|hero|thumb|assets|import|asset-command] [--json]   the games in this studio, each with its own settings (ggd games help)
+//   ggd scan REPO [--shot FILE] [--no-cache] [--stats]   the built-in asset scanner: a glassgames/assets@1 manifest from a repo's images, fonts, audio and models
 //   ggd features [--full]                                the Feature Dump, most liked first
 //   ggd feature add TITLE [--pitch TEXT]                 add an idea (you like it)
 //   ggd feature like|dislike|unvote ID                   vote on an idea (ID: its last 4+ characters)
@@ -85,7 +86,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start", "mcp"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -359,6 +360,17 @@ export async function main(argv: string[]): Promise<number> {
     console.log(opt.json === true ? JSON.stringify(r) : Object.entries(r).map(([k, v]) => `${k}\t${v}`).join("\n") || "Nothing set yet.");
     return 0;
   }
+  // `ggd scan REPO`: the built-in asset scanner, which prints a glassgames/assets@1 manifest for a repo's art files.
+  if (cmd === "scan") {
+    const { scanCommand } = await import("./import/scan.ts");
+    return scanCommand(pos, opt, (l) => process.stdout.write(`${l}\n`), (l) => console.error(l));
+  }
+  // The importer's worker: reads a game repo's files in this child process, never in the studio (src/import/gather.ts).
+  if (cmd === "import-worker") {
+    const { workerMain } = await import("./import/gather.ts");
+    process.stdout.write(`${workerMain(pos[0] ?? "")}\n`);
+    return 0;
+  }
   // `ggd games ...`: the studio's library of games, and your settings for each (src/games_cmd.ts).
   if (cmd === "games" || cmd === "game") {
     const config = path.resolve(str(opt.config) ?? defaultConfig());
@@ -369,7 +381,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     const { gamesCommand } = await import("./games_cmd.ts");
     const { readState, hostDir } = await import("./host_state.ts");
-    return gamesCommand(pos, { json: opt.json === true, refresh: opt.refresh === true, folder: str(opt.folder), github: str(opt.github), newGithub: str(opt["new-github"]), public: opt.public === true, description: str(opt.description), newGame: opt.new === true, name: str(opt.name), assetCommand: str(opt["asset-command"]), all: opt.all === true }, {
+    return gamesCommand(pos, { json: opt.json === true, refresh: opt.refresh === true, folder: str(opt.folder), github: str(opt.github), newGithub: str(opt["new-github"]), public: opt.public === true, description: str(opt.description), newGame: opt.new === true, name: str(opt.name), assetCommand: str(opt["asset-command"]), all: opt.all === true, offline: opt.offline === true, dryRun: opt["dry-run"] === true, screenshot: opt.screenshot === true }, {
       config,
       out: (l) => console.log(l),
       hosting: () => !!readState(hostDir()).run,

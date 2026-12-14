@@ -10,7 +10,7 @@ import zlib from "node:zlib";
 import type { HubConfig, SourceConfig } from "./config.ts";
 import { validateManifest } from "./manifest.ts";
 import { RunError, forceRemove, runCapped } from "./run.ts";
-import { HUB_ROOT } from "./self.ts";
+import { HUB_ROOT, selfArgv } from "./self.ts";
 
 export { MANIFEST_FORMAT } from "./manifest.ts";
 
@@ -27,6 +27,15 @@ export interface SourceDeps {
   /** The cache key for a repo's current state, and the commit to show. */
   state: (repo: string) => Promise<{ key: string; commit: string }>;
   now: () => number;
+}
+
+/**
+ * The command a source runs, with `ggd scan ...` meaning this running ggd's own scanner: from source that is `node cli.ts
+ * scan ...`, packaged it is the executable, and in the shared studio's container it is /app/src/cli.ts. Stored as "ggd"
+ * so hub.json holds no path that goes stale when ggd moves or updates, and the container needs no host path.
+ */
+export function resolveCommand(cmd: string[]): string[] {
+  return cmd[0] === "ggd" && cmd[1] === "scan" ? selfArgv(cmd.slice(1)) : cmd;
 }
 
 const BUILD_LIMITS = { timeoutMs: 180_000, maxBytes: 64 << 20 };
@@ -370,7 +379,7 @@ export class Sources {
 
   /** Run a source's command and check what it prints. */
   async #run(src: SourceConfig, commit: string): Promise<Built> {
-    const cmd = src.command.map((c) => c.replaceAll("{repo}", src.repo));
+    const cmd = resolveCommand(src.command.map((c) => c.replaceAll("{repo}", src.repo)));
     const out = await this.#deps.run(cmd, HUB_ROOT);
     let parsed: unknown;
     try {

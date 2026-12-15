@@ -1,7 +1,8 @@
 <#
-GlassGames installer for Windows, for co-devs JOINING a studio (hosting needs a Mac or Linux computer).
+GlassGames installer for Windows, for hosting a studio or joining one.
 
   & ([scriptblock]::Create((irm https://glassgames.dev/install.ps1))) --join HOST --repo owner/name
+  & ([scriptblock]::Create((irm https://glassgames.dev/install.ps1))) --host
   .\install.ps1 [-Prefix DIR] [-NoSetup] [-PubKey FILE] [ggd setup flags...]
 
 The same flow as install.sh: download ggd-win-x64.exe, SHA256SUMS and SHA256SUMS.sig from the release location, then
@@ -154,7 +155,7 @@ try {
   Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
 }
 
-if ($NoSetup) { Write-Host 'Next: ggd setup --join HOST --repo owner/name'; return }
+if ($NoSetup) { Write-Host 'Next: ggd setup --join HOST --repo owner/name (or ggd setup --host to host a studio)'; return }
 if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
   & $dest setup @Rest
   return

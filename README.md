@@ -65,9 +65,11 @@ Everything is in [docs/agents.md](docs/agents.md). For agents working on this co
 
 ## What you need
 
-- **To host:** a Mac or Linux computer that stays on while the team works, Docker (Docker Desktop on a Mac), git, and
-  a Tailscale account.
-- **To join:** Tailscale, signed in, git, and the line your host sends you. Windows computers can join, but can't host.
+- **To host:** a Mac, a Linux computer or a Windows 10 or 11 PC that stays on while the team works, git, and a
+  Tailscale account. No Docker Desktop: on a Mac and on Windows the studio runs on GlassGames' own free container engine
+  (Colima on a Mac; Podman in WSL 2 on Windows, where setup asks once to install WSL if it's missing). On Linux it uses
+  Docker Engine, which setup installs if it's missing.
+- **To join:** Tailscale, signed in, git, and the line your host sends you.
 
 Optional: a coding agent, a GitHub account for the game, and [Rex](#optional-integrations). See
 [Optional integrations](#optional-integrations).
@@ -172,7 +174,8 @@ The whole setup is one command, `ggd setup`: it asks whether you host a studio f
 rest. It is resumable (run it again and it picks up where it stopped). `ggd open` is setup that ends in the studio: it
 sets up first when the computer isn't yet, else opens the studio at once.
 
-**Hosting a studio?** (a Mac or Linux computer) Run the first line below.
+**Hosting a studio?** On a Mac or Linux, run the first line below. On Windows, use GlassGames Setup or the PowerShell
+installer (below) and choose host.
 
 **Joining one?** Your host sent you your own line (it has your invite in it): run that instead.
 
@@ -190,7 +193,8 @@ curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo
 
 For a game kept without GitHub, `--repo` is `studio:NAME` instead of `owner/name`. Windows co-devs run the PowerShell
 installer the same way:
-`& ([scriptblock]::Create((irm https://glassgames.dev/install.ps1))) --join glassgames --repo owner/name`. Signed builds
+`& ([scriptblock]::Create((irm https://glassgames.dev/install.ps1))) --join glassgames --repo owner/name`. A Windows
+host runs it with `--host` instead. Signed builds
 are on the [releases page](https://github.com/ozx4/glassgames/releases). The installer checks a signature, the
 binary's checksum and (on a Mac) its code signature before it installs anything
 ([packaging/README.md](packaging/README.md)).
@@ -204,8 +208,9 @@ means joining a studio first ([packaging/macos](packaging/macos)).
 **On Windows, with the installer:** `ggd-win-x64-setup.exe` is GlassGames Setup, signed by Drycraf, Inc. It
 installs ggd for you (no administrator prompt), carries git, and adds GlassGames to the Start menu, which opens the
 studio. Its last page has an "Open when installed" switch, on by default: when setup finishes, the studio opens. The
-first time, that means joining a studio first. Windows computers join but can't host. `ggd-win-x64.msi` is the same
-installer as a bare MSI, for tools that deploy MSIs.
+first time, setup asks whether you host a studio or join one. A Windows PC hosts on GlassGames' own engine (Podman in
+WSL 2) and asks once to install WSL if it's missing ([docs/hosting.md](docs/hosting.md#on-windows)). `ggd-win-x64.msi`
+is the same installer as a bare MSI, for tools that deploy MSIs.
 
 **Working on the game, no git needed.** In your game's folder:
 
@@ -303,10 +308,11 @@ One person hosts: a Docker container that is its own Tailscale machine, with its
 - [docs/joining.md](docs/joining.md): join one, with your own agent beside it.
 - [SECURITY.md](SECURITY.md): what the shared studio protects, and what it does not. Read it before you host.
 
-The host can be a Mac or Linux. `ggd setup` does all of this (and the invites); `ggd host up` is its core.
-On a Mac it starts Docker Desktop if it isn't running; on Linux it says how to start the Docker engine. It then
+The host can be a Mac, Linux or a Windows 10 or 11 PC. `ggd setup` does all of this (and the invites); `ggd host up` is
+its core. On a Mac and on Windows it starts GlassGames' own container engine (Colima, or Podman in WSL 2; a studio made
+on Docker Desktop stays on it); on Linux it says how to start the Docker engine. It then
 installs the background service, builds and runs the container, and shows you the Tailscale sign-in link, which you approve in your browser. After that
-the service keeps the container up, and `ggd host status` says how it is. Docker stays the isolation boundary.
+the service keeps the container up, and `ggd host status` says how it is. The container stays the isolation boundary.
 
 ## Optional integrations
 

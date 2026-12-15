@@ -364,20 +364,66 @@ test("windows: the MSI build signs the app's own files before WiX, and a signed 
   const sh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
   assert.match(sh, /--apply\|--paid-ok\) sign\+=\("\$1"\)/, "build-msi.sh takes --apply --paid-ok, as build-setup.sh does");
   assert.match(sh, /on_host -Step publish [\s\S]*?unsigned\.txt[\s\S]*?sign_app &&[\s\S]*?on_host -Step wix /, "publish, then sign, then WiX");
-  const fn = /^sign_app\(\) \{[\s\S]*?^\}/m.exec(sh)?.[0] ?? "";
-  assert.match(fn, /"\$root\/packaging\/sign-windows\.sh" \$\{sign\[@\]\+"\$\{sign\[@\]\}"\} "\$\{files\[@\]\}"/, "the signing goes through sign-windows.sh (its cut-release and --paid-ok rules)");
-  assert.ok(fn.indexOf("sign-windows.sh") < fn.lastIndexOf("scp -q -o BatchMode=yes \"$work/sign/$n\" \"$host:$remote/app/$n\""), "the signed files go back before WiX");
-  // The host names every program file with no signature at all; only ours are signed, anything else stops the build.
+  // The host names every program file with no signature at all.
   assert.match(sh, /Get-ChildItem app -Recurse -File -Include \*\.exe, \*\.dll/);
   assert.match(sh, /Where-Object Status -eq 'NotSigned'[\s\S]*?unsigned\.txt/);
-  const ours = /\[\[ "\$n" =~ (\S+) \]\]/.exec(fn)?.[1] ?? "";
-  assert.ok(ours, "the name check");
-  const matches = (name: string) => spawnSync("bash", ["-c", `[[ "$1" =~ ${ours} ]]`, "_", name]).status === 0;
-  for (const n of ["GlassGames.exe", "GlassGames.dll", "GlassGames.Core.dll"]) assert.ok(matches(n), `${n} is ours`);
-  for (const n of ["Microsoft.UI.Xaml.dll", "WebView2Loader.dll", "x\\GlassGames.dll", "GlassGames.exe.config", "NotGlassGames.dll"]) assert.ok(!matches(n), `${n} isn't ours`);
-  assert.match(fn, /isn't ours to sign/);
-  // --apply makes it a signed build, and a signed build's WiX step refuses anything Windows doesn't accept as signed.
-  assert.match(sh, /\[\[ " \$\{sign\[\*\]:-\} " == \*" --apply "\* \]\]; then signed=1/);
+
+  // A signed build is --apply (or GGD_SIGN_APPLY=1, as lib.sh reads it).
+  const detect = /^signed=0\n.*then signed=1; fi$/m.exec(sh)?.[0] ?? "";
+  assert.ok(detect, "the signed-build line");
+  const isSigned = (args: string[], apply = "") => spawnSync("bash", ["-c", `set -u; sign=(${args.join(" ")}); ${detect}; echo $signed`], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", GGD_SIGN_APPLY: apply }, encoding: "utf8" }).stdout.trim();
+  assert.equal(isSigned([]), "0");
+  assert.equal(isSigned(["--paid-ok"]), "0");
+  assert.equal(isSigned(["--apply", "--paid-ok"]), "1");
+  assert.equal(isSigned([], "1"), "1");
+
+  // sign_app itself, run with scp and sign-windows.sh standing in: what is fetched, signed and put back, and when it stops.
+  const fn = /^sign_app\(\) \{[\s\S]*?^\}/m.exec(sh)?.[0] ?? "";
+  assert.ok(fn, "sign_app");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-signapp-"));
+  fs.mkdirSync(path.join(dir, "packaging"));
+  fs.writeFileSync(path.join(dir, "packaging", "sign-windows.sh"), '#!/bin/bash\necho "sign $*" >> "$LOG"\n', { mode: 0o755 });
+  const run = (unsigned: string, signed: 0 | 1) => {
+    fs.writeFileSync(path.join(dir, "unsigned.txt"), unsigned);
+    fs.rmSync(path.join(dir, "log"), { force: true });
+    const script = `set -euo pipefail\nwork=$1 root=$1 host=winhost remote=gg-msi-1 signed=$2\nsign=(--apply --paid-ok)\nexport LOG=$1/log\nscp() { echo "scp $*" >> "$LOG"; }\n${fn}\nsign_app`;
+    const r = spawnSync("bash", ["-c", script, "_", dir, String(signed)], { encoding: "utf8" });
+    const log = fs.existsSync(path.join(dir, "log")) ? fs.readFileSync(path.join(dir, "log"), "utf8").replaceAll(dir, "W") : "";
+    return { status: r.status, out: r.stdout + r.stderr, log };
+  };
+  // Ours, as Windows writes the list (CRLF): fetched, signed through sign-windows.sh with the flags, then put back.
+  const ours = run("GlassGames.Core.dll\r\nGlassGames.dll\r\nGlassGames.exe\r\n", 1);
+  assert.equal(ours.status, 0, ours.out);
+  assert.equal(ours.log, [
+    "scp -q -o BatchMode=yes winhost:gg-msi-1/app/GlassGames.Core.dll W/sign/GlassGames.Core.dll",
+    "scp -q -o BatchMode=yes winhost:gg-msi-1/app/GlassGames.dll W/sign/GlassGames.dll",
+    "scp -q -o BatchMode=yes winhost:gg-msi-1/app/GlassGames.exe W/sign/GlassGames.exe",
+    "sign --apply --paid-ok W/sign/GlassGames.Core.dll W/sign/GlassGames.dll W/sign/GlassGames.exe",
+    "scp -q -o BatchMode=yes W/sign/GlassGames.Core.dll winhost:gg-msi-1/app/GlassGames.Core.dll",
+    "scp -q -o BatchMode=yes W/sign/GlassGames.dll winhost:gg-msi-1/app/GlassGames.dll",
+    "scp -q -o BatchMode=yes W/sign/GlassGames.exe winhost:gg-msi-1/app/GlassGames.exe",
+    "",
+  ].join("\n"));
+  // Not ours (another vendor's file, a nested path, a name that only ends in GlassGames): a signed build stops before
+  // copying or signing anything.
+  for (const other of ["WebView2Loader.dll", "x\\GlassGames.dll", "NotGlassGames.dll", "GlassGames.exe.config", "-o.dll", "../GlassGames.dll"]) {
+    const r = run(`GlassGames.exe\r\n${other}\r\n`, 1);
+    assert.equal(r.status, 1, other);
+    assert.match(r.out, /isn't ours to sign/, other);
+    assert.equal(r.log, "", `${other}: nothing fetched or signed`);
+  }
+  // An unsigned (test) build says so and signs only ours (a dry run in sign-windows.sh); nothing listed, nothing done.
+  const test = run("GlassGames.exe\nWebView2Loader.dll", 0);
+  assert.equal(test.status, 0, test.out);
+  assert.match(test.out, /note: the app's publish carries WebView2Loader\.dll unsigned/);
+  assert.match(test.log, /^sign --apply --paid-ok W\/sign\/GlassGames\.exe$/m);
+  assert.ok(!test.log.includes("WebView2Loader"));
+  const none = run("", 1);
+  assert.equal(none.status, 0, none.out);
+  assert.equal(none.log, "");
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // A signed build's WiX step refuses anything Windows doesn't accept as signed, ggd.exe included, before WiX runs.
   assert.match(sh, /on_host -Step wix -Version "\$version" \$\(\[ "\$signed" = 0 \] \|\| echo -Signed\)/);
   const wix = sh.slice(sh.indexOf("if ($Signed) {"), sh.indexOf("& $wix build"));
   assert.match(wix, /Programs \| Where-Object Status -ne 'Valid'/);
@@ -385,13 +431,13 @@ test("windows: the MSI build signs the app's own files before WiX, and a signed 
   assert.match(wix, /throw "a signed build carries program files/);
   assert.ok(sh.indexOf("if ($Signed) {") > sh.indexOf("if ($Step -eq 'publish') {") && sh.indexOf("if ($Signed) {") < sh.indexOf("& $wix build"), "checked before WiX runs");
   // The flags parse: with them and no key, the build stops at the key, not at its usage line.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-wintest-"));
-  const exe = path.join(dir, "ggd.exe");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-wintest-"));
+  const exe = path.join(tmp, "ggd.exe");
   fs.writeFileSync(exe, "MZ");
-  const r = spawnSync("bash", [path.join(PACKAGING, "windows", "build-msi.sh"), "--exe", exe, "--apply", "--paid-ok"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, GGD_WIN_BUILD_HOST: "no-such-host.invalid" }, encoding: "utf8" });
+  const r = spawnSync("bash", [path.join(PACKAGING, "windows", "build-msi.sh"), "--exe", exe, "--apply", "--paid-ok"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmp, GGD_WIN_BUILD_HOST: "no-such-host.invalid" }, encoding: "utf8" });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /a build needs the store's public key/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(tmp, { recursive: true, force: true });
   assert.match(fs.readFileSync(path.join(PACKAGING, "README.md"), "utf8"), /A Windows release is seven eSigner signatures:\nggd\.exe, the app's three files, the MSI, the setup's engine and the setup/);
 });
 

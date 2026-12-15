@@ -179,22 +179,26 @@ if [ "$unbaked" = 0 ]; then
 fi
 on_host() { ssh -o BatchMode=yes "$host" "powershell -NoProfile -ExecutionPolicy Bypass -File \$env:USERPROFILE\\$remote\\build.ps1 $*"; }
 # The app's unsigned files the host listed: ours (a name starting GlassGames, at the app's top) are signed here and put
-# back; anything else stops the build.
+# back. Any other is never signed: it stops a signed build, and an unsigned (test) build only says so.
 sign_app() {
-  local names=() n files=()
+  local names=() ours=() other=() n files=()
   while IFS= read -r n || [ -n "$n" ]; do n=${n%$'\r'}; [ -z "$n" ] || names+=("$n"); done < "$work/unsigned.txt"
-  [ "${#names[@]}" -gt 0 ] || { echo "every program file in the app is already signed"; return 0; }
-  for n in "${names[@]}"; do
-    [[ "$n" =~ ^GlassGames(\.[A-Za-z0-9]+)*\.(exe|dll)$ ]] || { echo "error: the app's publish carries $n unsigned, and it isn't ours to sign: find where it comes from before releasing" >&2; return 1; }
+  for n in ${names[@]+"${names[@]}"}; do
+    if [[ "$n" =~ ^GlassGames(\.[A-Za-z0-9]+)*\.(exe|dll)$ ]]; then ours+=("$n"); else other+=("$n"); fi
   done
-  echo "== sign the app's own files: ${names[*]}"
+  if [ "${#other[@]}" -gt 0 ]; then
+    [ "$signed" = 1 ] || echo "note: the app's publish carries ${other[*]} unsigned, which isn't ours to sign: a signed build stops here"
+    [ "$signed" = 0 ] || { echo "error: the app's publish carries ${other[*]} unsigned, and it isn't ours to sign: find where it comes from before releasing" >&2; return 1; }
+  fi
+  [ "${#ours[@]}" -gt 0 ] || { echo "the app has none of ours left to sign"; return 0; }
+  echo "== sign the app's own files: ${ours[*]}"
   mkdir -p "$work/sign"
-  for n in "${names[@]}"; do
+  for n in "${ours[@]}"; do
     scp -q -o BatchMode=yes "$host:$remote/app/$n" "$work/sign/$n" || return 1
     files+=("$work/sign/$n")
   done
   "$root/packaging/sign-windows.sh" ${sign[@]+"${sign[@]}"} "${files[@]}" || return 1
-  for n in "${names[@]}"; do scp -q -o BatchMode=yes "$work/sign/$n" "$host:$remote/app/$n" || return 1; done
+  for n in "${ours[@]}"; do scp -q -o BatchMode=yes "$work/sign/$n" "$host:$remote/app/$n" || return 1; done
 }
 ssh -o BatchMode=yes "$host" "New-Item -ItemType Directory -Force -Path \$env:USERPROFILE\\$remote | Out-Null" >/dev/null
 scp -q -r -o BatchMode=yes "$work"/* "$host:$remote/"

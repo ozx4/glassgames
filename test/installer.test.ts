@@ -120,6 +120,41 @@ test("a good release installs with no sudo into the prefix (Linux; on a Mac the 
   }
 });
 
+test("on Linux a missing shared library (libatomic on a minimal image) is named, with the command that fixes it,", { skip: !hasOpenssl }, async () => {
+  const root = tmp();
+  const k = key(root);
+  const rel = path.join(root, "rel");
+  const bin = "#!/bin/sh\necho fake ggd\n";
+  fs.mkdirSync(rel);
+  const hash = execFileSync("openssl", ["dgst", "-sha256", "-r"], { input: bin, encoding: "utf8" }).split(" ")[0];
+  fs.writeFileSync(path.join(rel, "SHA256SUMS"), `${hash}  ggd-linux-x64\n`);
+  execFileSync("openssl", ["dgst", "-sha256", "-sign", k.pem, "-out", path.join(rel, "SHA256SUMS.sig"), path.join(rel, "SHA256SUMS")]);
+  fs.writeFileSync(path.join(rel, "ggd-linux-x64"), bin);
+  // This computer is a Mac or a Linux box; the script only reads uname and ldd, so stand-ins make it a minimal Linux.
+  const fakes = path.join(root, "fakes");
+  fs.mkdirSync(fakes);
+  fs.writeFileSync(path.join(fakes, "uname"), '#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo x86_64\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(fakes, "ldd"), "#!/bin/sh\necho '\tlibatomic.so.1 => not found'\n", { mode: 0o755 });
+  const srv = await serve(rel);
+  try {
+    const prefix = path.join(root, "prefix");
+    const o = await install(["--prefix", prefix, "--pubkey", k.pub], { GGD_INSTALL_BASE: srv.base, PATH: `${fakes}:${process.env.PATH ?? "/usr/bin:/bin"}` });
+    // installed, but it can't run: a script must not carry on as if it worked
+    assert.equal(o.code, 1, o.text);
+    assert.match(o.text, /lacks the shared library libatomic\.so\.1/);
+    assert.match(o.text, /apt-get install libatomic1/);
+    assert.ok(fs.existsSync(path.join(prefix, "bin", "ggd")));
+    // found in review: glibc's ldd also prints "version `GLIBC_x' not found" lines; that is a too-old C library, not libatomic
+    fs.writeFileSync(path.join(fakes, "ldd"), "#!/bin/sh\necho \"./ggd: /lib/x86_64-linux-gnu/libc.so.6: version \\`GLIBC_2.34' not found (required by ./ggd)\"\n", { mode: 0o755 });
+    const old = await install(["--prefix", path.join(root, "prefix2"), "--pubkey", k.pub], { GGD_INSTALL_BASE: srv.base, PATH: `${fakes}:${process.env.PATH ?? "/usr/bin:/bin"}` });
+    assert.equal(old.code, 1, old.text);
+    assert.match(old.text, /glibc\) is too old; ggd needs GLIBC_2\.34/);
+    assert.ok(!/libatomic|lacks the shared library/.test(old.text), old.text);
+  } finally {
+    srv.close();
+  }
+});
+
 test("install.sh embeds the release public key (P-256) and install.ps1 the same one", () => {
   const sh = fs.readFileSync(INSTALL, "utf8");
   const ps = fs.readFileSync(path.join(path.dirname(INSTALL), "install.ps1"), "utf8");

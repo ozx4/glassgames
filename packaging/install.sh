@@ -139,6 +139,17 @@ if [ "$os" = darwin ]; then
   else die "REFUSED: $name isn't signed by Drycraf's Developer ID ($APPLE_TEAM) and notarized. Nothing was installed."; fi
 fi
 
+# ---- a Linux build needs the C++ runtime's libatomic: a minimal image (Debian slim, Ubuntu, Fedora base) doesn't have it ----
+# ldd also reports a C library too old ("version `GLIBC_2.34' not found"): that is a different problem with a different fix,
+# so a missing library is only a "NAME => not found" line, and the version lines are read on their own.
+missing=
+oldlibc=
+if [ "$os" = linux ] && command -v ldd >/dev/null 2>&1; then
+  deps=$(ldd "$work/$name" 2>&1 || true)
+  missing=$(printf '%s\n' "$deps" | awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }' | tr '\n' ' ')
+  oldlibc=$(printf '%s\n' "$deps" | sed -n "s/.*version \`\(GLIBC_[0-9.]*\)' not found.*/\1/p" | sort -u | tr '\n' ' ')
+fi
+
 # ---- install, with no sudo ----
 bindir=$prefix/bin
 mkdir -p "$bindir" || die "can't make $bindir (pick another with --prefix DIR)"
@@ -148,6 +159,20 @@ case ":${PATH:-}:" in
   *":$bindir:"*) ;;
   *) say "Add it to your PATH: put  export PATH=\"$bindir:\$PATH\"  in your shell's startup file (~/.zshrc or ~/.bashrc), then open a new terminal." ;;
 esac
+
+# Installed, but it can't run here: say exactly why and exit non-zero, so a script or a Dockerfile doesn't carry on as if it worked.
+if [ -n "$oldlibc" ]; then
+  say "ggd is installed but can't run here: this Linux's C library (glibc) is too old; ggd needs ${oldlibc% }. Use a newer release (for example Debian 12, Ubuntu 22.04 or Fedora 38), then run ggd setup." >&2
+  exit 1
+fi
+if [ -n "$missing" ]; then
+  say "ggd is installed but can't run yet: this computer lacks the shared library ${missing% }." >&2
+  case "$missing" in
+    *libatomic*) say "Install it, then run ggd setup:  Debian or Ubuntu: sudo apt-get install libatomic1   Fedora or RHEL: sudo dnf install libatomic   Alpine isn't supported (ggd needs glibc)." >&2 ;;
+    *) say "Install the package that provides it, then run ggd setup. Alpine isn't supported (ggd needs glibc)." >&2 ;;
+  esac
+  exit 1
+fi
 
 # ---- setup ----
 [ "$run_setup" = 1 ] || { say "Next: ggd setup"; exit 0; }

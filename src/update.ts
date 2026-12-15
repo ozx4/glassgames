@@ -546,6 +546,8 @@ export interface Availability {
   source: "network" | "cache" | "disabled" | "failed";
   checkedAt?: number;
   error?: string;
+  /** The look worked but the latest release has no release.json (an older release): not a network failure. */
+  noInfo?: boolean;
 }
 
 const judge = (current: string, latest: ReleaseInfo | undefined, skip?: string): boolean => latest !== undefined && compareVersions(latest.version, current) === 1 && latest.version !== skip;
@@ -578,7 +580,7 @@ export async function availability(o: { env: Env; dirs: Dirs; current: string; s
       // A cache that can't be written costs only another try.
     }
     if (e instanceof Refused) throw e;
-    return { current: o.current, ...(cached?.latest ? { latest: cached.latest } : {}), available: judge(o.current, cached?.latest, skip), source: "failed", error: msg };
+    return { current: o.current, ...(cached?.latest ? { latest: cached.latest } : {}), available: judge(o.current, cached?.latest, skip), source: "failed", error: msg, ...(e instanceof NoUpdateInfo ? { noInfo: true } : {}) };
   }
 }
 

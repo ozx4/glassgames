@@ -874,6 +874,10 @@ test("only the store's own JSON says expired: an S3 or HTML 403, a 5xx or no net
     ["an S3 AccessDenied 403", () => new Response(S3, { status: 403, headers: { "Content-Type": "application/xml" } }), "unavailable"],
     ["an HTML 403", () => new Response("<html><body>403 Forbidden</body></html>", { status: 403 }), "unavailable"],
     ["a store JSON 403 that isn't the expiry", () => new Response(JSON.stringify({ error: "purchase refunded or disputed" }), { status: 403 }), "invalid"],
+    // found in review: the store's 404 for a purchase or member it doesn't know is its verdict, not an unreachable store
+    ["the store's unknown purchase", () => new Response(JSON.stringify({ error: "unknown purchase" }), { status: 404 }), "invalid"],
+    ["the store's unknown member", () => new Response(JSON.stringify({ error: "unknown member" }), { status: 404 }), "invalid"],
+    ["a route-level JSON 404 (the store isn't set up)", () => new Response(JSON.stringify({ error: "not found" }), { status: 404 }), "unavailable"],
     ["a 503", () => new Response("Service Unavailable", { status: 503 }), "unavailable"],
     ["an XML 401", () => new Response(S3, { status: 401 }), "unavailable"],
     ["network down", () => Promise.reject(new TypeError("fetch failed")), "unavailable"],
@@ -887,6 +891,10 @@ test("only the store's own JSON says expired: an S3 or HTML 403, a 5xx or no net
     if (want === "invalid" && name.includes("JSON")) {
       assert.match(s.message!, /purchase refunded or disputed/, name);
       assert.doesNotMatch(s.message!, /nothing is wrong|expired/i, name);
+    }
+    if (want === "invalid" && name.includes("unknown")) {
+      assert.match(s.message!, /doesn't know this license \(unknown (purchase|member)\)/, name);
+      assert.doesNotMatch(s.message!, /nothing is wrong|expired|couldn't reach/i, name);
     }
     if (want === "unavailable") {
       assert.match(s.message!, /couldn't reach the GlassGames store at http/i, name);

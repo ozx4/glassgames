@@ -320,6 +320,8 @@ async function storeError(r: Response, base: string): Promise<never> {
     if (r.status === 401) throw new StoreRefusal("The store doesn't accept this license (invalid). Nothing was installed.", "invalid");
     if (r.status === 403 && msg === "license expired") throw new StoreRefusal("This license has expired: open GlassGames to renew it (or run this with a newer license). Nothing was installed.", "expired");
     if (r.status === 403) throw new StoreRefusal(`The store refused this license: ${msg.slice(0, 120)}. Nothing was installed.`, "invalid");
+    // The store's own "it doesn't know this purchase or member" (not its route-level "not found", which means the store isn't set up).
+    if (r.status === 404 && (msg === "unknown purchase" || msg === "unknown member")) throw new StoreRefusal(`The store doesn't know this license (${msg}). Nothing was installed.`, "invalid");
     if (r.status === 429) throw new Refused("The store says too many requests: wait a minute and try again.");
   }
   throw unavailable(base, `it answered ${r.status}${msg ? `: ${msg.slice(0, 120)}` : ""}`);

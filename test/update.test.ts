@@ -296,8 +296,13 @@ test("a latest release published before updates existed (no release.json) offers
     assert.equal(await updateCommand(["--check", "--if-due", "--json"], r.deps), 0);
     const j = JSON.parse(r.out.at(-1)!);
     assert.deepEqual([j.ok, j.available, j.source], [true, false, "failed"]);
-    assert.equal(await updateCommand(["--check"], r.deps), 1);
-    assert.match(r.say(), /no release\.json yet/);
+    // Asked outright, it says so plainly (exit 0, and no advice to check the network: the network worked).
+    for (const args of [["--check"], []]) {
+      r.out.length = 0;
+      assert.equal(await updateCommand(args, r.deps), 0);
+      assert.match(r.say(), /no release\.json yet/);
+      assert.doesNotMatch(r.say(), /network/i);
+    }
   } finally {
     cleanup(r);
   }

@@ -156,6 +156,11 @@ export async function updateCommand(argv: string[], d: CmdDeps): Promise<number>
     const found = await availability({ env, dirs, current: d.current, settings, process: d.env, now: d.now(), force: !(a.auto || a.ifDue) });
     const eff = effectiveSettings(settings, d.env);
     const base = { current: d.current, installKind: kind, available: found.available, source: found.source, ...(found.latest ? { latest: found.latest.version, notes: found.latest.notes, notesUrl: found.latest.notesUrl } : {}), ...(found.checkedAt ? { checkedAt: found.checkedAt } : {}), hosting: d.studio.hosting() };
+    if (found.noInfo && !a.auto && !a.ifDue) {
+      json({ ...base, updated: false, error: found.error });
+      say(`ggd ${d.current}: ${found.error}.`);
+      return 0;
+    }
     if (found.source === "failed" && !a.auto && !a.ifDue) return fail(`Couldn't look for a new version (${found.error ?? "no answer"}). Check the network and try again.`);
     if (a.check || a.ifDue) {
       json({ ...base, ...(found.error ? { error: found.error } : {}) });

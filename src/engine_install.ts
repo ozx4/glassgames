@@ -292,15 +292,36 @@ const auth = (l: LicenseInfo): Record<string, string> => ({ Authorization: `Lice
 
 export type Entitlement = { state: "valid" } | { state: "expired"; message: string } | { state: "invalid"; message: string } | { state: "unavailable"; message: string };
 
-async function storeError(r: Response, license: LicenseInfo): Promise<never> {
-  let msg = "";
+/** A refusal that is the store's own verdict on the license, or that the store couldn't be asked: what `entitlement` reports. */
+class StoreRefusal extends Refused {
+  state: "expired" | "invalid" | "unavailable";
+  constructor(message: string, state: "expired" | "invalid" | "unavailable") {
+    super(message);
+    this.state = state;
+  }
+}
+
+/** The store couldn't give an answer about the license (down, or something else answered): nothing is said about the license itself. */
+const unavailable = (base: string, why: string): StoreRefusal =>
+  new StoreRefusal(`Couldn't reach the GlassGames store at ${base} to check your license (${why}). Nothing is wrong with the license; try again later. Nothing was installed.`, "unavailable");
+
+/**
+ * Only the store's own JSON (`{"error": "..."}`) speaks for the license: 401 is invalid and 403 "license expired" is expired. An S3/CloudFront
+ * AccessDenied page, HTML, a 5xx or a body that doesn't parse is the store not answering (found live: the production store wasn't deployed
+ * and its 403 read as an expired license).
+ */
+async function storeError(r: Response, base: string): Promise<never> {
+  let msg: string | undefined;
   try {
-    msg = String(((await r.json()) as any)?.error ?? "");
+    const o = JSON.parse((await r.text()).slice(0, 4096)) as { error?: unknown };
+    if (o && typeof o === "object" && typeof o.error === "string") msg = o.error;
   } catch {}
-  if (r.status === 401) throw new Refused("The store doesn't accept this license (invalid). Nothing was installed.");
-  if (r.status === 403) throw new Refused(`This ${license.kind} license has expired: open GlassGames to renew it (or run this with a newer license). Nothing was installed.`);
-  if (r.status === 429) throw new Refused("The store says too many requests: wait a minute and try again.");
-  throw new Refused(`The store answered ${r.status}${msg ? ` (${msg.slice(0, 120)})` : ""}. Nothing was installed.`);
+  if (msg !== undefined) {
+    if (r.status === 401) throw new StoreRefusal("The store doesn't accept this license (invalid). Nothing was installed.", "invalid");
+    if (r.status === 403 && msg === "license expired") throw new StoreRefusal("This license has expired: open GlassGames to renew it (or run this with a newer license). Nothing was installed.", "expired");
+    if (r.status === 429) throw new Refused("The store says too many requests: wait a minute and try again.");
+  }
+  throw unavailable(base, `it answered ${r.status}${msg ? `: ${msg.slice(0, 120)}` : ""}`);
 }
 
 /**
@@ -333,9 +354,9 @@ export async function fetchManifest(cfg: StoreCfg, f: FetchFn, l: LicenseInfo): 
   try {
     got = (await request(f, `${cfg.base}/api/engine/manifest`, { headers: auth(l), redirect: "error" }, 20_000, async (r) => ({ r, body: r.ok ? await r.json().catch(() => null) : null }))) as typeof got;
   } catch (e) {
-    throw new Refused(`Can't reach the store (${(e as Error).message}). Nothing was installed.`);
+    throw unavailable(cfg.base, (e as Error).message);
   }
-  if (!got.r.ok) return storeError(got.r, l);
+  if (!got.r.ok) return storeError(got.r, cfg.base);
   return verifyManifest(cfg.trust, got.body);
 }
 
@@ -345,9 +366,7 @@ export async function entitlement(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, now
     return { ent: { state: "valid" }, manifest: await fetchManifest(cfg, f, cur) };
   } catch (e) {
     const m = (e as Error).message;
-    if (/expired/.test(m)) return { ent: { state: "expired", message: m } };
-    if (/doesn't accept/.test(m)) return { ent: { state: "invalid", message: m } };
-    return { ent: { state: "unavailable", message: m } };
+    return { ent: { state: e instanceof StoreRefusal ? e.state : "unavailable", message: m } };
   }
 }
 
@@ -360,7 +379,7 @@ export async function downloadBundle(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, 
   const t = timing(cfg);
   const url = `${cfg.base}/api/engine/download?platform=${encodeURIComponent(platform)}&version=${encodeURIComponent(version)}`;
   const reach = (e: unknown): never => {
-    throw new Refused(`Can't reach the store (${(e as Error).message}). Nothing was installed.`);
+    throw unavailable(cfg.base, (e as Error).message);
   };
   let r = (await request(f, url, { headers: auth(l), redirect: "manual" }, t.headersMs).catch(reach)) as Response;
   let hops = 0;
@@ -379,7 +398,7 @@ export async function downloadBundle(cfg: StoreCfg, f: FetchFn, l: LicenseInfo, 
   if (!r.ok || !r.body) {
     if (hops > 0) throw new Refused(`REFUSED: the download link was refused (${r.status}; presigned links last a minute: try again). Nothing was installed.`);
     if (r.status === 409) throw new Refused("The store's release changed while this ran: run it again. Nothing was installed.");
-    return storeError(r, l);
+    return storeError(r, cfg.base);
   }
   const hash = crypto.createHash("sha256");
   let n = 0;

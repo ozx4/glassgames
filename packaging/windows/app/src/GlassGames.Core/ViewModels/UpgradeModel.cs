@@ -119,6 +119,10 @@ public sealed class UpgradeModel
                     Engine = SampleEngine;
                     Note = new LicenseNote(Plan.Engine, SampleKey);
                 }
+                // Just bought: a license was newly saved, so the window is on the Engine tab (it watches Saved), with the key card at
+                // the top and the install already running by itself (Buying installs it).
+                Saved = 1;
+                Installing = true; InstallPercent = 40; InstallLine = "Downloading 40%";
                 break;
             case "unlocking": Engine = SampleEngine; Unlocking = Plan.Engine; UnlockFrozen = 0.7; break;
             case "unlocked": Engine = SampleEngine; break;
@@ -147,6 +151,9 @@ public sealed class UpgradeModel
             Paste = "gge1.eyJ2IjoxLCJwcm9kdWN0IjoiZ2xhc3NnYW1lcy1lbmdpbmUifQ.c2FtcGxl";
             Error = EngineLicense.LicenseException.Words(EngineLicense.Failure.Invalid);
         }
+        // GG_POPOVER=1 once drew the badge's status popover; neither app has one now. The note under the badge is what says how a
+        // membership is renewing (EngineFoot.RenewNote), so the demo gives the ended membership the one it would carry.
+        if (GgEnv.Get("GG_POPOVER") == "1" && (Member is not null || Ended is not null)) RenewalNote = RenewLater;
         if (GgEnv.Get("GG_ERROR") == "1")
         {
             PanelOpen = true;

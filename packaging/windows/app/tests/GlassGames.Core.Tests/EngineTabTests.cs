@@ -61,5 +61,23 @@ internal static class EngineTabTests
         um.Reload();
         await Task.Delay(50);
         T.Check(um.Saved == 4 && seen.Count == 4, "a refresh or a reload afterwards starts nothing");
+
+        // The "just bought" pictures (GG_ENGINE=done) are a license newly saved: the window opens the Engine tab (it watches Saved), the key
+        // card is up and the install runs. They were the Games tab with no card in the 0.3.0 review, because the demo never counted the save.
+        string? demo = null, plan = null, pop = null;
+        GgEnv.Get = n => n switch { "GG_FAKE" => "1", "GG_ENGINE" => demo, "GG_PLAN" => plan, "GG_POPOVER" => pop, _ => null };
+        demo = "done";
+        var bought = new UpgradeModel(AppSettings.Memory());
+        T.Check(bought is { Saved: 1, Installing: true } && bought.Note is { Plan: Plan.Engine } && bought.Engine is not null, "the just-bought demo (engine) opens the Engine tab with the key card and the install running");
+        plan = "annual";
+        var boughtMember = new UpgradeModel(AppSettings.Memory());
+        T.Check(boughtMember is { Saved: 1, Installing: true } && boughtMember.Note is { Plan: Plan.Annual } && boughtMember.Member is not null, "the just-bought demo (membership) does too");
+        plan = null; demo = "ended"; pop = "1";
+        var endedNote = new UpgradeModel(AppSettings.Memory());
+        T.Check(endedNote.Ended is not null && endedNote.RenewalNote == UpgradeModel.RenewLater, "the ended demo carries the renewal note the badge shows under it (there is no popover)");
+        pop = null;
+        var endedPlain = new UpgradeModel(AppSettings.Memory());
+        T.Check(endedPlain.Ended is not null && endedPlain.RenewalNote is null, "without GG_POPOVER the ended badge has no note");
+        GgEnv.Get = _ => null;
     }
 }

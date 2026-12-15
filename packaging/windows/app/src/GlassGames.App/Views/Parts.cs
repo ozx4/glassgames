@@ -120,7 +120,7 @@ internal static class Parts
     /// <summary>Two or three keys cut into one well, the chosen one lit.</summary>
     public static FrameworkElement Segmented(IReadOnlyList<(string Id, string Label)> options, string selected, Action<string> changed, double width = 250)
     {
-        var g = new Grid { ColumnSpacing = 3, Width = width };
+        var g = new Grid { ColumnSpacing = 3, MaxWidth = width, MinWidth = Math.Min(width, 230) };   // never wider than the room it is given
         for (var i = 0; i < options.Count; i++)
         {
             g.ColumnDefinitions.Add(new ColumnDefinition());

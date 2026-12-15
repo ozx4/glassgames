@@ -38,6 +38,12 @@ internal static class G
 
     public static LinearGradientBrush GoldFace() => Down((C(0xfbe3a0), 0), (C(0xf0c15c), 0.45), (C(0xc4953a), 0.56), (C(0xe2b455), 1));
 
+    /// <summary>
+    /// Segoe Fluent Icons is a Windows 11 font; Windows 10 has only Segoe MDL2 Assets. Every glyph the app draws is a code point
+    /// that both fonts carry AND draw the same thing for (checked on a Windows 10 PC; test/windows_glyphs.test.ts keeps the list):
+    /// a code point only Fluent knows, or one MDL2 draws differently, shows as a wrong or empty box on Windows 10. E8B7, the folder
+    /// in the Fluent set, is a plain tall box in MDL2 (the empty box in the 0.3.0 review), so the folder is F12B, the horizontal folder, which Windows 10's MDL2 draws and which Windows 11 draws from the same font when Fluent lacks it (the font list falls back per glyph).
+    /// </summary>
     public const string IconFont = "Segoe Fluent Icons, Segoe MDL2 Assets";
 
     // MARK: Text and icons

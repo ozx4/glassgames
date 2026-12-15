@@ -188,7 +188,7 @@ internal sealed class SetupView
         var choices = new Grid { ColumnSpacing = 14, Margin = new Thickness(44, 0, 44, 0) };
         choices.ColumnDefinitions.Add(new ColumnDefinition());
         choices.ColumnDefinitions.Add(new ColumnDefinition());
-        var a = Choice("local", "", "Local game", "A new game on this PC. No GitHub needed.");
+        var a = Choice("local", "", "Local game", "A new game on this PC. No GitHub needed.");
         var b = Choice("github", "", "Connect GitHub", "A repo you have, or a new one.");
         Grid.SetColumn(b, 1);
         choices.Children.Add(a);
@@ -223,7 +223,7 @@ internal sealed class SetupView
         _folder = G.Text(_m.LocalFolder.Length == 0 ? "~\\GlassGames\\…" : $"~\\GlassGames\\{_m.LocalFolder}", 12, _m.LocalFolder.Length == 0 ? G.Ink3 : G.Sage, mono: true);
         _folder.TextTrimming = TextTrimming.CharacterEllipsis;
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        row.Children.Add(G.Icon("", 13, G.Ink3));
+        row.Children.Add(G.Icon("", 13, G.Ink3));
         row.Children.Add(_folder);
         return G.Raised(new StackPanel { Spacing = 10, Children = { G.Well(name, 8, new Thickness(11, 9, 11, 9)), row } }, 14, pad: new Thickness(16));
     }
@@ -396,7 +396,7 @@ internal sealed class SetupView
             }, G.KeyKind.Compact);
             var label = G.Text("Clone into", 12.5, G.Ink2, semibold: true);
             label.VerticalAlignment = VerticalAlignment.Center;
-            var row = Parts.Cols("32 76 * auto", G.Icon("", 14, G.Ink3), label, path, choose);
+            var row = Parts.Cols("32 76 * auto", G.Icon("", 14, G.Ink3), label, path, choose);
             row.Margin = new Thickness(14, 10, 14, 10);
             rows.Children.Add(row);
         }

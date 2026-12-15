@@ -60,11 +60,12 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
 
     // MARK: Cards
 
-    private static FrameworkElement Picture(UIElement inner)
+    private static FrameworkElement Picture(UIElement inner, bool wide = true)
     {
-        var box = new Grid { Background = Dark, MinHeight = 140 };
+        var box = new Grid { Background = Dark, MinHeight = wide ? 140 : 64 };
         box.Children.Add((FrameworkElement)inner);
-        box.SizeChanged += (_, e) => { var h = e.NewSize.Width * 9 / 16; if (Math.Abs(box.Height - h) > 0.5) box.Height = h; };
+        // A game's picture is 16:9; a card that is only saying something (adding, or why it failed) keeps a short band instead, so its words have the room.
+        if (wide) box.SizeChanged += (_, e) => { var h = e.NewSize.Width * 9 / 16; if (Math.Abs(box.Height - h) > 0.5) box.Height = h; };
         return box;
     }
 
@@ -100,7 +101,7 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
         pic.Children.Add(new Border { Height = 1, Background = G.Br(0x000000, 0.5), VerticalAlignment = VerticalAlignment.Bottom });
         var where = G.Text(g.Where, 12, G.Ink2);
         where.TextTrimming = TextTrimming.CharacterEllipsis;
-        var wrow = Parts.Cols("auto *", G.Icon(g.Local ? "" : "", 10.5, G.Ink3), where);
+        var wrow = Parts.Cols("auto *", G.Icon(g.Local ? "" : "", 10.5, G.Ink3), where);
         where.Margin = new Thickness(6, 0, 0, 0);
         var name = G.Text(g.Name, 14, G.Ink, semibold: true);
         name.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -138,7 +139,8 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
             body.Children.Add(G.Text("It shows here when it is ready.", 11.5, G.Ink3));
         }
         body.Margin = new Thickness(14, 12, 14, 14);
-        return Clipped(Parts.VStack(0, new Grid { Children = { Picture(mark) } }, body));
+        // The whole message shows: the card grows to fit its wrapped words (nothing here is trimmed or capped to a line count).
+        return Clipped(Parts.VStack(0, new Grid { Children = { Picture(mark, wide: false) } }, body));
     }
 
     private FrameworkElement AddCard()
@@ -155,7 +157,7 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
         s.Children.Add(u);
         var frame = new Border
         {
-            MinHeight = 250, CornerRadius = new CornerRadius(14), BorderBrush = G.Br(0xffffff, 0.14), BorderThickness = new Thickness(1.5), Child = s,
+            MinHeight = 156, CornerRadius = new CornerRadius(14), BorderBrush = G.Br(0xffffff, 0.14), BorderThickness = new Thickness(1.5), Child = s,
         };
         frame.Background = G.Clear;
         return G.Bare(frame, () => { mm.Adding = true; if (mm.AddKind == "github") _ = setup.CheckGitHubAsync(); mm.Notify(); }, 14);
@@ -171,23 +173,29 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
         else if (mm.Adding) body = Add();
         if (body is null) return null;
         var dim = new Grid { Background = G.Br(0x000000, 0.45) };
-        body.HorizontalAlignment = HorizontalAlignment.Center;
+        body.HorizontalAlignment = HorizontalAlignment.Stretch;   // as wide as the pane allows, up to the sheet's own MaxWidth
         body.VerticalAlignment = VerticalAlignment.Center;
         body.Margin = new Thickness(18, 12, 18, 12);
+        // A panel is never taller than the window: its own body scrolls and its keys stay in view (Sheet's rows are a header, a
+        // star-sized scroll area and a foot).
+        dim.SizeChanged += (_, e) => body.MaxHeight = PanelMaxHeight(e.NewSize.Height);
         dim.Children.Add(body);
         return dim;
     }
 
+    /// <summary>The tallest a panel may be in a pane this high (less its margins), never below what its keys and a few rows need.</summary>
+    internal static double PanelMaxHeight(double pane) => Math.Max(240, pane - 24 - 4);
+
     private static Border Sheet(UIElement content, double width) => new()
     {
-        Width = width, Background = G.Br(0x17171a), CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = G.Br(0xffffff, 0.1), Child = content,
-        MaxHeight = 620,
+        MaxWidth = width, HorizontalAlignment = HorizontalAlignment.Stretch, Background = G.Br(0x17171a), CornerRadius = new CornerRadius(18), BorderThickness = new Thickness(1), BorderBrush = G.Br(0xffffff, 0.1), Child = content,
+        MaxHeight = 560,
     };
 
     private FrameworkElement Settings(Game g, GameOptions o)
     {
         var title = G.TwoTone("Game ", "Settings", 22);
-        var head = Parts.Cols("* auto", Parts.VStack(3, title, G.Text($"How {g.Name} opens for you. Saved as you change it, and yours alone.", 12.5, G.Ink2)), G.Key("Done", mm.CloseSettings, G.KeyKind.Silver));
+        var head = Parts.Cols("* auto", Parts.VStack(3, title, G.Text($"How {g.Name} opens for you. Saved as you change it, and yours alone.", 12.5, G.Ink2, wrap: true)), G.Key("Done", mm.CloseSettings, G.KeyKind.Silver));
         head.Margin = new Thickness(26, 22, 26, 12);
         var st = g.Settings;
 
@@ -198,6 +206,19 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
             ((FrameworkElement)control).VerticalAlignment = VerticalAlignment.Center;
             var r = Parts.Cols("* auto", t, control);
             r.MinHeight = 38;
+            // In a narrow window the control goes under its label instead of squeezing the label to a few letters.
+            r.SizeChanged += (_, e) =>
+            {
+                var narrow = e.NewSize.Width < 430;
+                if (narrow == (Grid.GetRow((FrameworkElement)control) == 1)) return;
+                if (r.RowDefinitions.Count == 0) { r.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); r.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); }
+                Grid.SetRow((FrameworkElement)control, narrow ? 1 : 0);
+                Grid.SetColumn((FrameworkElement)control, narrow ? 0 : 1);
+                Grid.SetColumnSpan((FrameworkElement)control, narrow ? 2 : 1);
+                ((FrameworkElement)control).HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                r.RowSpacing = narrow ? 6 : 0;
+                r.Margin = narrow ? new Thickness(0, 6, 0, 6) : new Thickness(0);
+            };
             return r;
         }
         ToggleSwitch Sw(string key, bool on)
@@ -221,7 +242,7 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
         rows.Children.Add(G.Divider());
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         foreach (var t in o.Themes) chips.Children.Add(ThemeChip(g, t, (st.Theme ?? "slate") == t.Id));
-        rows.Children.Add(Row("Theme", chips));
+        rows.Children.Add(Row("Theme", new ScrollViewer { Content = chips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto }));
         rows.Children.Add(G.Divider());
         rows.Children.Add(Row("Default agent", Parts.Picker(o.Agents.Select(a => (a.Id, a.Installed ? a.Label : $"{a.Label} (not installed)")).ToList(), st.Agent ?? "none", v => _ = mm.SetGameAsync(g.Id, "agent", v), 200)));
         rows.Children.Add(G.Divider());
@@ -328,7 +349,7 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
             "github" => mm.AddRepo.Ready(setup.GhOwners, setup.GhRepos),
             _ => true,
         };
-        var head = Parts.VStack(4, G.TwoTone("Add a ", "game", 22), G.Text("The studio keeps each game's tasks, ideas, art and settings apart.", 12.5, G.Ink2));
+        var head = Parts.VStack(4, G.TwoTone("Add a ", "game", 22), G.Text("The studio keeps each game's tasks, ideas, art and settings apart.", 12.5, G.Ink2, wrap: true));
         var kind = Parts.Segmented([("folder", "A folder here"), ("new", "New local workspace"), ("github", "From GitHub")], mm.AddKind, id =>
         {
             mm.AddKind = id;
@@ -372,12 +393,17 @@ internal sealed class GamesView(ManageModel mm, SetupModel setup)
         }, G.KeyKind.Silver, Ready());
         var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { add, G.Key("Cancel", () => { setup.StopGitHubSignIn(); mm.Adding = false; mm.Notify(); }, G.KeyKind.Graphite) } };
 
-        var root = new StackPanel { Spacing = 14, Padding = new Thickness(26) };
-        root.Children.Add(head);
-        root.Children.Add(kind);
-        root.Children.Add(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = mm.AddKind == "github" ? 340 : 200 });
-        if (nameWell is not null) root.Children.Add(nameWell);
-        root.Children.Add(keys);
+        // A header, the kind picker, a body that scrolls when the window is short, and the keys that never leave the sheet.
+        var root = new Grid { RowSpacing = 10, Padding = new Thickness(24, 20, 24, 20) };
+        for (var i = 0; i < 4; i++) root.RowDefinitions.Add(new RowDefinition { Height = i == 2 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        void Put(FrameworkElement e, int row) { Grid.SetRow(e, row); root.Children.Add(e); }
+        Put(head, 0);
+        Put(kind, 1);
+        var body = new StackPanel { Spacing = 10 };
+        body.Children.Add(page);
+        if (nameWell is not null) body.Children.Add(nameWell);
+        Put(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 10, 0) }, 2);
+        Put(keys, 3);
         return Sheet(root, 580);
     }
 }

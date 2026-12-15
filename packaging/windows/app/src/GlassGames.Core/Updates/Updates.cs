@@ -155,7 +155,24 @@ public sealed class UpdateModel(IUpdateEngine engine, Action quit)
     public UpdateSettings? Settings { get; private set; }
     private string? _dismissed;
 
-    private void Set(UpdateState s, string message = "") { State = s; Message = message; Changed?.Invoke(); }
+    /// <summary>The release notes card under the banner is open (What's new). It closes with the offer: Not now, Update, a failure.</summary>
+    public bool NotesOpen { get; private set; }
+
+    private void Set(UpdateState s, string message = "")
+    {
+        State = s;
+        Message = message;
+        if (s != UpdateState.Available) NotesOpen = false;
+        Changed?.Invoke();
+    }
+
+    /// <summary>"What's new": shows the notes, or puts them away again.</summary>
+    public void ToggleNotes()
+    {
+        if (State != UpdateState.Available) return;
+        NotesOpen = !NotesOpen;
+        Changed?.Invoke();
+    }
 
     public async Task LoadSettingsAsync() { Settings = await engine.SettingsAsync(null, null); Changed?.Invoke(); }
 
@@ -218,6 +235,7 @@ public sealed class UpdateModel(IUpdateEngine engine, Action quit)
                 Version = "0.3.0";
                 Notes = "A faster studio start, sprite sheets that export with their frame timing, and a fix for co-devs who couldn't reopen the workspace after a restart.";
                 Set(UpdateState.Available);
+                NotesOpen = kind == "notes";
                 break;
             case "working": Set(UpdateState.Working, "Downloading and checking the update…"); break;
             case "failed": Set(UpdateState.Failed, "Couldn't update: GlassGames Setup isn't signed by Drycraf Inc."); break;

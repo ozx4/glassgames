@@ -5,9 +5,10 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
         <ResourceDictionary>
-            <ResourceDictionary.MergedDictionaries>
-                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
-            </ResourceDictionary.MergedDictionaries>
+            <!-- The stock control styles (XamlControlsResources) are merged in App.OnLaunched, not here: loaded from this file during
+                 InitializeComponent they threw E_UNEXPECTED (8000FFFF) on the Windows 10 build PC (19045, Windows App SDK 1.8), which
+                 left text boxes, dropdowns and switches square and crashed any progress ring or bar. test/windows_app_static.test.ts
+                 keeps it out of this file. -->
 
             <!-- GlassGames' one accent in Windows' own controls (switches, focus, selection): the mark's sage. -->
             <Color x:Key="SystemAccentColor">#FFA9C8BC</Color>

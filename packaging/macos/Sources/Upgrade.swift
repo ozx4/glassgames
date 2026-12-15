@@ -1035,7 +1035,7 @@ private struct PlanCard: View {
     }
     private var caption: String {
         switch plan {
-        case .engine: "For your studio, yours to keep."
+        case .engine: "The engine and the GlassGames Pack, yours to keep."
         case .monthly: "Includes the engine and every premium pack as they arrive."
         case .annual: "Billed $180 a year. Includes the engine and every premium pack as they arrive."
         }

@@ -29,6 +29,9 @@ internal sealed class PurchaseHost
     private int _webGen;
     private static string? s_live;
     private TextBox? _pasteBox;
+    private ScrollViewer? _scroll;
+    private double _offset;
+    private bool _toEnd;
 
     public PurchaseHost(UpgradeModel um)
     {
@@ -84,6 +87,7 @@ internal sealed class PurchaseHost
     {
         _shown = true;
         _stage = _um.Stage;
+        _toEnd = _um.ShowPaste;   // opened with the license box already out (a wrong key's panel): start where the box and its error are
         _root.Visibility = Visibility.Visible;
         _panel.Width = _panel.Height = double.NaN;
         _panel.Opacity = 1;
@@ -149,7 +153,8 @@ internal sealed class PurchaseHost
 
     private FrameworkElement ErrorLine()
     {
-        if (_um.Error is { } e) return Parts.Warn(e);
+        // "I have a license" open: its error sits under its own box (Disclosure), not down here out of sight.
+        if (_um.Error is { } e && !_um.ShowPaste) return Parts.Warn(e);
         if (_um.Hint is { } h) return G.Text(h, 11.5, G.Ink3, wrap: true);
         return new Border();
     }
@@ -161,7 +166,7 @@ internal sealed class PurchaseHost
         g.RowDefinitions.Add(new RowDefinition());
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var title = Title();
-        title.Margin = new Thickness(28, 26, 28, 0);
+        title.Margin = new Thickness(28, 26, 28, 10);
         g.Children.Add(title);
 
         var s = new StackPanel { Spacing = 14, Margin = new Thickness(28, 16, 28, 8) };
@@ -173,13 +178,31 @@ internal sealed class PurchaseHost
         {
             var i = G.Icon(glyph, 12, G.Sage);
             i.HorizontalAlignment = HorizontalAlignment.Center;
-            var t = G.Text(text, 12.5, G.Ink2);
+            var t = G.Text(text, 12.5, G.Ink2, wrap: true);
             t.Margin = new Thickness(10, 0, 0, 0);
             points.Children.Add(Parts.Cols("18 *", i, t));
         }
         s.Children.Add(points);
         s.Children.Add(Disclosure());
+        _offset = _scroll?.VerticalOffset ?? 0;
         var sv = new ScrollViewer { Content = s, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        _scroll = sv;
+        // A redraw keeps the place in the list; opening "I have a license" or a wrong key brings its box and its error into view.
+        // _toEnd stays up until a scroll has really been done: a redraw that comes first (the model changes twice on opening) must not lose it.
+        sv.Loaded += (_, _) =>
+        {
+            var tries = 0;
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            t.Tick += (_, _) =>
+            {
+                if (!_toEnd) { t.Stop(); sv.ChangeView(null, _offset, null, true); return; }
+                if (sv.ScrollableHeight <= 0 && ++tries < 8) return;
+                t.Stop();
+                _toEnd = false;
+                sv.ChangeView(null, sv.ScrollableHeight, null, true);
+            };
+            t.Start();
+        };
         Grid.SetRow(sv, 1);
         g.Children.Add(sv);
 
@@ -190,7 +213,7 @@ internal sealed class PurchaseHost
         cancel.HorizontalAlignment = HorizontalAlignment.Left;
         var go = G.Key("Continue to payment", _um.Proceed, G.KeyKind.Silver);
         go.HorizontalAlignment = HorizontalAlignment.Right;
-        foot.Children.Add(Parts.Cols("* *", cancel, go));
+        foot.Children.Add(Parts.Cols("auto * auto", cancel, new Border(), go));
         Grid.SetRow(foot, 2);
         g.Children.Add(foot);
         return g;
@@ -201,7 +224,7 @@ internal sealed class PurchaseHost
         var on = _um.Plan == plan;
         var (title, caption, price, unit) = plan switch
         {
-            Plan.Engine => ("GlassGames Engine", "For your studio, yours to keep.", "$5", "once"),
+            Plan.Engine => ("GlassGames Engine", "The engine and the GlassGames Pack, yours to keep.", "$5", "once"),
             Plan.Monthly => ("Membership, monthly", "Includes the engine and every premium pack as they arrive.", "$20", "a month"),
             _ => ("Membership, annual", "Billed $180 a year. Includes the engine and every premium pack as they arrive.", "$15", "a month"),
         };
@@ -230,7 +253,7 @@ internal sealed class PurchaseHost
         var chev = G.Icon(_um.ShowPaste ? "" : "", 10, G.Ink2);
         var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { chev, G.Text("I have a license", 12.5, G.Ink2) } };
         var s = new StackPanel();
-        s.Children.Add(G.Key(head, () => { _um.ShowPaste = !_um.ShowPaste; _um.Notify(); }, G.KeyKind.Quiet));
+        s.Children.Add(G.Key(head, () => { _um.ShowPaste = !_um.ShowPaste; _toEnd = _um.ShowPaste; _um.Notify(); }, G.KeyKind.Quiet));
         if (_um.ShowPaste)
         {
             _pasteBox = Parts.Field(_um.Paste, "gge1.… or ggm1.…", v => _um.Paste = v, mono: true, size: 12, fg: G.Sage, multiline: true);
@@ -239,10 +262,16 @@ internal sealed class PurchaseHost
             var well = G.Well(_pasteBox, 10, new Thickness(10));
             well.Margin = new Thickness(0, 10, 0, 0);
             s.Children.Add(well);
-            var unlock = G.Key("Unlock", () => _um.Unlock(_um.Paste), G.KeyKind.Graphite);
+            var unlock = G.Key("Unlock", () => { _toEnd = true; _um.Unlock(_um.Paste); }, G.KeyKind.Graphite);
             unlock.HorizontalAlignment = HorizontalAlignment.Left;
             unlock.Margin = new Thickness(0, 10, 0, 0);
             s.Children.Add(unlock);
+            if (_um.Error is { } err)
+            {
+                var w = Parts.Warn(err);
+                w.Margin = new Thickness(0, 10, 0, 0);
+                s.Children.Add(w);
+            }
         }
         return s;
     }

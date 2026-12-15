@@ -75,6 +75,22 @@ internal static class UpdateChecks
         await m5.SetAutoCheckAsync(false);
         T.Check(m5.Settings is { AutoCheck: false, AutoInstall: true }, "the two settings are written through ggd");
 
+        // What's new opens the notes card (it used to be a dialog, which a snapshot can't draw, and the "notes" demo state was the same picture as "available").
+        var mn = new UpdateModel(new Fake(info, held), () => quit++);
+        mn.Seed("available");
+        T.Check(mn.State == UpdateState.Available && !mn.NotesOpen && mn.Notes.Length > 0, "the available demo state has notes and shows the banner only");
+        var mn2 = new UpdateModel(new Fake(info, held), () => quit++);
+        mn2.Seed("notes");
+        T.Check(mn2.State == UpdateState.Available && mn2.NotesOpen && mn2.Notes.Length > 0 && mn2.Version == "0.3.0", "the notes demo state opens the notes card with the release's words");
+        mn2.ToggleNotes();
+        T.Check(!mn2.NotesOpen, "What's new again puts the notes away");
+        mn2.ToggleNotes();
+        mn2.NotNow();
+        T.Check(!mn2.NotesOpen && mn2.State == UpdateState.Idle, "Not now closes the notes with the offer");
+        var mn3 = new UpdateModel(new Fake(info, held), () => quit++);
+        mn3.ToggleNotes();
+        T.Check(!mn3.NotesOpen, "there is nothing to open the notes of before an update is offered");
+
         // The installer is ggd's: the app has no installer line of its own to get wrong, and the rollback marker keeps it from re-installing over a rollback.
         var root = Path.Combine(Path.GetTempPath(), "gg-rb-" + Guid.NewGuid().ToString("N"));
         T.Check(!UpdateInstaller.RolledBack(root), "no rollback marker: the app may refresh ggd");

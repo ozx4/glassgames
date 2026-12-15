@@ -32,9 +32,9 @@ internal sealed class EngineFoot(UpgradeModel um)
         Overlay?.Children.Clear();
         if (um.Unlocking is null) _unlockT0 = null; else _unlockT0 ??= DateTimeOffset.UtcNow;
         var s = new StackPanel { Spacing = 7 };
-        if (um.Member is not null) s.Children.Add(Badge("Member", false));
+        if (um.Member is not null) { s.Children.Add(Badge("Member", false)); RenewNote(s); }
         else if (um.Engine is not null) s.Children.Add(Badge("Engine", false));
-        else if (um.Ended is not null) s.Children.Add(Badge("Member", true));
+        else if (um.Ended is not null) { s.Children.Add(Badge("Member", true)); RenewNote(s); }
         else if (um.PillVisible)
         {
             s.Children.Add(Pill());
@@ -44,6 +44,18 @@ internal sealed class EngineFoot(UpgradeModel um)
             s.Children.Add(more);
         }
         return s;
+    }
+
+    /// <summary>
+    /// The one calm line about a membership that is renewing slowly, under its badge (the Mac's RenewNote). This is what the
+    /// "badge status popover" of the 0.3.0 snapshots (GG_POPOVER=1) turned into: neither app draws a popover for the badge any more.
+    /// </summary>
+    private void RenewNote(StackPanel s)
+    {
+        if (um.RenewalNote is not { } note) return;
+        var t = G.Text(note, 11, G.Ink3, wrap: true);
+        t.Margin = new Thickness(4, 0, 4, 0);
+        s.Children.Add(t);
     }
 
     // MARK: The pill
@@ -115,12 +127,12 @@ internal sealed class EngineFoot(UpgradeModel um)
             {
                 card.VerticalAlignment = VerticalAlignment.Bottom;
                 card.HorizontalAlignment = HorizontalAlignment.Left;
-                card.Margin = new Thickness(12, 0, 0, 90);
+                card.Margin = new Thickness(12, 0, 0, 92);
                 Overlay?.Children.Add(card);
             }
             else
             {
-                var fly = new Flyout { Content = card, Placement = FlyoutPlacementMode.Top, FlyoutPresenterStyle = PresenterStyle() };
+                var fly = new Flyout { Content = card, Placement = FlyoutPlacementMode.TopEdgeAlignedLeft, FlyoutPresenterStyle = PresenterStyle() };
                 fly.Closed += (_, _) => { if (um.PitchOpen) { um.PitchOpen = false; um.Notify(); } };
                 face.Loaded += (_, _) => fly.ShowAt(face);
             }
@@ -140,10 +152,14 @@ internal sealed class EngineFoot(UpgradeModel um)
 
     private static void AutomationProperties(DependencyObject d, string name) => Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(d, name);
 
+    internal const double PitchWidth = 230;
+
     private FrameworkElement PitchCard()
     {
         var never = new CheckBox { Content = "Never ask again", FontSize = 12, Foreground = G.Ink2, MinWidth = 0 };
-        var s = new StackPanel { Spacing = 10, Padding = new Thickness(16), Width = 270 };
+        // As wide as fits beside the content: its right edge stays inside the sidebar's reach (12 + 230 = 242, and the first
+        // card's key starts at 262), so it never covers a game card's "Open in studio".
+        var s = new StackPanel { Spacing = 10, Padding = new Thickness(16), Width = PitchWidth };
         s.Children.Add(G.TwoTone("GlassGames ", "Engine", 14));
         s.Children.Add(Parts.VStack(4, G.Text("A real game engine your coding agent drives, start to finish.", 12, G.Ink2, wrap: true), G.Text("With the GlassGames Pack. $5, once.", 12, G.Ink2, wrap: true)));
         var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 2, 0, 0) };

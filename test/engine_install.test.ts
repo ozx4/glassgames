@@ -873,7 +873,7 @@ test("only the store's own JSON says expired: an S3 or HTML 403, a 5xx or no net
     ["the store's JSON 403", () => new Response(JSON.stringify({ error: "license expired", fix: "open GlassGames to renew it" }), { status: 403 }), "expired"],
     ["an S3 AccessDenied 403", () => new Response(S3, { status: 403, headers: { "Content-Type": "application/xml" } }), "unavailable"],
     ["an HTML 403", () => new Response("<html><body>403 Forbidden</body></html>", { status: 403 }), "unavailable"],
-    ["a JSON 403 that isn't the expiry", () => new Response(JSON.stringify({ error: "purchase refunded or disputed" }), { status: 403 }), "unavailable"],
+    ["a store JSON 403 that isn't the expiry", () => new Response(JSON.stringify({ error: "purchase refunded or disputed" }), { status: 403 }), "invalid"],
     ["a 503", () => new Response("Service Unavailable", { status: 503 }), "unavailable"],
     ["an XML 401", () => new Response(S3, { status: 401 }), "unavailable"],
     ["network down", () => Promise.reject(new TypeError("fetch failed")), "unavailable"],
@@ -884,6 +884,10 @@ test("only the store's own JSON says expired: an S3 or HTML 403, a 5xx or no net
     fx.e.fetch = async () => answer();
     const s = await engineStatus(fx.e, { cfg: CFG });
     assert.equal(s.license, want, name);
+    if (want === "invalid" && name.includes("JSON")) {
+      assert.match(s.message!, /purchase refunded or disputed/, name);
+      assert.doesNotMatch(s.message!, /nothing is wrong|expired/i, name);
+    }
     if (want === "unavailable") {
       assert.match(s.message!, /couldn't reach the GlassGames store at http/i, name);
       assert.ok(s.message!.includes(CFG.base), name);

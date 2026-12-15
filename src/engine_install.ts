@@ -306,7 +306,7 @@ const unavailable = (base: string, why: string): StoreRefusal =>
   new StoreRefusal(`Couldn't reach the GlassGames store at ${base} to check your license (${why}). Nothing is wrong with the license; try again later. Nothing was installed.`, "unavailable");
 
 /**
- * Only the store's own JSON (`{"error": "..."}`) speaks for the license: 401 is invalid and 403 "license expired" is expired. An S3/CloudFront
+ * Only the store's own JSON (`{"error": "..."}`) speaks for the license: 401 is invalid, 403 "license expired" is expired and any other 403 reason (refunded, disputed, ended) is invalid. An S3/CloudFront
  * AccessDenied page, HTML, a 5xx or a body that doesn't parse is the store not answering (found live: the production store wasn't deployed
  * and its 403 read as an expired license).
  */
@@ -319,6 +319,7 @@ async function storeError(r: Response, base: string): Promise<never> {
   if (msg !== undefined) {
     if (r.status === 401) throw new StoreRefusal("The store doesn't accept this license (invalid). Nothing was installed.", "invalid");
     if (r.status === 403 && msg === "license expired") throw new StoreRefusal("This license has expired: open GlassGames to renew it (or run this with a newer license). Nothing was installed.", "expired");
+    if (r.status === 403) throw new StoreRefusal(`The store refused this license: ${msg.slice(0, 120)}. Nothing was installed.`, "invalid");
     if (r.status === 429) throw new Refused("The store says too many requests: wait a minute and try again.");
   }
   throw unavailable(base, `it answered ${r.status}${msg ? `: ${msg.slice(0, 120)}` : ""}`);

@@ -216,8 +216,12 @@ test("both installers end with \"Open when installed\": the studio opens once se
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed/);
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/, "ticked unless the person unticks it");
   assert.match(wxs, /<Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartApp" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" \/>/);
-  assert.match(wxs, /<CustomAction Id="StartApp"[^>]*ExeCommand="&quot;\[APPFOLDER\]GlassGames\.exe&quot;" \/>/, "Finish runs the app, not PowerShell");
+  assert.match(wxs, /<SetProperty Id="WixShellExecTarget" Value="\[APPFOLDER\]GlassGames\.exe" Sequence="ui" After="CostFinalize" \/>/, "Finish opens the app");
+  assert.match(wxs, /<CustomAction Id="StartApp" DllEntry="WixShellExec" BinaryRef="Wix4UtilCA_X64"/, "through ShellExecute: an exe custom action in Finish's DoAction fails with 1631 and starts nothing");
+  assert.ok(!/<CustomAction Id="StartApp"[^>]*ExeCommand/.test(wxs), "no ExeCommand custom action for Finish (proved on a real PC: it opened no window)");
   assert.ok(!/powershell/i.test(/<CustomAction Id="StartApp"[^>]*>/.exec(wxs)![0]), "no PowerShell in Finish");
+  const msiSh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
+  assert.match(msiSh, /-ext WixToolset\.UI\.wixext -ext WixToolset\.Util\.wixext/, "the MSI build loads the util extension WixShellExec comes from");
   assert.match(wxs, /<Shortcut Id="AppShortcut" Name="GlassGames" [^>]*Target="\[APPFOLDER\]GlassGames\.exe"[^>]*Icon="GlassGames\.ico"/, "the Start menu's GlassGames opens the app, with the GlassGames icon");
   const model = fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Model.swift"), "utf8");
   assert.match(model, /if !wasComplete, report\?\.complete == true \{[\s\S]*?finished\(\)/);

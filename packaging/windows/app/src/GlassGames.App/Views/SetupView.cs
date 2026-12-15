@@ -387,7 +387,7 @@ internal sealed class SetupView
         if (j?.NewWorkspace != true && j?.FromStudio is null)
         {
             rows.Children.Add(G.Divider(0.05));
-            var path = G.Text(Tilde(_m.A.CloneDir), 12, G.Sage, mono: true);
+            var path = G.Text(_m.A.CloneDir, 12, G.Sage, mono: true);
             path.TextTrimming = TextTrimming.CharacterEllipsis;
             path.VerticalAlignment = VerticalAlignment.Center;
             var choose = G.Key("Choose…", async () =>
@@ -401,12 +401,6 @@ internal sealed class SetupView
             rows.Children.Add(row);
         }
         return G.Raised(rows, 14);
-    }
-
-    private static string Tilde(string p)
-    {
-        var h = GgEnv.Home;
-        return p.StartsWith(h, StringComparison.OrdinalIgnoreCase) ? "~" + p[h.Length..] : p;
     }
 
     private static FrameworkElement Row(string label, string? value, bool ok, string missing, bool optional = false)

@@ -109,6 +109,7 @@ if (-not (Test-Path $wix)) {
 }
 # The wizard's extension lives in the user's WiX cache, which a cleanup can empty: put it back when it's gone.
 if (-not ((& $wix extension list -g 2>$null) -match 'WixToolset\.UI\.wixext 5\.0\.2')) { & $wix extension add -g WixToolset.UI.wixext/5.0.2 | Out-Null }
+if (-not ((& $wix extension list -g 2>$null) -match 'WixToolset\.Util\.wixext 5\.0\.2')) { & $wix extension add -g WixToolset.Util.wixext/5.0.2 | Out-Null }
 
 # The app: its source arrives as a tar (macOS's tar can't write to a Windows folder), and is published self-contained.
 New-Item -ItemType Directory -Force -Path appsrc | Out-Null
@@ -130,7 +131,7 @@ $files = Get-ChildItem app -Recurse -File
 "published $($files.Count) files, $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB)) MB; GlassGames.exe $((Get-Item app\GlassGames.exe).VersionInfo.FileVersion)"
 
 "== wix build"
-& $wix build -arch x64 -d "Version=$Version" -ext WixToolset.UI.wixext -o ggd-win-x64.msi glassgames.wxs
+& $wix build -arch x64 -d "Version=$Version" -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -o ggd-win-x64.msi glassgames.wxs
 if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
 "built ggd-win-x64.msi, $((Get-Item ggd-win-x64.msi).Length) bytes"
 EOF

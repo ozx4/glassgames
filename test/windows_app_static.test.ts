@@ -74,3 +74,9 @@ test("windows: a panel is never taller than the window, and its body scrolls wit
   assert.ok(/PanelMaxHeight\(/.test(games) && /dim\.SizeChanged/.test(games), "panels take their maximum height from the pane");
   assert.ok(!/MaxHeight = mm\.AddKind/.test(games), "the Add a game body has no fixed height of its own");
 });
+
+test("windows: the join page's Clone into shows the real folder, not a ~ the person can't read", () => {
+  const src = read(`${app}/Views/SetupView.cs`);
+  assert.ok(/G\.Text\(_m\.A\.CloneDir,/.test(src), "the row shows CloneDir as it is");
+  assert.ok(!/Tilde\(/.test(src), "no ~ shortening of a path");
+});

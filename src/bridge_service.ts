@@ -399,18 +399,56 @@ export function restart(o: { home?: string; exec?: Exec; platform?: NodeJS.Platf
   return "restarted";
 }
 
-export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {}): void {
+/**
+ * PowerShell that ends the bridge processes a task started from `program`: the processes whose executable is exactly that
+ * file and whose command line says bridge-serve (ending a task leaves the program it started running), never `self` (the
+ * ggd doing the uninstall) and never another ggd, a person's own in a terminal or another folder. The path is the task's
+ * own, quoted for a single-quoted PowerShell string.
+ */
+export const stopScript = (program: string, self: number): string =>
+  `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne ${Math.trunc(self)} -and $_.ExecutablePath -eq '${program.replace(/'/g, "''")}' -and $_.CommandLine -match 'bridge-serve' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+
+/** The ggd the Windows task launches, from its registered action (`--headless "C:\...\ggd.exe" bridge-serve ...`). */
+function taskProgram(exec: Exec, env?: NodeJS.ProcessEnv): string | undefined {
+  const a = registeredAction(exec, env);
+  const m = a && /^--headless ("([^"]+)"|\S+)/.exec(a.args);
+  return m ? (m[2] ?? m[1]) : undefined;
+}
+
+/**
+ * Remove the service. `ifMine` (the MSI's uninstall, `ggd bridge uninstall --if-mine`) is for a ggd that is only one of
+ * possibly several installs: on Windows it ends and deletes the task only when the task runs this very ggd (`self`).
+ * When the task belongs to another ggd, or is gone or can't be read, it leaves the task alone and returns "not mine",
+ * but still ends a bridge left running from this very file (it is about to be removed, and it would hold it open).
+ */
+export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; ifMine?: boolean; self?: string; pid?: number } = {}): "removed" | "not mine" {
   const exec = o.exec ?? run;
   if ((o.platform ?? process.platform) === "win32") {
-    for (const args of [["/End", "/TN", TASK], ["/Delete", "/TN", TASK, "/F"]]) {
+    let program: string | undefined;
+    if (o.ifMine) {
+      program = taskProgram(exec, o.env);
+      const same = (a: string, b: string) => path.win32.normalize(a).toLowerCase() === path.win32.normalize(b).toLowerCase();
+      const self = o.self ?? process.execPath;
+      if (!program || !same(program, self)) {
+        try {
+          exec(powershellExe(o.env), psArgs(stopScript(self, o.pid ?? process.pid)));
+        } catch {
+          // None running.
+        }
+        return "not mine";
+      }
+    }
+    const del = [["/End", "/TN", TASK], ...(program ? [null] : []), ["/Delete", "/TN", TASK, "/F"]];
+    for (const args of del) {
       try {
-        exec(winTool("schtasks.exe", o.env), args);
+        if (args) exec(winTool("schtasks.exe", o.env), args);
+        else exec(powershellExe(o.env), psArgs(stopScript(program!, o.pid ?? process.pid)));
       } catch {
         // Not installed, or not running.
       }
     }
     fs.rmSync(taskFile(o.home), { force: true });
-    return;
+    return "removed";
   }
   if ((o.platform ?? process.platform) === "linux") {
     try {
@@ -424,7 +462,7 @@ export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Pla
     } catch {
       // No user manager to tell (a plain container): the file is gone.
     }
-    return;
+    return "removed";
   }
   try {
     exec("launchctl", ["bootout", `gui/${process.getuid!()}/${LABEL}`]);
@@ -432,6 +470,7 @@ export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Pla
     // Not loaded.
   }
   fs.rmSync(plistPath(o.home), { force: true });
+  return "removed";
 }
 
 /** What the service manager and the bridge's own port say. */

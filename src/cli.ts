@@ -86,7 +86,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline", "if-mine"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -452,8 +452,7 @@ export async function main(argv: string[]): Promise<number> {
       if (cfg.github && packaged) console.log(`For docker compose: export HUB_MIRROR=${svc.mirrorRoot()}`);
       await new Promise((r) => setTimeout(r, 1500));
     } else if (sub === "uninstall") {
-      svc.uninstall();
-      console.log("Removed the bridge service.");
+      console.log(svc.uninstall({ ifMine: "if-mine" in opt }) === "removed" ? "Removed the bridge service." : "The bridge task isn't this ggd's: left it alone (and ended any bridge still running from this ggd).");
       return 0;
     } else if (sub === "restart") {
       // --if-idle (what the apps' updates use): only when nobody is in a studio hosted here, and when that can be told.

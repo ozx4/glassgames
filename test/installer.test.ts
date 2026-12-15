@@ -211,13 +211,32 @@ test("the Windows download is a GlassGames Setup .exe with the GlassGames icon a
   assert.match(art, /"splash\.bmp"/);
 });
 
+test("windows: removing GlassGames stops only this install's bridge, on removal only, never by image name", () => {
+  const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
+  for (const [, body] of wxs.matchAll(/<!--([\s\S]*?)-->/g)) assert.ok(!body.includes("--"), "an XML comment can't contain two dashes (wix build fails): " + body.slice(0, 60));
+  const code = wxs.replace(/<!--[\s\S]*?-->/g, "");
+  assert.ok(!/\/IM\b|taskkill|schtasks/i.test(code), "nothing in the installer kills by image name or touches the task itself");
+  const cmd = /<SetProperty Id="WixQuietExecCmdLine" Value="([^"]*)"/.exec(code)?.[1] ?? "";
+  assert.equal(cmd, "&quot;[INSTALLFOLDER]ggd.exe&quot; bridge uninstall --if-mine", "ggd's own, scoped uninstall of the ggd being removed");
+  assert.match(code, /<SetProperty Id="WixQuietExecCmdLine"[^>]*Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/);
+  assert.match(code, /<CustomAction Id="StopBridge" DllEntry="WixQuietExec" BinaryRef="Wix4UtilCA_X64"/, "no console window");
+  const exec = /<InstallExecuteSequence>([\s\S]*?)<\/InstallExecuteSequence>/.exec(code)?.[1] ?? "";
+  assert.match(exec, /<Custom Action="StopBridge" Before="InstallValidate" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" \/>/, "removal only, never an upgrade");
+  assert.ok(!/StopBridge/.test(/<InstallUISequence>[\s\S]*?<\/InstallUISequence>/.exec(code)?.[0] ?? ""), "absent from the UI sequence");
+  assert.match(code, /<CustomAction Id="StartApp"[^>]*Impersonate="yes"/, "Finish starts the app as the person");
+});
+
 test("both installers end with \"Open when installed\": the studio opens once setup is done", () => {
   const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed/);
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/, "ticked unless the person unticks it");
   assert.match(wxs, /<Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartApp" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" \/>/);
-  assert.match(wxs, /<CustomAction Id="StartApp"[^>]*ExeCommand="&quot;\[APPFOLDER\]GlassGames\.exe&quot;" \/>/, "Finish runs the app, not PowerShell");
+  assert.match(wxs, /<SetProperty Id="WixShellExecTarget" Value="\[APPFOLDER\]GlassGames\.exe" Sequence="ui" After="CostFinalize" \/>/, "Finish opens the app");
+  assert.match(wxs, /<CustomAction Id="StartApp" DllEntry="WixShellExec" BinaryRef="Wix4UtilCA_X64"/, "through ShellExecute: an exe custom action in Finish's DoAction fails with 1631 and starts nothing");
+  assert.ok(!/<CustomAction Id="StartApp"[^>]*ExeCommand/.test(wxs), "no ExeCommand custom action for Finish (proved on a real PC: it opened no window)");
   assert.ok(!/powershell/i.test(/<CustomAction Id="StartApp"[^>]*>/.exec(wxs)![0]), "no PowerShell in Finish");
+  const msiSh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
+  assert.match(msiSh, /-ext WixToolset\.UI\.wixext -ext WixToolset\.Util\.wixext/, "the MSI build loads the util extension WixShellExec comes from");
   assert.match(wxs, /<Shortcut Id="AppShortcut" Name="GlassGames" [^>]*Target="\[APPFOLDER\]GlassGames\.exe"[^>]*Icon="GlassGames\.ico"/, "the Start menu's GlassGames opens the app, with the GlassGames icon");
   const model = fs.readFileSync(path.join(PACKAGING, "macos", "Sources", "Model.swift"), "utf8");
   assert.match(model, /if !wasComplete, report\?\.complete == true \{[\s\S]*?finished\(\)/);

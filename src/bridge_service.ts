@@ -417,9 +417,9 @@ function taskProgram(exec: Exec, env?: NodeJS.ProcessEnv): string | undefined {
 
 /**
  * Remove the service. `ifMine` (the MSI's uninstall, `ggd bridge uninstall --if-mine`) is for a ggd that is only one of
- * possibly several installs: on Windows it acts only when the task runs this very ggd (`self`), ends just the bridge
- * that task started, and returns "not mine" and leaves everything alone when the task belongs to another ggd or can't
- * be read.
+ * possibly several installs: on Windows it ends and deletes the task only when the task runs this very ggd (`self`).
+ * When the task belongs to another ggd, or is gone or can't be read, it leaves the task alone and returns "not mine",
+ * but still ends a bridge left running from this very file (it is about to be removed, and it would hold it open).
  */
 export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; ifMine?: boolean; self?: string; pid?: number } = {}): "removed" | "not mine" {
   const exec = o.exec ?? run;
@@ -428,7 +428,15 @@ export function uninstall(o: { home?: string; exec?: Exec; platform?: NodeJS.Pla
     if (o.ifMine) {
       program = taskProgram(exec, o.env);
       const same = (a: string, b: string) => path.win32.normalize(a).toLowerCase() === path.win32.normalize(b).toLowerCase();
-      if (!program || !same(program, o.self ?? process.execPath)) return "not mine";
+      const self = o.self ?? process.execPath;
+      if (!program || !same(program, self)) {
+        try {
+          exec(powershellExe(o.env), psArgs(stopScript(self, o.pid ?? process.pid)));
+        } catch {
+          // None running.
+        }
+        return "not mine";
+      }
     }
     const del = [["/End", "/TN", TASK], ...(program ? [null] : []), ["/Delete", "/TN", TASK, "/F"]];
     for (const args of del) {

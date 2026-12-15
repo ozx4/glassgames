@@ -914,7 +914,7 @@ test("the Windows task: install writes UTF-16 XML and registers it at limited ri
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-test("ggd bridge uninstall --if-mine (the MSI's): ends only the bridge this ggd's task started, and leaves another ggd's task alone", async () => {
+test("ggd bridge uninstall --if-mine (the MSI's): ends only this ggd's bridge, and deletes the task only when it runs this ggd", async () => {
   const svc = await import("../src/bridge_service.ts");
   const env = { USERNAME: "me", USERDOMAIN: "PC1", SystemRoot: "C:\\Windows" };
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-mine-"));
@@ -930,10 +930,16 @@ test("ggd bridge uninstall --if-mine (the MSI's): ends only the bridge this ggd'
     const r = svc.uninstall({ home, exec, platform: "win32", env, ifMine: true, self: mine, pid: 4242 });
     return { r, calls };
   };
-  const other = run(task("D:\\tools\\ggd\\ggd.exe"));
-  assert.equal(other.r, "not mine");
-  assert.ok(!other.calls.some((c) => /schtasks/.test(c[0]) || c.some((x) => /Stop-Process/.test(x))), "no task change, no process stopped");
-  assert.equal(run(undefined).r, "not mine", "no readable task: nothing to do");
+  // Another ggd's task, or none, or one that can't be read: the task is left alone, and the only stop is of bridges
+  // running from this very ggd (never the other ggd's).
+  for (const [label, registered] of [["another ggd's task", task("D:\\tools\\ggd\\ggd.exe")], ["no task", undefined]] as const) {
+    const other = run(registered);
+    assert.equal(other.r, "not mine", label);
+    assert.ok(!other.calls.some((c) => /schtasks/.test(c[0])), `${label}: no task change`);
+    const stops = other.calls.filter((c) => /Stop-Process/.test(c.at(-1)!)).map((c) => c.at(-1)!);
+    assert.equal(stops.length, 1, `${label}: one stop`);
+    assert.ok(stops[0].includes(`$_.ExecutablePath -eq '${mine}'`) && stops[0].includes("-ne 4242") && !stops[0].includes("D:\\tools"), `${label}: ${stops[0]}`);
+  }
   const ok = run(task(mine.toUpperCase()));
   assert.equal(ok.r, "removed");
   const steps = ok.calls.map((c) => (/schtasks/.test(c[0]) ? c[1] : /Stop-Process/.test(c.at(-1)!) ? "stop" : "read"));
@@ -942,6 +948,8 @@ test("ggd bridge uninstall --if-mine (the MSI's): ends only the bridge this ggd'
   assert.ok(stop.includes(`$_.ExecutablePath -eq '${mine.toUpperCase()}'`) && stop.includes("-ne 4242") && stop.includes("bridge-serve"), stop);
   assert.ok(!/\bName\b|\/IM|taskkill/i.test(stop), "by full path and command line, never by name");
   assert.ok(svc.stopScript("C:\\it's\\ggd.exe", 1).includes("'C:\\it''s\\ggd.exe'"), "a quote in the path can't break out");
+  const { parseArgs } = await import("../src/cli.ts");
+  assert.deepEqual(parseArgs(["bridge", "uninstall", "--if-mine", "extra"]), { pos: ["bridge", "uninstall", "extra"], opt: { "if-mine": true } }, "--if-mine is a flag: it never takes the next word");
   fs.rmSync(home, { recursive: true, force: true });
 });
 

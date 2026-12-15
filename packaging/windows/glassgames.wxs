@@ -138,7 +138,8 @@
 
     <!-- Removing GlassGames removes the hosting bridge that THIS install's ggd runs: `ggd bridge uninstall` with its if-mine flag ends the
          "GlassGames Bridge" task and the one bridge process it started, and deletes the task, but only when the task's program
-         is this very ggd.exe (src/bridge_service.ts: uninstall). It never kills by name: a person's own ggd (a terminal, a
+         is this very ggd.exe (src/bridge_service.ts: uninstall). When the task is another ggd's, or gone, it is left alone and
+         only a bridge-serve running from this very ggd.exe is ended. It never kills by name: a person's own ggd (a terminal, a
          studio mid-session, another folder, another user) is not touched. Without it the bridge held ggd.exe ("Files in use:
          Node.js JavaScript Runtime", proved on a real PC) and the task failed every five minutes once ggd.exe was gone.
          Any removal (Apps & features sets REMOVE=ALL, the setup's own wizard REMOVE=Main), never an upgrade, which keeps it.

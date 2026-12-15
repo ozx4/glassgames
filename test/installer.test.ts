@@ -139,10 +139,17 @@ test("on Linux a missing shared library (libatomic on a minimal image) is named,
   try {
     const prefix = path.join(root, "prefix");
     const o = await install(["--prefix", prefix, "--pubkey", k.pub], { GGD_INSTALL_BASE: srv.base, PATH: `${fakes}:${process.env.PATH ?? "/usr/bin:/bin"}` });
-    assert.equal(o.code, 0, o.text);
+    // installed, but it can't run: a script must not carry on as if it worked
+    assert.equal(o.code, 1, o.text);
     assert.match(o.text, /lacks the shared library libatomic\.so\.1/);
     assert.match(o.text, /apt-get install libatomic1/);
     assert.ok(fs.existsSync(path.join(prefix, "bin", "ggd")));
+    // found in review: glibc's ldd also prints "version `GLIBC_x' not found" lines; that is a too-old C library, not libatomic
+    fs.writeFileSync(path.join(fakes, "ldd"), "#!/bin/sh\necho \"./ggd: /lib/x86_64-linux-gnu/libc.so.6: version \\`GLIBC_2.34' not found (required by ./ggd)\"\n", { mode: 0o755 });
+    const old = await install(["--prefix", path.join(root, "prefix2"), "--pubkey", k.pub], { GGD_INSTALL_BASE: srv.base, PATH: `${fakes}:${process.env.PATH ?? "/usr/bin:/bin"}` });
+    assert.equal(old.code, 1, old.text);
+    assert.match(old.text, /glibc\) is too old; ggd needs GLIBC_2\.34/);
+    assert.ok(!/libatomic|lacks the shared library/.test(old.text), old.text);
   } finally {
     srv.close();
   }

@@ -70,8 +70,8 @@ publishing the app and WiX (`GlassGames.exe`, `GlassGames.dll`, `GlassGames.Core
 the app stops the build), then checks on Windows that every program file in the app, and `ggd.exe`, has a valid signature:
 Windows 11's Smart App Control blocks unsigned apps. It installs per user with no administrator prompt, into `%LOCALAPPDATA%\Programs\ggd` (where
 `install.ps1` puts ggd), adds that folder to the user's PATH and GlassGames to the Start menu (`ggd open`), and its last
-page has "Open when installed", ticked: Finish runs `ggd open`, which joins a studio the first time (Windows joins; hosting
-needs a Mac or Linux computer) and then opens it.
+page has "Open when installed", ticked: Finish runs `ggd open`, which sets up the first time (it asks whether to host a
+studio or join one) and then opens it.
 Uninstalling (Settings, Apps) takes all of it away. Its wizard pictures, icon and license page are drawn by
 `packaging/windows/render-art.swift` from the mark and `LICENSE`.
 

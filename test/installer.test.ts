@@ -515,3 +515,16 @@ test("release.json is summed with the binaries, and what the updaters read from 
   assert.deepEqual(r, { version: "0.3.0", tag: "v0.3.0", notes: "Faster.", notesUrl: "https://github.com/ozx4/glassgames/releases/tag/v0.3.0" });
   assert.equal(compareVersions(r.version, "0.2.8"), 1);
 });
+
+// Windows has hosted since 0.3.0 (setup's canHost includes win32), but the README, the packaging notes and install.ps1
+// went on saying Windows can only join (found 2026-12-15, after it had been noted once already).
+test("the docs don't say Windows can't host while setup lets a Windows PC host", () => {
+  const setup = fs.readFileSync(path.join(import.meta.dirname, "..", "src", "setup.ts"), "utf8");
+  assert.match(setup, /const canHost = [^;]*d\.platform === "win32"/, "setup lets Windows host");
+  const root = path.join(import.meta.dirname, "..");
+  const files = ["README.md", "packaging/README.md", "packaging/install.ps1", ...fs.readdirSync(path.join(root, "docs")).filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
+  for (const f of files) {
+    const text = fs.readFileSync(path.join(root, f), "utf8").replace(/\s+/g, " ");
+    assert.ok(!/Windows[^.]{0,40}(can'?t|cannot|can not) host|join,? but can'?t host|hosting needs a Mac or Linux/i.test(text), `${f} says Windows can't host`);
+  }
+});

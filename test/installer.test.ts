@@ -357,6 +357,44 @@ test("the setup installs Microsoft's WebView2 bootstrapper first when the runtim
   assert.match(sh, /Get-AuthenticodeSignature[\s\S]*O=Microsoft Corporation/, "and Windows must trust it as Microsoft's");
 });
 
+// Found live (2026-12-15): the 0.3.0 MSI carried GlassGames.exe, GlassGames.dll and GlassGames.Core.dll unsigned, which
+// Windows 11's Smart App Control blocks. The MSI build signs the app's own files between publish and WiX, and a signed
+// build refuses to run WiX while any program file in the app, or ggd.exe, lacks a valid signature.
+test("windows: the MSI build signs the app's own files before WiX, and a signed build carries nothing unsigned", () => {
+  const sh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
+  assert.match(sh, /--apply\|--paid-ok\) sign\+=\("\$1"\)/, "build-msi.sh takes --apply --paid-ok, as build-setup.sh does");
+  assert.match(sh, /on_host -Step publish [\s\S]*?unsigned\.txt[\s\S]*?sign_app &&[\s\S]*?on_host -Step wix /, "publish, then sign, then WiX");
+  const fn = /^sign_app\(\) \{[\s\S]*?^\}/m.exec(sh)?.[0] ?? "";
+  assert.match(fn, /"\$root\/packaging\/sign-windows\.sh" \$\{sign\[@\]\+"\$\{sign\[@\]\}"\} "\$\{files\[@\]\}"/, "the signing goes through sign-windows.sh (its cut-release and --paid-ok rules)");
+  assert.ok(fn.indexOf("sign-windows.sh") < fn.lastIndexOf("scp -q -o BatchMode=yes \"$work/sign/$n\" \"$host:$remote/app/$n\""), "the signed files go back before WiX");
+  // The host names every program file with no signature at all; only ours are signed, anything else stops the build.
+  assert.match(sh, /Get-ChildItem app -Recurse -File -Include \*\.exe, \*\.dll/);
+  assert.match(sh, /Where-Object Status -eq 'NotSigned'[\s\S]*?unsigned\.txt/);
+  const ours = /\[\[ "\$n" =~ (\S+) \]\]/.exec(fn)?.[1] ?? "";
+  assert.ok(ours, "the name check");
+  const matches = (name: string) => spawnSync("bash", ["-c", `[[ "$1" =~ ${ours} ]]`, "_", name]).status === 0;
+  for (const n of ["GlassGames.exe", "GlassGames.dll", "GlassGames.Core.dll"]) assert.ok(matches(n), `${n} is ours`);
+  for (const n of ["Microsoft.UI.Xaml.dll", "WebView2Loader.dll", "x\\GlassGames.dll", "GlassGames.exe.config", "NotGlassGames.dll"]) assert.ok(!matches(n), `${n} isn't ours`);
+  assert.match(fn, /isn't ours to sign/);
+  // --apply makes it a signed build, and a signed build's WiX step refuses anything Windows doesn't accept as signed.
+  assert.match(sh, /\[\[ " \$\{sign\[\*\]:-\} " == \*" --apply "\* \]\]; then signed=1/);
+  assert.match(sh, /on_host -Step wix -Version "\$version" \$\(\[ "\$signed" = 0 \] \|\| echo -Signed\)/);
+  const wix = sh.slice(sh.indexOf("if ($Signed) {"), sh.indexOf("& $wix build"));
+  assert.match(wix, /Programs \| Where-Object Status -ne 'Valid'/);
+  assert.match(wix, /Get-AuthenticodeSignature ggd\.exe/);
+  assert.match(wix, /throw "a signed build carries program files/);
+  assert.ok(sh.indexOf("if ($Signed) {") > sh.indexOf("if ($Step -eq 'publish') {") && sh.indexOf("if ($Signed) {") < sh.indexOf("& $wix build"), "checked before WiX runs");
+  // The flags parse: with them and no key, the build stops at the key, not at its usage line.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-wintest-"));
+  const exe = path.join(dir, "ggd.exe");
+  fs.writeFileSync(exe, "MZ");
+  const r = spawnSync("bash", [path.join(PACKAGING, "windows", "build-msi.sh"), "--exe", exe, "--apply", "--paid-ok"], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, GGD_WIN_BUILD_HOST: "no-such-host.invalid" }, encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /a build needs the store's public key/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.match(fs.readFileSync(path.join(PACKAGING, "README.md"), "utf8"), /A Windows release is seven eSigner signatures:\nggd\.exe, the app's three files, the MSI, the setup's engine and the setup/);
+});
+
 test("the Windows build bakes the license key and refuses to run without it, in test builds and releases", () => {
   const sh = fs.readFileSync(path.join(PACKAGING, "windows", "build-msi.sh"), "utf8");
   assert.match(sh, /\[\[ "\$key" =~ \^\[A-Za-z0-9_-\]\{42\}\[AEIMQUYcgkosw048\]\$ \]\] \|\| \{ echo "error: a build needs the store's public key/);

@@ -14,6 +14,7 @@ import {
   recordBlocks,
   recordDir,
   removeWindowRecord,
+  rexPaneKind,
   rexWindowOf,
   saveWindowRecord,
   startWindowGuard,
@@ -72,6 +73,7 @@ test("a sweep runs only in the pane the record names first, and closes the rest 
   const asked: string[] = [];
   const deps: GuardDeps = {
     window: async (mux, bin, pane) => (asked.push(`${mux} ${bin ?? "-"} ${pane}`), mux === "rex" ? rexWindowOf(REX_LS, pane) : tmuxWindowOf("%1\n%2\n%7\n")),
+    kind: async () => "program",
     close: async (mux, _bin, pane) => void closed.push(`${mux} ${pane}`),
   };
   const rec: WindowRecord = { mux: "rex", bin: "/opt/rex", blocks: [B(1), B(2)] };
@@ -100,6 +102,7 @@ test("tmux: after a close the layout is put back, the last one seen clean, else 
   const restored: string[] = [];
   const deps: GuardDeps = {
     window: async () => tmuxWindowOf(panes),
+    kind: async () => "program",
     close: async (_m, _b, pane) => void (panes = panes.replace(`${pane}\n`, "")),
     layout: async () => layoutNow,
     restore: async (_m, _b, pane, layout) => void restored.push(`${pane} ${layout}`),
@@ -124,7 +127,7 @@ test("tmux: after a close the layout is put back, the last one seen clean, else 
   assert.equal(restored.length, 2);
   // without a layout to go back to (Rex, or an older record) the close alone happens
   panes = "%1\n%2\n%8\n";
-  const bare: GuardDeps = { window: deps.window, close: deps.close };
+  const bare: GuardDeps = { window: deps.window, kind: deps.kind, close: deps.close };
   const m2 = {};
   await sweepWindow({ mux: "tmux", blocks: ["%1", "%2"] }, "%1", bare, m2);
   assert.deepEqual((await sweepWindow({ mux: "tmux", blocks: ["%1", "%2"] }, "%1", bare, m2)).map((b) => b.id), ["%8"]);
@@ -152,7 +155,7 @@ test("a pane the studio opens is the game's: noted as it opens, kept by the guar
   // the race the two sightings cover: the studio's editor pane is in the window one sweep before it is noted
   let window: WindowBlock[] = [{ id: B(1), tiled: true }, { id: B(2), tiled: true }, { id: B(500), label: "player.ts", tiled: true }];
   const closed: string[] = [];
-  const deps: GuardDeps = { window: async () => window, close: async (_m, _b, p) => void closed.push(p) };
+  const deps: GuardDeps = { window: async () => window, kind: async () => "program", close: async (_m, _b, p) => void closed.push(p) };
   const mem = {};
   await sweepWindow(liveRecord(id, settings), B(1), deps, mem);
   noteOpenedPane(B(500), settings);
@@ -273,6 +276,7 @@ test("the guard sweeps once the record is there, on every tick, and stops when t
   const closed: string[] = [];
   const deps: GuardDeps = {
     window: async () => window,
+    kind: async () => "program",
     close: async (_m, _b, pane) => {
       closed.push(pane);
       window = window.filter((b) => b.id !== pane);
@@ -295,4 +299,105 @@ test("the guard sweeps once the record is there, on every tick, and stops when t
   window = [...window, { id: B(5), tiled: true }];
   await wait(30);
   assert.deepEqual(closed, [B(3), B(4)], "stopped");
+});
+
+// ---------- the person's own panes ----------
+
+/** `rex block call process` as Rex answers it (real shapes, trimmed): a shell the person opened, and a sidecar's program. */
+const PROC_SHELL = JSON.stringify({
+  last_exit: null,
+  child: { pid: 70441, user_id: 0, user: "root", name: "login", path: "/usr/bin/login" },
+  foreground: { pid: 7562, user_id: 501, user: "me", name: "2.1.341", path: "/Users/me/.local/share/claude/versions/2.1.341", argv0: "claude", cwd: "/work" },
+  ancestors: [
+    { pid: 70442, user_id: 501, user: "me", name: "zsh", path: "/bin/zsh", invoked_path: "/bin/zsh", argv0: "-zsh", cwd: "/work" },
+    { pid: 70441, user_id: 0, user: "root", name: "login", path: "/usr/bin/login" },
+  ],
+  home: "/Users/me",
+});
+const PROC_IDLE_SHELL = JSON.stringify({ last_exit: null, child: { pid: 5, name: "login", path: "/usr/bin/login" }, foreground: { pid: 6, name: "zsh", argv0: "-zsh", path: "/bin/zsh" }, ancestors: [], home: "/Users/me" });
+const PROC_SIDECAR = JSON.stringify({
+  last_exit: null,
+  child: { pid: 91000, user_id: 501, user: "me", name: "node", path: "/opt/homebrew/bin/node", argv0: "node", cwd: "/work" },
+  foreground: { pid: 91000, user_id: 501, user: "me", name: "node", path: "/opt/homebrew/bin/node", argv0: "node", cwd: "/work" },
+  ancestors: [],
+  home: "/Users/me",
+});
+
+test("rex's process answer tells the person's shell from a program another tool started, and anything else is unknown", () => {
+  assert.equal(rexPaneKind(PROC_SHELL), "shell", "login child, zsh ancestor, claude in the foreground");
+  assert.equal(rexPaneKind(PROC_IDLE_SHELL), "shell");
+  assert.equal(rexPaneKind(JSON.stringify({ child: { name: "login", path: "/usr/bin/login" }, foreground: null, ancestors: [] })), "shell", "login alone is still a prompt being opened");
+  for (const sh of ["bash", "fish", "sh", "pwsh", "nu"]) assert.equal(rexPaneKind(JSON.stringify({ child: { name: "login" }, ancestors: [{ name: sh }] })), "shell", sh);
+  assert.equal(rexPaneKind(PROC_SIDECAR), "program");
+  assert.equal(rexPaneKind(JSON.stringify({ child: { name: "glasswitness", argv0: "glasswitness" }, foreground: { name: "glasswitness" }, ancestors: [] })), "program");
+  for (const bad of ["", "not json", "null", "[]", "{}", JSON.stringify({ child: null }), JSON.stringify({ child: { pid: 1 } }), JSON.stringify({ child: "login" }), JSON.stringify({ error: "no such block" })])
+    assert.equal(rexPaneKind(bad), undefined, bad);
+});
+
+test("tmux: a pane split by hand (empty or shell start command) is the person's; one started with a program is not", () => {
+  const out = ["%1\t\tzsh", "%2\t\tnode", "%3\t\"node /x/panel.js\"\tnode", "%4\tzsh\tzsh", "%5\t-bash\tvim", "%6\t/opt/bin/glasswitness panel\tglasswitness", "%7"].join("\n");
+  assert.deepEqual(
+    tmuxWindowOf(out).map((b) => [b.id, b.kind]),
+    [["%1", "shell"], ["%2", "shell"], ["%3", "program"], ["%4", "shell"], ["%5", "shell"], ["%6", "program"], ["%7", undefined]],
+  );
+});
+
+test("the person's own command prompt is kept, sweep after sweep; a sidecar program goes after two; a pane that can't be read stays", async () => {
+  const rec: WindowRecord = { mux: "rex", blocks: [B(1), B(2)] };
+  const window: WindowBlock[] = [
+    { id: B(1), tiled: true },
+    { id: B(2), tiled: true },
+    { id: B(3), label: "shell", tiled: true }, // the person's prompt
+    { id: B(4), label: "sidecar", tiled: true }, // another tool's program
+    { id: B(5), tiled: true }, // the process call fails
+    { id: B(6), tiled: true }, // the process call times out
+    { id: B(7), tiled: true }, // an answer that isn't the process shape
+  ];
+  const answers: Record<string, string | undefined> = { [B(3)]: PROC_SHELL, [B(4)]: PROC_SIDECAR, [B(5)]: undefined, [B(6)]: undefined, [B(7)]: '{"error":"x"}' };
+  const asked: string[] = [];
+  const closed: string[] = [];
+  const deps: GuardDeps = {
+    window: async () => window,
+    kind: async (_m, _b, pane) => {
+      asked.push(pane);
+      const a = answers[pane];
+      return a === undefined ? undefined : rexPaneKind(a);
+    },
+    close: async (_m, _b, pane) => {
+      closed.push(pane);
+      window.splice(window.findIndex((b) => b.id === pane), 1);
+    },
+  };
+  const mem = {};
+  assert.deepEqual(await sweepWindow(rec, B(1), deps, mem), [], "first sighting of the sidecar");
+  assert.deepEqual((await sweepWindow(rec, B(1), deps, mem)).map((b) => b.id), [B(4)], "second: the sidecar goes");
+  for (let i = 0; i < 20; i++) assert.deepEqual(await sweepWindow(rec, B(1), deps, mem), []);
+  assert.deepEqual(closed, [B(4)], "only the program: the shell and the panes that couldn't be read stay");
+  assert.equal(asked.filter((p) => p === B(3)).length, 1, "a shell found is not asked about again");
+  assert.ok(asked.filter((p) => p === B(5)).length > 1, "an unreadable one is asked again, and still kept");
+  assert.ok(!asked.includes(B(1)) && !asked.includes(B(2)), "only candidates are asked about");
+  // no way to ask at all: nothing is closed
+  const blind: GuardDeps = { window: async () => [{ id: B(1), tiled: true }, { id: B(8), tiled: true }], close: async () => assert.fail("closed on a guess") };
+  const m2 = {};
+  await sweepWindow(rec, B(1), blind, m2);
+  await sweepWindow(rec, B(1), blind, m2);
+  // a throwing check is a pane that can't be read
+  const throwing: GuardDeps = { ...blind, kind: async () => assert.fail("boom") };
+  await sweepWindow(rec, B(1), throwing, m2);
+  await sweepWindow(rec, B(1), throwing, m2);
+});
+
+test("tmux: panes with an empty start command stay, panes started with a program are closed, and the layout comes back", async () => {
+  let panes = "%1\t\tzsh\n%2\t\tzsh\n%8\t\tzsh\n%9\t\"node /x/sidecar.js\"\tnode\n";
+  const closed: string[] = [];
+  const deps: GuardDeps = {
+    window: async () => tmuxWindowOf(panes),
+    close: async (_m, _b, pane) => void (closed.push(pane), (panes = panes.split("\n").filter((l) => !l.startsWith(`${pane}\t`)).join("\n"))),
+    layout: async () => "now",
+    restore: async () => {},
+  };
+  const rec: WindowRecord = { mux: "tmux", blocks: ["%1", "%2"] };
+  const mem = {};
+  for (let i = 0; i < 6; i++) await sweepWindow(rec, "%1", deps, mem);
+  assert.deepEqual(closed, ["%9"], "the person's %8 stays");
 });

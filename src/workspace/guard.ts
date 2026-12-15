@@ -1,12 +1,15 @@
-// A GlassGames window is the game's: other tools that open a pane beside an agent when its session starts (the
-// GlassWitness sidecar, the BuildTime sidecar, anything else hooked onto a session start) do not get to split it
-// (owner, 2026-12-13: "do the same as TerminalSOC does"). The agent pane, the one GlassGames program that runs in
-// every layout (a co-dev's studio panes are SSH sessions), watches its window and closes any tiled pane GlassGames
-// did not open there. Kept: the panes GlassGames laid out (recorded when the window was laid out), the panes the
-// studio opens later (an editor, a worker Claude: noted as it opens them, see noteOpenedPane), and any pane labeled
-// "GlassGames …". Everything else tiled in the window goes, a pane the person split by hand included: the window is the
-// game's, as a TerminalSOC window is TerminalSOC's. Floating layers are never touched. Off with "ownWindows": false in
-// workspace.json.
+// A GlassGames window is guarded against other tools' sidecars: panes another program opens beside an agent when its
+// session starts (the GlassWitness sidecar, the BuildTime sidecar, anything else hooked onto a session start; owner,
+// 2026-12-13). The agent pane, the one GlassGames program that runs in every layout (a co-dev's studio panes are SSH
+// sessions), watches its window and closes a tiled pane that GlassGames did not open there AND that another program
+// started by itself. Kept: the panes GlassGames laid out (recorded when the window was laid out), the panes the studio
+// opens later (an editor, a worker Claude: noted as it opens them, see noteOpenedPane), any pane labeled "GlassGames
+// ...", and the person's own panes: a command prompt they open or split by hand is theirs (owner, 2026-12-14: "I need
+// to be able to open a new command prompt"). A pane is the person's when it runs a shell (Rex: the block's child is
+// login, or a shell is its foreground or an ancestor; tmux: an empty or shell start command). It is closed only when
+// the terminal says it was started as a program (`rex split -- PROGRAM`, `tmux split-window PROGRAM`). When that can't
+// be told (the process call fails, times out or answers something unexpected) the pane stays: the person's work is
+// never closed on a guess. Floating layers are never touched. Off with "ownWindows": false in workspace.json.
 //
 // A pane is closed only when two sweeps in a row find it foreign: a pane the studio has just opened, and not yet
 // noted, is never caught in between (found in review: the editor and worker panes the studio splits off its own).
@@ -34,7 +37,12 @@ export interface WindowBlock {
   label?: string;
   /** In a tiled layer (a split) rather than a floating one. */
   tiled: boolean;
+  /** How the pane was started, when the terminal's listing says (tmux): a shell the person opened, or a program. */
+  kind?: PaneKind;
 }
+
+/** "shell": the person's command prompt. "program": started by another program. Unknown (undefined) is kept. */
+export type PaneKind = "shell" | "program";
 
 export interface WindowRecord {
   mux: GuardMux;
@@ -173,16 +181,49 @@ export function rexWindowOf(json: string, block: string): WindowBlock[] | undefi
   return undefined;
 }
 
-/** The panes of a tmux window, by `list-panes -F '#{pane_id}'`: every one is tiled. */
-export const tmuxWindowOf = (out: string): WindowBlock[] =>
-  out
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => PANE.tmux.test(l))
-    .map((id) => ({ id, tiled: true }));
+export const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh", "nu", "nushell", "pwsh", "powershell", "cmd", "xonsh", "elvish", "login"]);
+const shellName = (v: unknown): boolean => typeof v === "string" && SHELLS.has(path.basename(v.trim().replace(/^-/, "")).replace(/\.exe$/i, "").toLowerCase());
+
+/** The panes of a tmux window, by `list-panes -F '#{pane_id}\t#{pane_start_command}\t#{pane_current_command}'`: every one is tiled. */
+export function tmuxWindowOf(out: string): WindowBlock[] {
+  const blocks: WindowBlock[] = [];
+  for (const line of out.split("\n")) {
+    const [id, start, ...rest] = line.replace(/\r$/, "").split("\t");
+    if (!PANE.tmux.test(id.trim())) continue;
+    // Only a line with the start-command field says how the pane began; a bare id says nothing.
+    if (start === undefined || rest.length === 0) {
+      blocks.push({ id: id.trim(), tiled: true });
+      continue;
+    }
+    const cmd = start.trim().replace(/^["']+/, "");
+    const first = cmd.split(/\s+/)[0] ?? "";
+    blocks.push({ id: id.trim(), tiled: true, kind: !cmd || shellName(first) ? "shell" : "program" });
+  }
+  return blocks;
+}
 
 /**
- * The panes in a window that are not GlassGames' to keep. Nothing is foreign until the record is known, and nothing
+ * How a Rex block began, from `rex block call process --block ID`: {child, foreground, ancestors}. A shell the person opens has
+ * the login process as its child with a shell among its ancestors or as the foreground; a sidecar's child is the program itself.
+ * Anything else (not JSON, no child) is undefined: unknown, so kept.
+ */
+export function rexPaneKind(json: string): PaneKind | undefined {
+  try {
+    const o = JSON.parse(json) as { child?: unknown; foreground?: unknown; ancestors?: unknown };
+    const proc = (v: unknown): { name?: unknown; argv0?: unknown } | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as { name?: unknown; argv0?: unknown }) : undefined);
+    const child = proc(o.child);
+    if (!child || typeof child.name !== "string" || !child.name) return undefined;
+    const others = [proc(o.foreground), ...(Array.isArray(o.ancestors) ? o.ancestors.map(proc) : [])];
+    if ([child, ...others].some((p) => p && (shellName(p.name) || shellName(p.argv0)))) return "shell";
+    return "program";
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The panes in a window that GlassGames didn't open: candidates only, the sweep closes just those known to be programs (see
+ * GuardDeps.kind). Nothing is foreign until the record is known, and nothing
  * while the record's first pane (the agent's) is not in the window: the record is then not this window's.
  */
 export function foreignBlocks(blocks: WindowBlock[], own: readonly string[] | undefined): WindowBlock[] {
@@ -192,6 +233,8 @@ export function foreignBlocks(blocks: WindowBlock[], own: readonly string[] | un
 }
 
 export interface GuardDeps {
+  /** How a candidate pane was started, when the window listing didn't say (Rex). Undefined: can't tell, so the pane is kept. */
+  kind?: (mux: GuardMux, bin: string | undefined, pane: string) => Promise<PaneKind | undefined>;
   /** The panes of the window `pane` is in, or undefined when that can't be had. */
   window: (mux: GuardMux, bin: string | undefined, pane: string) => Promise<WindowBlock[] | undefined>;
   close: (mux: GuardMux, bin: string | undefined, pane: string) => Promise<void>;
@@ -206,6 +249,8 @@ export interface GuardMemory {
   clean?: string;
   /** The panes the last sweep found foreign: one is closed when the next sweep finds it foreign again. */
   seen?: string[];
+  /** The panes found to be the person's own shells: not asked again (a spawn per pane per sweep). */
+  shells?: Set<string>;
 }
 
 /**
@@ -216,7 +261,23 @@ export async function sweepWindow(rec: WindowRecord | undefined, me: string | un
   if (!rec || !me || rec.blocks[0] !== me) return [];
   const blocks = await deps.window(rec.mux, rec.bin, me);
   if (!blocks) return [];
-  const foreign = foreignBlocks(blocks, rec.blocks);
+  const foreign: WindowBlock[] = [];
+  const shells = (mem.shells ??= new Set());
+  const live = new Set(blocks.map((b) => b.id));
+  for (const id of shells) if (!live.has(id)) shells.delete(id);
+  for (const b of foreignBlocks(blocks, rec.blocks)) {
+    if (shells.has(b.id)) continue;
+    let kind = b.kind;
+    if (!kind && deps.kind) {
+      try {
+        kind = await deps.kind(rec.mux, rec.bin, b.id);
+      } catch {
+        kind = undefined;
+      }
+    }
+    if (kind === "shell") shells.add(b.id);
+    else if (kind === "program") foreign.push(b);
+  }
   const before = new Set(mem.seen ?? []);
   mem.seen = foreign.map((b) => b.id);
   if (!foreign.length) {
@@ -272,8 +333,13 @@ export function realGuardDeps(env: NodeJS.ProcessEnv = process.env): GuardDeps {
         const out = await run(binOf(mux, bin), ["window", "ls", "--json"], 5_000);
         return out === undefined ? undefined : rexWindowOf(out, pane);
       }
-      const out = await run(binOf(mux, bin), ["list-panes", "-t", pane, "-F", "#{pane_id}"], 5_000);
+      const out = await run(binOf(mux, bin), ["list-panes", "-t", pane, "-F", "#{pane_id}\t#{pane_start_command}\t#{pane_current_command}"], 5_000);
       return out === undefined ? undefined : tmuxWindowOf(out);
+    },
+    kind: async (mux, bin, pane) => {
+      if (mux !== "rex") return undefined;
+      const out = await run(binOf(mux, bin), ["block", "call", "process", "--block", pane], 3_000);
+      return out === undefined ? undefined : rexPaneKind(out);
     },
     close: async (mux, bin, pane) => void (await run(binOf(mux, bin), mux === "rex" ? ["block", "close", pane] : ["kill-pane", "-t", pane], 5_000)),
     layout: async (mux, bin, pane) => (mux === "tmux" ? (await run(binOf(mux, bin), ["display-message", "-p", "-t", pane, "#{window_layout}"], 5_000))?.trim() || undefined : undefined),

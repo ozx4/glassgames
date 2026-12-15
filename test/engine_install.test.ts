@@ -108,7 +108,7 @@ function fixture(over: Partial<Server> = {}, platform: NodeJS.Platform = "linux"
     const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
     log.push({ url, auth, body: init?.body, redirect: init?.redirect });
     const json = (s: number, b: unknown) => new Response(JSON.stringify(b), { status: s });
-    if (srv.status) return json(srv.status, { error: "forced" });
+    if (srv.status) return json(srv.status, { error: srv.status === 403 ? "license expired" : "forced" });
     if (u.pathname === "/api/membership/refresh") return json(402, {});
     if (u.hostname === "cdn.example.com") return srv.dlStatusAfterRedirect ? new Response("denied", { status: srv.dlStatusAfterRedirect }) : body(srv, init?.signal);
     if (!auth?.startsWith("License gg")) return json(401, { error: "invalid" });
@@ -491,7 +491,7 @@ test("the headers deadline still applies: a store that never answers is given up
   fx.e.fetch = (u, i) => (u.includes("/download") ? new Promise<Response>((_, rej) => i?.signal?.addEventListener("abort", () => rej(new Error("aborted")))) : real(u, i));
   const r = await installEngine(fx.e, opts({ cfg: FAST }));
   assert.equal(r.ok, false);
-  assert.match(r.message, /Can't reach the store/);
+  assert.match(r.message, /reach the GlassGames store/);
 });
 
 test("freshness: stale, future-dated, replayed and below-minimum manifests are refused; the mark survives remove", async () => {
@@ -657,7 +657,7 @@ test("unlock: a license the store accepts is saved 0600 in the app's folder; exp
   assert.equal((await unlockLicense(fx.e, { cfg: CFG, licenseFile: "-" })).kind, "membership");
   assert.equal(fs.readFileSync(path.join(path.dirname(file), "membership-license"), "utf8").trim(), m);
   // refusals save nothing
-  for (const [status, re] of [[403, /expired/], [401, /doesn't accept/], [503, /store answered 503/]] as const) {
+  for (const [status, re] of [[403, /expired/], [401, /doesn't accept/], [503, /store at .* answered 503|it answered 503/]] as const) {
     const g = fixture({ status });
     g.e.stdin = async () => GOOD;
     const x = await unlockLicense(g.e, { cfg: CFG, licenseFile: "-" });
@@ -865,4 +865,42 @@ test("setup's answer reaches the message as one clean line: no control character
   const thrown = await dotnetSetup({ ...base, run: async () => { throw new Error("spawn EINVAL"); } }, l, "/x/ggengine", false);
   assert.equal(thrown.ok, false);
   assert.match(thrown.message, /EINVAL/);
+});
+
+test("only the store's own JSON says expired: an S3 or HTML 403, a 5xx or no network is 'unavailable', and says nothing is wrong with the license", async () => {
+  const S3 = `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`;
+  const cases: [string, () => Response | Promise<Response>, string][] = [
+    ["the store's JSON 403", () => new Response(JSON.stringify({ error: "license expired", fix: "open GlassGames to renew it" }), { status: 403 }), "expired"],
+    ["an S3 AccessDenied 403", () => new Response(S3, { status: 403, headers: { "Content-Type": "application/xml" } }), "unavailable"],
+    ["an HTML 403", () => new Response("<html><body>403 Forbidden</body></html>", { status: 403 }), "unavailable"],
+    ["a store JSON 403 that isn't the expiry", () => new Response(JSON.stringify({ error: "purchase refunded or disputed" }), { status: 403 }), "invalid"],
+    // found in review: the store's 404 for a purchase or member it doesn't know is its verdict, not an unreachable store
+    ["the store's unknown purchase", () => new Response(JSON.stringify({ error: "unknown purchase" }), { status: 404 }), "invalid"],
+    ["the store's unknown member", () => new Response(JSON.stringify({ error: "unknown member" }), { status: 404 }), "invalid"],
+    ["a route-level JSON 404 (the store isn't set up)", () => new Response(JSON.stringify({ error: "not found" }), { status: 404 }), "unavailable"],
+    ["a 503", () => new Response("Service Unavailable", { status: 503 }), "unavailable"],
+    ["an XML 401", () => new Response(S3, { status: 401 }), "unavailable"],
+    ["network down", () => Promise.reject(new TypeError("fetch failed")), "unavailable"],
+  ];
+  for (const [name, answer, want] of cases) {
+    const fx = fixture();
+    saveLicense(fx);
+    fx.e.fetch = async () => answer();
+    const s = await engineStatus(fx.e, { cfg: CFG });
+    assert.equal(s.license, want, name);
+    if (want === "invalid" && name.includes("JSON")) {
+      assert.match(s.message!, /purchase refunded or disputed/, name);
+      assert.doesNotMatch(s.message!, /nothing is wrong|expired/i, name);
+    }
+    if (want === "invalid" && name.includes("unknown")) {
+      assert.match(s.message!, /doesn't know this license \(unknown (purchase|member)\)/, name);
+      assert.doesNotMatch(s.message!, /nothing is wrong|expired|couldn't reach/i, name);
+    }
+    if (want === "unavailable") {
+      assert.match(s.message!, /couldn't reach the GlassGames store at http/i, name);
+      assert.ok(s.message!.includes(CFG.base), name);
+      assert.match(s.message!, /nothing is wrong with the license/i, name);
+      assert.doesNotMatch(s.message!, /expired|invalid|renew|buy/i, name);
+    }
+  }
 });

@@ -132,11 +132,11 @@ There is also a multi-pane **workspace**: your coding agent in the middle, and t
 [Rex](#optional-integrations), `ggd workspace open` lays the panes out. In any other terminal it opens the studio right
 there and prints the command for the agent pane.
 
-A workspace window of its own (the Mac app opens one in Rex or tmux when setup is done) holds only the game's panes:
-the layout, and the panes the studio opens (your editor, a worker agent). Any other pane there is closed within a few
-seconds and the layout is put back: a sidecar another tool opens when your agent starts, and also a pane you split by
-hand, so open your own terminals in another window. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json`
-to keep them.
+A workspace window of its own (the Mac app opens one in Rex or tmux when setup is done) keeps out the sidecars other
+tools open by themselves when your agent starts: a pane another program started is closed within a few seconds and the
+layout is put back. Your own command prompts are yours: open or split as many as you like, and they stay. When the guard
+can't tell how a pane was started, it leaves it alone. Set `"ownWindows": false` in `~/.config/glassgames/workspace.json`
+to keep every pane.
 
 ## Your games
 

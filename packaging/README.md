@@ -64,8 +64,11 @@ gets `SHA256SUMS.sig`, the plain DER signature taken from its bundle, which `ope
 
 **The Windows installer.** `packaging/windows/build-msi.sh --host WINDOWS_BUILD_MACHINE` wraps the signed
 `ggd-win-x64.exe` in `dist/ggd-win-x64.msi`, built with WiX 5 on that machine over SSH (WiX builds MSIs only on
-Windows). Sign the exe first, then the MSI: `sign-windows.sh dist/ggd-win-x64.exe`, `build-msi.sh`, `sign-windows.sh
-dist/ggd-win-x64.msi`. It installs per user with no administrator prompt, into `%LOCALAPPDATA%\Programs\ggd` (where
+Windows). Sign the exe first, then the MSI: `sign-windows.sh dist/ggd-win-x64.exe`, `build-msi.sh --apply --paid-ok`,
+`sign-windows.sh dist/ggd-win-x64.msi`. With `--apply --paid-ok`, `build-msi.sh` also signs the app's own files between
+publishing the app and WiX (`GlassGames.exe`, `GlassGames.dll`, `GlassGames.Core.dll`; any other unsigned program file in
+the app stops the build), then checks on Windows that every program file in the app, and `ggd.exe`, has a valid signature:
+Windows 11's Smart App Control blocks unsigned apps. It installs per user with no administrator prompt, into `%LOCALAPPDATA%\Programs\ggd` (where
 `install.ps1` puts ggd), adds that folder to the user's PATH and GlassGames to the Start menu (`ggd open`), and its last
 page has "Open when installed", ticked: Finish runs `ggd open`, which joins a studio the first time (Windows joins; hosting
 needs a Mac or Linux computer) and then opens it.
@@ -77,8 +80,8 @@ Uninstalling (Settings, Apps) takes all of it away. Its wizard pictures, icon an
 icon on the file (Windows draws every .msi with its own icon), a splash while it starts, and one GlassGames entry in
 Apps & features. `packaging/windows/build-setup.sh --host WINDOWS_BUILD_MACHINE --apply --paid-ok` builds it around the
 signed MSI and signs the engine inside it on the way (WiX detaches it, `sign-windows.sh` signs it, WiX reattaches it);
-then `sign-windows.sh dist/ggd-win-x64-setup.exe` signs the whole .exe. A Windows release is four eSigner signatures:
-the exe, the MSI, the setup's engine and the setup. The bare MSI stays a release file, for tools that deploy MSIs.
+then `sign-windows.sh dist/ggd-win-x64-setup.exe` signs the whole .exe. A Windows release is seven eSigner signatures:
+ggd.exe, the app's three files, the MSI, the setup's engine and the setup. The bare MSI stays a release file, for tools that deploy MSIs.
 
 **The Mac disk image** mounts with the app's icon, not the Finder's plain drive (`packaging/macos/build-dmg.sh`). The
 downloaded `.dmg` file itself keeps macOS's disk-image icon: a file's own icon lives in its resource fork, which no

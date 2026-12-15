@@ -11,7 +11,7 @@ app uses, and checks licenses with the same rules (`Engine.swift`: `EngineLicens
 | `src/GlassGames.App` | The WinUI 3 app (Windows App SDK, unpackaged, self-contained): `Design/G.cs` (the materials), `Views/`, `Shell/` (single instance, the `glassgames://` registration, minimum size, snapshot mode) |
 | `src/GlassGames.Core/Updates` | In-place updates: `SemVer`, what `ggd update --json` says, the model behind the banner and the two settings, and the quiet MSI upgrade line (`UpdateInstaller.UpgradeLine`). The banner and the settings rows are in `Views/ManageView.cs`; `GG_UPDATE=available\|notes\|working\|failed` seeds them in a snapshot. |
 | `tests/GlassGames.Core.Tests` | A console runner (no test framework); `make-vectors.mjs` signs its license vectors with Node's Ed25519 |
-| `tools/snapshots.ps1` | Draws every state to a PNG on a Windows desktop |
+| `tools/snapshots.ps1` | Draws every state to a PNG on a Windows desktop; `-Set gallery` is the 65-screen review gallery, numbered as the 0.3.0 review was |
 | `../build-windows.sh` | One command on a Mac: ggd.exe, the app, the MSI and GlassGames Setup (see Installing) |
 
 ## Build and test
@@ -38,8 +38,15 @@ and `GG_SITE_URL` apply (and `GG_LICENSE_PUBKEY` only while no key is baked).
 
 `GG_SNAPSHOT=out.png GG_FAKE=1 GG_STEP=welcome|side|game|invite|run|manage` draws one state with sample data and quits; the rest are the
 Mac's (`GG_SIDE`, `GG_STATE`, `GG_MANAGE`, `GG_MANAGE_FRESH`, `GG_ENGINE`, `GG_PLAN`, `GG_POPOVER`, `GG_STANDUP`, `GG_ERROR`, `GG_DELAY`,
-`GG_SIZE=WxH`). The web view draws a placeholder. A snapshot needs a signed-in desktop; over SSH, run `tools/snapshots.ps1` as a
+`GG_SIZE=WxH`), and these Windows ones: `GG_UPDATE=available|notes|working|failed` (`notes` opens the release notes card), `GG_PASTE=1` (the purchase panel's "I have a license" after a wrong key) and `GG_SCROLL=end` (the Games tab scrolled to its foot). `GG_POPOVER=1` gives an ended membership the renewal note that sits under its badge. The web view draws a placeholder. A snapshot needs a signed-in desktop; over SSH, run `tools/snapshots.ps1` as a
 scheduled task in the user's session (`schtasks /Create /IT /SC ONCE ...`, then `/Run`, then `/Delete`).
+
+## Control styles and icons
+
+The stock WinUI control styles (`XamlControlsResources`) are merged in `App.OnLaunched`, not in `App.xaml`: loaded from there they threw
+`E_UNEXPECTED` (0x8000FFFF) during `InitializeComponent` on the Windows 10 build PC (19045), leaving text boxes, dropdowns and switches
+square and crashing every progress ring and bar. Icons are `G.Icon` glyphs set in "Segoe Fluent Icons" (Windows 11) with "Segoe MDL2 Assets"
+(Windows 10) behind it; only code points MDL2 draws properly are used (`test/windows_app_static.test.ts` keeps the list).
 
 ## The tabs
 

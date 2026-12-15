@@ -96,3 +96,18 @@ had in fact been connected (found live, 2026-12-14).
   its × opens the short pitch (Buy, No Thanks, Never ask again).
 - Bought: the "GlassGames Engine" or "GlassGames Member" badge. Pressing it opens the Engine tab. The terminal shows the
   same one line at the foot of the tab list.
+  A membership's renewal note ("We couldn't renew your membership license yet. We'll try again.") sits under its badge as one
+  quiet line; neither app draws a popover for the badge.
+
+## The purchase panel
+
+The inset panel over the Manage window (Mac and Windows): three plans, the four lines of what the engine gives, "I have a
+license", and "Cancel" and "Continue to payment" on a foot that is always in view; a panel is never taller than the window,
+and its body scrolls when the window is short. The plan cards say:
+
+- "GlassGames Engine": "The engine and the GlassGames Pack, yours to keep." with "$5" and "once".
+- "Membership, monthly": "Includes the engine and every premium pack as they arrive." with "$20" a month.
+- "Membership, annual": "Billed $180 a year. Includes the engine and every premium pack as they arrive." with "$15" a month.
+
+"I have a license" opens the paste box with Unlock under it; a key that doesn't check out is said under that box, which
+stays open.

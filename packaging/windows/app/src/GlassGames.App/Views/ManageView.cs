@@ -1,3 +1,4 @@
+using GlassGames;
 using GlassGames.Licensing;
 using GlassGames.Manage;
 using GlassGames.Setup;
@@ -82,6 +83,12 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         };
         Grid.SetRow(section, 1);
         col.Children.Add(section);
+        if (updates.State == GlassGames.Updates.UpdateState.Available && updates.NotesOpen)
+        {
+            var notes = NotesCard();
+            Grid.SetRowSpan(notes, 2);
+            col.Children.Add(notes);
+        }
         // Game Settings and Add a game: inset panels over the Games tab.
         if (Current == Section.Games && _games.Panel() is { } panel)
         {
@@ -103,7 +110,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         if (updates.State == GlassGames.Updates.UpdateState.Available)
         {
             var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-            keys.Children.Add(G.Key("What's new", () => _ = ShowNotes(root), G.KeyKind.Compact));
+            keys.Children.Add(G.Key("What's new", updates.ToggleNotes, G.KeyKind.Compact));
             keys.Children.Add(G.Key("Not now", updates.NotNow, G.KeyKind.Quiet));
             keys.Children.Add(G.Key("Update", () => _ = updates.UpdateAsync(GlassGames.Updates.UpdateInstaller.CantSelfUpdate(Environment.ProcessPath ?? "", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))), G.KeyKind.Silver));
             var row = Parts.Cols("auto * auto", G.Icon("\uE896", 14, G.Ink2), G.Text($"GlassGames {updates.Version} is available", 13, G.Ink, semibold: true), keys);
@@ -124,15 +131,29 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         return bar;
     }
 
-    private async Task ShowNotes(XamlRoot root)
+    /// <summary>
+    /// The release notes, in a card under the banner (the Mac's NotesCard): the text the release carries and where the rest is. It is
+    /// drawn in the window, not in a dialog, so it is part of the picture a snapshot takes as well.
+    /// </summary>
+    private FrameworkElement NotesCard()
     {
-        var d = new ContentDialog
-        {
-            XamlRoot = root, Title = $"What's new in {updates.Version}", Content = G.Text(updates.Notes.Length == 0 ? "This release has no notes yet." : updates.Notes, 13, G.Ink2, wrap: true),
-            PrimaryButtonText = "Open the release page", CloseButtonText = "Close", DefaultButton = ContentDialogButton.Close, RequestedTheme = ElementTheme.Dark,
-        };
-        if (await d.ShowAsync() == ContentDialogResult.Primary && Uri.TryCreate(updates.NotesUrl, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com")
-            _ = Windows.System.Launcher.LaunchUriAsync(u);
+        var s = new StackPanel { Spacing = 10, Width = 340 };
+        s.Children.Add(G.Text($"What's new in {updates.Version}", 14, G.Ink, semibold: true));
+        var notes = G.Text(updates.Notes.Length == 0 ? "This release has no notes yet." : updates.Notes, 12.5, G.Ink2, wrap: true);
+        notes.IsTextSelectionEnabled = true;
+        notes.MaxLines = 14;
+        notes.TextTrimming = TextTrimming.CharacterEllipsis;
+        s.Children.Add(notes);
+        var keys = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (Uri.TryCreate(updates.NotesUrl, UriKind.Absolute, out var u) && u.Scheme == Uri.UriSchemeHttps && u.Host == "github.com")
+            keys.Children.Add(G.Key("Open the release page", () => _ = Windows.System.Launcher.LaunchUriAsync(u), G.KeyKind.Compact));
+        keys.Children.Add(G.Key("Close", updates.ToggleNotes, G.KeyKind.Quiet));
+        s.Children.Add(keys);
+        var card = G.Raised(new Border { Background = G.Page, CornerRadius = new CornerRadius(12), Padding = new Thickness(16), Child = s }, 12);
+        card.HorizontalAlignment = HorizontalAlignment.Right;
+        card.VerticalAlignment = VerticalAlignment.Top;
+        card.Margin = new Thickness(0, 14 + 46 + 8, 28, 0);
+        return card;
     }
 
     // MARK: Sidebar
@@ -209,7 +230,19 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         return g;
     }
 
-    private static ScrollViewer Scroll(UIElement content) => new() { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(1, 2, 8, 2) };
+    private static ScrollViewer Scroll(UIElement content)
+    {
+        var sv = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(1, 2, 8, 2) };
+        // GG_SCROLL=end (snapshots only): shows the foot of a long tab, to prove everything on it can be reached.
+        if (Mode.Snapshot && GgEnv.NonEmpty("GG_SCROLL") == "end")
+            sv.Loaded += (_, _) =>
+            {
+                var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                t.Tick += (_, _) => { t.Stop(); sv.ChangeView(null, sv.ScrollableHeight, null, true); };
+                t.Start();
+            };
+        return sv;
+    }
 
     private static IReadOnlyList<(string, string)> Roles => [("dev", "Dev"), ("viewer", "Viewer")];
 

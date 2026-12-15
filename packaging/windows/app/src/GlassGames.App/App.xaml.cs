@@ -32,8 +32,25 @@ public partial class App : Application
         };
     }
 
+    /// <summary>
+    /// The stock control styles, merged once the app has started and before any window or control exists. In App.xaml they
+    /// threw E_UNEXPECTED during InitializeComponent on Windows 10 (the build PC, 19045), and without them text boxes, dropdowns,
+    /// switches and checkboxes are square and unstyled and progress rings and bars crash. A failure is said on stderr, and a
+    /// snapshot run stops on it, so a picture can never silently lack the styles.
+    /// </summary>
+    private bool LoadStockStyles()
+    {
+        try { Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources()); return true; }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException)
+        {
+            Console.Error.WriteLine($"stock control styles failed to load: 0x{e.HResult:X8} {e.Message}");
+            return false;
+        }
+    }
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        if (!LoadStockStyles() && Mode.Snapshot) { Environment.ExitCode = 4; Exit(); return; }
         var queue = DispatcherQueue.GetForCurrentThread();
         Ui.Post = a => { if (queue.HasThreadAccess) a(); else queue.TryEnqueue(() => a()); };
         _window = new MainWindow();

@@ -452,8 +452,7 @@ export async function main(argv: string[]): Promise<number> {
       if (cfg.github && packaged) console.log(`For docker compose: export HUB_MIRROR=${svc.mirrorRoot()}`);
       await new Promise((r) => setTimeout(r, 1500));
     } else if (sub === "uninstall") {
-      svc.uninstall();
-      console.log("Removed the bridge service.");
+      console.log(svc.uninstall({ ifMine: "if-mine" in opt }) === "removed" ? "Removed the bridge service." : "The bridge service belongs to another ggd: left alone.");
       return 0;
     } else if (sub === "restart") {
       // --if-idle (what the apps' updates use): only when nobody is in a studio hosted here, and when that can be told.

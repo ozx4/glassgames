@@ -136,12 +136,17 @@
     <SetProperty Id="WixShellExecTarget" Value="[APPFOLDER]GlassGames.exe" Sequence="ui" After="CostFinalize" />
     <CustomAction Id="StartApp" DllEntry="WixShellExec" BinaryRef="Wix4UtilCA_X64" Impersonate="yes" Return="ignore" />
 
-    <!-- Removing GlassGames stops and deletes the hosting bridge ("GlassGames Bridge", the scheduled task `ggd host up` makes,
-         src/bridge_service.ts) and ends the ggd.exe it started (ending a task leaves its program running): left in place it
-         held ggd.exe ("Files in use: Node.js JavaScript Runtime", proved on a real PC) and kept failing every five minutes
-         once ggd.exe was gone. Any removal (Apps & features sets REMOVE=ALL, the setup's own wizard REMOVE=Main), never an upgrade, which keeps it. -->
-    <CustomAction Id="StopBridge" Directory="LocalAppDataFolder" Return="ignore"
-                  ExeCommand="cmd.exe /c schtasks.exe /End /TN &quot;GlassGames Bridge&quot; &amp; schtasks.exe /Delete /TN &quot;GlassGames Bridge&quot; /F &amp; taskkill.exe /F /IM ggd.exe" />
+    <!-- Removing GlassGames removes the hosting bridge that THIS install's ggd runs: `ggd bridge uninstall` with its if-mine flag ends the
+         "GlassGames Bridge" task and the one bridge process it started, and deletes the task, but only when the task's program
+         is this very ggd.exe (src/bridge_service.ts: uninstall). It never kills by name: a person's own ggd (a terminal, a
+         studio mid-session, another folder, another user) is not touched. Without it the bridge held ggd.exe ("Files in use:
+         Node.js JavaScript Runtime", proved on a real PC) and the task failed every five minutes once ggd.exe was gone.
+         Any removal (Apps & features sets REMOVE=ALL, the setup's own wizard REMOVE=Main), never an upgrade, which keeps it.
+         Execute sequence only (InstallUISequence has none). It runs before the files-in-use check, so if the person
+         cancels there, GlassGames stays installed with its bridge stopped: `ggd host up` (or the app's next hosting step)
+         puts the task back. WixQuietExec runs it with no console window; it reads WixQuietExecCmdLine. -->
+    <SetProperty Id="WixQuietExecCmdLine" Value="&quot;[INSTALLFOLDER]ggd.exe&quot; bridge uninstall --if-mine" Sequence="execute" After="CostFinalize" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" />
+    <CustomAction Id="StopBridge" DllEntry="WixQuietExec" BinaryRef="Wix4UtilCA_X64" Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="StopBridge" Before="InstallValidate" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

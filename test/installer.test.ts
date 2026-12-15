@@ -211,14 +211,19 @@ test("the Windows download is a GlassGames Setup .exe with the GlassGames icon a
   assert.match(art, /"splash\.bmp"/);
 });
 
-test("windows: removing GlassGames stops and deletes the hosting bridge's scheduled task, never on an upgrade", () => {
+test("windows: removing GlassGames stops only this install's bridge, on removal only, never by image name", () => {
   const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
-  const task = /export const TASK = "([^"]+)"/.exec(fs.readFileSync(path.join(PACKAGING, "..", "src", "bridge_service.ts"), "utf8"))?.[1];
-  assert.equal(task, "GlassGames Bridge");
-  const ca = /<CustomAction Id="StopBridge"[^>]*ExeCommand="([^"]*)"/.exec(wxs)?.[1] ?? "";
-  assert.ok(ca.includes(`/End /TN &quot;${task}&quot;`) && ca.includes(`/Delete /TN &quot;${task}&quot;`), "ends, then deletes, the task by its name");
-  assert.ok(ca.includes("taskkill.exe /F /IM ggd.exe"), "and ends the ggd.exe the task started, which ending the task leaves running");
-  assert.match(wxs, /<Custom Action="StopBridge" Before="InstallValidate" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" \/>/, "before the files-in-use check, on removal only");
+  for (const [, body] of wxs.matchAll(/<!--([\s\S]*?)-->/g)) assert.ok(!body.includes("--"), "an XML comment can't contain two dashes (wix build fails): " + body.slice(0, 60));
+  const code = wxs.replace(/<!--[\s\S]*?-->/g, "");
+  assert.ok(!/\/IM\b|taskkill|schtasks/i.test(code), "nothing in the installer kills by image name or touches the task itself");
+  const cmd = /<SetProperty Id="WixQuietExecCmdLine" Value="([^"]*)"/.exec(code)?.[1] ?? "";
+  assert.equal(cmd, "&quot;[INSTALLFOLDER]ggd.exe&quot; bridge uninstall --if-mine", "ggd's own, scoped uninstall of the ggd being removed");
+  assert.match(code, /<SetProperty Id="WixQuietExecCmdLine"[^>]*Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE"/);
+  assert.match(code, /<CustomAction Id="StopBridge" DllEntry="WixQuietExec" BinaryRef="Wix4UtilCA_X64"/, "no console window");
+  const exec = /<InstallExecuteSequence>([\s\S]*?)<\/InstallExecuteSequence>/.exec(code)?.[1] ?? "";
+  assert.match(exec, /<Custom Action="StopBridge" Before="InstallValidate" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" \/>/, "removal only, never an upgrade");
+  assert.ok(!/StopBridge/.test(/<InstallUISequence>[\s\S]*?<\/InstallUISequence>/.exec(code)?.[0] ?? ""), "absent from the UI sequence");
+  assert.match(code, /<CustomAction Id="StartApp"[^>]*Impersonate="yes"/, "Finish starts the app as the person");
 });
 
 test("both installers end with \"Open when installed\": the studio opens once setup is done", () => {

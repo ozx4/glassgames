@@ -914,6 +914,37 @@ test("the Windows task: install writes UTF-16 XML and registers it at limited ri
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test("ggd bridge uninstall --if-mine (the MSI's): ends only the bridge this ggd's task started, and leaves another ggd's task alone", async () => {
+  const svc = await import("../src/bridge_service.ts");
+  const env = { USERNAME: "me", USERDOMAIN: "PC1", SystemRoot: "C:\\Windows" };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-mine-"));
+  const mine = "C:\\Users\\me\\AppData\\Local\\Programs\\ggd\\ggd.exe";
+  const task = (program: string) => `C:\\Windows\\System32\\conhost.exe\n--headless "${program}" bridge-serve --port 8791`;
+  const run = (registered: string | undefined) => {
+    const calls: string[][] = [];
+    const exec = (c: string, a: string[]) => {
+      calls.push([c, ...a]);
+      if (/powershell/i.test(c) && a.at(-1)!.includes("Get-ScheduledTask")) { if (registered === undefined) throw new Error("no such task"); return registered; }
+      return "";
+    };
+    const r = svc.uninstall({ home, exec, platform: "win32", env, ifMine: true, self: mine, pid: 4242 });
+    return { r, calls };
+  };
+  const other = run(task("D:\\tools\\ggd\\ggd.exe"));
+  assert.equal(other.r, "not mine");
+  assert.ok(!other.calls.some((c) => /schtasks/.test(c[0]) || c.some((x) => /Stop-Process/.test(x))), "no task change, no process stopped");
+  assert.equal(run(undefined).r, "not mine", "no readable task: nothing to do");
+  const ok = run(task(mine.toUpperCase()));
+  assert.equal(ok.r, "removed");
+  const steps = ok.calls.map((c) => (/schtasks/.test(c[0]) ? c[1] : /Stop-Process/.test(c.at(-1)!) ? "stop" : "read"));
+  assert.deepEqual(steps, ["read", "/End", "stop", "/Delete"]);
+  const stop = ok.calls.find((c) => /Stop-Process/.test(c.at(-1)!))!.at(-1)!;
+  assert.ok(stop.includes(`$_.ExecutablePath -eq '${mine.toUpperCase()}'`) && stop.includes("-ne 4242") && stop.includes("bridge-serve"), stop);
+  assert.ok(!/\bName\b|\/IM|taskkill/i.test(stop), "by full path and command line, never by name");
+  assert.ok(svc.stopScript("C:\\it's\\ggd.exe", 1).includes("'C:\\it''s\\ggd.exe'"), "a quote in the path can't break out");
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test("replacing a running Windows task waits for it to stop, then for it to start, and says plainly when it doesn't", async () => {
   {
     const m = await import("../src/bridge_service.ts");

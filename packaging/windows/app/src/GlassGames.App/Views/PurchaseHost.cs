@@ -166,7 +166,7 @@ internal sealed class PurchaseHost
         g.RowDefinitions.Add(new RowDefinition());
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var title = Title();
-        title.Margin = new Thickness(28, 26, 28, 0);
+        title.Margin = new Thickness(28, 26, 28, 10);
         g.Children.Add(title);
 
         var s = new StackPanel { Spacing = 14, Margin = new Thickness(28, 16, 28, 8) };
@@ -178,7 +178,7 @@ internal sealed class PurchaseHost
         {
             var i = G.Icon(glyph, 12, G.Sage);
             i.HorizontalAlignment = HorizontalAlignment.Center;
-            var t = G.Text(text, 12.5, G.Ink2);
+            var t = G.Text(text, 12.5, G.Ink2, wrap: true);
             t.Margin = new Thickness(10, 0, 0, 0);
             points.Children.Add(Parts.Cols("18 *", i, t));
         }
@@ -188,12 +188,19 @@ internal sealed class PurchaseHost
         var sv = new ScrollViewer { Content = s, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         _scroll = sv;
         // A redraw keeps the place in the list; opening "I have a license" or a wrong key brings its box and its error into view.
-        var end = _toEnd;
-        _toEnd = false;
+        // _toEnd stays up until a scroll has really been done: a redraw that comes first (the model changes twice on opening) must not lose it.
         sv.Loaded += (_, _) =>
         {
-            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
-            t.Tick += (_, _) => { t.Stop(); sv.ChangeView(null, end ? sv.ScrollableHeight : _offset, null, true); };
+            var tries = 0;
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            t.Tick += (_, _) =>
+            {
+                if (!_toEnd) { t.Stop(); sv.ChangeView(null, _offset, null, true); return; }
+                if (sv.ScrollableHeight <= 0 && ++tries < 8) return;
+                t.Stop();
+                _toEnd = false;
+                sv.ChangeView(null, sv.ScrollableHeight, null, true);
+            };
             t.Start();
         };
         Grid.SetRow(sv, 1);
@@ -206,7 +213,7 @@ internal sealed class PurchaseHost
         cancel.HorizontalAlignment = HorizontalAlignment.Left;
         var go = G.Key("Continue to payment", _um.Proceed, G.KeyKind.Silver);
         go.HorizontalAlignment = HorizontalAlignment.Right;
-        foot.Children.Add(Parts.Cols("* *", cancel, go));
+        foot.Children.Add(Parts.Cols("auto * auto", cancel, new Border(), go));
         Grid.SetRow(foot, 2);
         g.Children.Add(foot);
         return g;

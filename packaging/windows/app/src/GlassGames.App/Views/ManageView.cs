@@ -73,7 +73,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         col.Children.Add(top);
         var section = Current switch
         {
-            Section.Games => Pane(Section.Games, "What you're working on. Open a game in the studio, or set how it opens.", Scroll(_games.Content()), fill: true),
+            Section.Games => Pane(Section.Games, "What you're working on. Open a game in the studio, or set how it opens.", Scroll(_games.Content(), bar: true), fill: true),
             Section.Engine => EnginePane(root),
             Section.Invites => Invites(),
             Section.Requests => Requests(),
@@ -230,9 +230,10 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         return g;
     }
 
-    private static ScrollViewer Scroll(UIElement content)
+    private static ScrollViewer Scroll(UIElement content, bool bar = false)
     {
-        var sv = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(1, 2, 8, 2) };
+        // bar: the tab is a wall of cards, so its scroll bar stays drawn (not only on hover) and a card at the foot never looks cut off for good.
+        var sv = new ScrollViewer { Content = content, VerticalScrollBarVisibility = bar ? ScrollBarVisibility.Visible : ScrollBarVisibility.Auto, Padding = new Thickness(1, 2, 8, 2) };
         // GG_SCROLL=end (snapshots only): shows the foot of a long tab, to prove everything on it can be reached.
         if (Mode.Snapshot && GgEnv.NonEmpty("GG_SCROLL") == "end")
             sv.Loaded += (_, _) =>

@@ -139,6 +139,12 @@ if [ "$os" = darwin ]; then
   else die "REFUSED: $name isn't signed by Drycraf's Developer ID ($APPLE_TEAM) and notarized. Nothing was installed."; fi
 fi
 
+# ---- a Linux build needs the C++ runtime's libatomic: a minimal image (Debian slim, Ubuntu, Fedora base) doesn't have it ----
+missing=
+if [ "$os" = linux ] && command -v ldd >/dev/null 2>&1; then
+  missing=$(ldd "$work/$name" 2>&1 | awk '/not found/ { print $1 }' | tr '\n' ' ')
+fi
+
 # ---- install, with no sudo ----
 bindir=$prefix/bin
 mkdir -p "$bindir" || die "can't make $bindir (pick another with --prefix DIR)"
@@ -148,6 +154,12 @@ case ":${PATH:-}:" in
   *":$bindir:"*) ;;
   *) say "Add it to your PATH: put  export PATH=\"$bindir:\$PATH\"  in your shell's startup file (~/.zshrc or ~/.bashrc), then open a new terminal." ;;
 esac
+
+if [ -n "$missing" ]; then
+  say "WARNING: ggd is installed but can't run yet: this computer lacks the shared library ${missing% }."
+  say "Install it, then run ggd setup:  Debian or Ubuntu: sudo apt-get install libatomic1   Fedora or RHEL: sudo dnf install libatomic   Alpine isn't supported (ggd needs glibc)."
+  exit 0
+fi
 
 # ---- setup ----
 [ "$run_setup" = 1 ] || { say "Next: ggd setup"; exit 0; }

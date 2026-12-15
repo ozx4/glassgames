@@ -211,6 +211,16 @@ test("the Windows download is a GlassGames Setup .exe with the GlassGames icon a
   assert.match(art, /"splash\.bmp"/);
 });
 
+test("windows: removing GlassGames stops and deletes the hosting bridge's scheduled task, never on an upgrade", () => {
+  const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
+  const task = /export const TASK = "([^"]+)"/.exec(fs.readFileSync(path.join(PACKAGING, "..", "src", "bridge_service.ts"), "utf8"))?.[1];
+  assert.equal(task, "GlassGames Bridge");
+  const ca = /<CustomAction Id="StopBridge"[^>]*ExeCommand="([^"]*)"/.exec(wxs)?.[1] ?? "";
+  assert.ok(ca.includes(`/End /TN &quot;${task}&quot;`) && ca.includes(`/Delete /TN &quot;${task}&quot;`), "ends, then deletes, the task by its name");
+  assert.ok(ca.includes("taskkill.exe /F /IM ggd.exe"), "and ends the ggd.exe the task started, which ending the task leaves running");
+  assert.match(wxs, /<Custom Action="StopBridge" Before="InstallValidate" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" \/>/, "before the files-in-use check, on removal only");
+});
+
 test("both installers end with \"Open when installed\": the studio opens once setup is done", () => {
   const wxs = fs.readFileSync(path.join(PACKAGING, "windows", "glassgames.wxs"), "utf8");
   assert.match(wxs, /WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open when installed/);

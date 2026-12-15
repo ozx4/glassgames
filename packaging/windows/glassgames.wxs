@@ -135,5 +135,15 @@
          opened no window), so don't go back to ExeCommand here. -->
     <SetProperty Id="WixShellExecTarget" Value="[APPFOLDER]GlassGames.exe" Sequence="ui" After="CostFinalize" />
     <CustomAction Id="StartApp" DllEntry="WixShellExec" BinaryRef="Wix4UtilCA_X64" Impersonate="yes" Return="ignore" />
+
+    <!-- Removing GlassGames stops and deletes the hosting bridge ("GlassGames Bridge", the scheduled task `ggd host up` makes,
+         src/bridge_service.ts) and ends the ggd.exe it started (ending a task leaves its program running): left in place it
+         held ggd.exe ("Files in use: Node.js JavaScript Runtime", proved on a real PC) and kept failing every five minutes
+         once ggd.exe was gone. Any removal (Apps & features sets REMOVE=ALL, the setup's own wizard REMOVE=Main), never an upgrade, which keeps it. -->
+    <CustomAction Id="StopBridge" Directory="LocalAppDataFolder" Return="ignore"
+                  ExeCommand="cmd.exe /c schtasks.exe /End /TN &quot;GlassGames Bridge&quot; &amp; schtasks.exe /Delete /TN &quot;GlassGames Bridge&quot; /F &amp; taskkill.exe /F /IM ggd.exe" />
+    <InstallExecuteSequence>
+      <Custom Action="StopBridge" Before="InstallValidate" Condition="REMOVE AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
   </Package>
 </Wix>

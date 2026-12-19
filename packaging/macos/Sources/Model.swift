@@ -33,6 +33,8 @@ struct Answers: Codable, Equatable {
     var newRepoPublic: Bool?
     /// The line setup printed for co-devs, when this window ran it.
     var hostLine: String?
+    /// What the invite code in `joinLine` says (ggd join CODE --peek), kept so the window doesn't ask glassgames.dev again.
+    var invitePeek: InvitePeek?
 }
 
 @MainActor @Observable
@@ -144,7 +146,35 @@ final class SetupModel: GitHubChoosing {
     var flow: [Step] { [.welcome, .side, a.side == .join ? .invite : .game, .run] }
     var at: Int { flow.firstIndex(of: step) ?? 0 }
 
-    var join: JoinLine? { JoinLine.parse(a.joinLine) }
+    /// An invite code typed in the Invite step: the code is all a joiner needs (owner, 2026-12-18: "I dont want them to
+    /// have to exchange anything but the invite code"). Anything else there is read as the older line a host sent.
+    var code: String? { InviteCode.parse(a.joinLine) }
+    /// What the typed code says, once ggd has opened it.
+    var peek: InvitePeek? { code != nil && a.invitePeek?.code == code ? a.invitePeek : nil }
+    var peeking = false
+    var peekError: String?
+    /// The check value setup showed once it asked the host to let this person in.
+    var joinCheck: String?
+    var join: JoinLine? { code == nil ? JoinLine.parse(a.joinLine) : nil }
+    /// The studio's Tailscale share to accept: the line's, or (for a code, which ggd keeps) the one setup reported.
+    var inviteLink: String? {
+        if let i = join?.invite, !i.isEmpty { return i }
+        return report?.urls.first { $0.hasPrefix(JoinLine.invitePrefix) }
+    }
+    /// The studio this computer joins, from the code or the line.
+    var joinStudio: String? { peek?.studio ?? join?.host }
+
+    /// Open the typed code with ggd (`ggd join CODE --peek --json`): the studio, the game and the role, shown before going on.
+    func lookUpCode() async {
+        peekError = nil
+        guard let c = code, peek == nil, !peeking, !fake else { return }
+        peeking = true
+        defer { peeking = false }
+        switch await InvitePeek.look(c) {
+        case .success(let p): if code == c { a.invitePeek = p }
+        case .failure(let e): if code == c { peekError = e.text }
+        }
+    }
 
     init() {
         if let d = UserDefaults.standard.data(forKey: "answers"), let saved = try? JSONDecoder().decode(Answers.self, from: d) { a = saved }
@@ -240,6 +270,7 @@ final class SetupModel: GitHubChoosing {
         case .side: return a.side != nil
         case .game: return gameOK
         case .invite:
+            if code != nil { guard let p = peek else { return false }; return !p.isGitHub || !a.cloneDir.isEmpty }
             guard let j = join, j.inviteOK else { return false }
             return j.newWorkspace || j.fromStudio != nil || (j.repoOK && !a.cloneDir.isEmpty)
         default: return true
@@ -324,6 +355,13 @@ final class SetupModel: GitHubChoosing {
             }
             return f
         case .join:
+            if let c = code {
+                // ggd opens the code itself (once per computer): only where a GitHub repo is cloned comes from here.
+                guard let p = peek else { return [] }
+                var f = ["--code", c]
+                if let repo = p.repo, p.isGitHub { f += ["--dir", URL(fileURLWithPath: a.cloneDir).appendingPathComponent(repo.split(separator: "/").last.map(String.init) ?? "game").path] }
+                return f
+            }
             guard let j = join else { return [] }
             var f = ["--join", j.host]
             if j.newWorkspace {
@@ -398,6 +436,7 @@ final class SetupModel: GitHubChoosing {
         case "host-up": return enginePhase ?? "Starting your studio"
         case "agent": return "Finishing up"
         case "finish": return "Checking everything"
+        case "approval": return joinCheck.map { "Waiting for your host to let you in (your check is \($0))" } ?? "Asking your host to let you in"
         case "tailscale": return "Checking Tailscale"
         case "host-reachable": return "Finding the studio on your tailnet"
         case "clone": return "Getting your copy of the game"
@@ -466,6 +505,8 @@ final class SetupModel: GitHubChoosing {
             if openedURLs.insert(u).inserted, let url = URL(string: u) { NSWorkspace.shared.open(url) }
         } else if let l = SetupLines.joinLine(line) {
             a.hostLine = l
+        } else if let c = SetupLines.check(line) {
+            joinCheck = c
         }
     }
 

@@ -12,6 +12,16 @@ public static class Ggd
 {
     public static string Exe => Installer.Installed;
 
+    /// <summary>What an invite code says, asked of the ggd this app carries (the Invite step comes before setup installs it,
+    /// and an older ggd has no --peek).</summary>
+    public static async Task<(GlassGames.Setup.InvitePeek? Peek, string? Error)> PeekAsync(string code)
+    {
+        var exe = Installer.Bundled is { } b && File.Exists(b) ? b : Exe;
+        if (!File.Exists(exe)) return (null, "GlassGames can't find ggd to read the code.");
+        var r = await Runner.RunAsync(exe, ["join", code, "--peek", "--json"], timeout: TimeSpan.FromSeconds(60));
+        return GlassGames.Setup.InvitePeek.Read(r.Code, r.Out, r.Err);
+    }
+
     public static async Task<string?> VersionAsync() =>
         File.Exists(Exe) ? Installer.Named(await Runner.RunAsync(Exe, ["--version"], timeout: TimeSpan.FromSeconds(15))) : null;
 

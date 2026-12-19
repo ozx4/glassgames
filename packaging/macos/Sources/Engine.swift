@@ -424,6 +424,58 @@ struct JoinLine: Equatable {
     var repoOK: Bool { repo.range(of: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", options: .regularExpression) != nil }
 }
 
+/// An invite code as a person typed it (src/host_join.ts, parseCode): any case, dashes or spaces anywhere, O for 0 and I or
+/// L for 1. The code is all a joiner needs: ggd opens it into the studio, the repo and the share link.
+enum InviteCode {
+    static let alphabet = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    /// The code as XXXX-XXXX-XXXX-XXXX, or nil when the text isn't one.
+    static func parse(_ text: String) -> String? {
+        let c = text.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+            .replacingOccurrences(of: "O", with: "0").replacingOccurrences(of: "I", with: "1").replacingOccurrences(of: "L", with: "1")
+        guard c.count == 16, c.allSatisfy({ alphabet.contains($0) }) else { return nil }
+        let chars = Array(c)
+        return stride(from: 0, to: 16, by: 4).map { String(chars[$0..<$0 + 4]) }.joined(separator: "-")
+    }
+}
+
+/// What a code says (`ggd join CODE --peek --json`): never its join token or share link, which stay with ggd.
+struct InvitePeek: Codable, Equatable {
+    var code: String
+    var studio: String
+    var tailnet: String?
+    var repo: String?
+    var game: String?
+    var role: String
+    var share: Bool
+    var expires: Double?
+
+    /// The game is shared through the studio (a host without GitHub): cloned into ~/GlassGames/NAME.
+    var fromStudio: String? { repo.flatMap { JoinLine(host: studio, repo: $0).fromStudio } }
+    var isGitHub: Bool { repo.map(GameName.isRepo) == true }
+    /// No repo: the joiner starts a local workspace of their own.
+    var newWorkspace: Bool { repo == nil }
+
+    /// ggd's answer: {"ok":true,"invite":{…}} or {"ok":false,"error":"…"}; the last stdout line starting with {.
+    static func read(_ r: RunResult) -> Result<InvitePeek, PeekError> {
+        let line = r.out.split(separator: "\n").last { $0.hasPrefix("{") }.map(String.init) ?? ""
+        struct Answer: Decodable { let ok: Bool; let invite: InvitePeek?; let error: String? }
+        if let a = try? JSONDecoder().decode(Answer.self, from: Data(line.utf8)) {
+            if a.ok, let p = a.invite { return .success(p) }
+            return .failure(PeekError(text: a.error ?? "ggd couldn't read that code."))
+        }
+        let why = r.err.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+        return .failure(PeekError(text: (why ?? "ggd couldn't read that code.").replacingOccurrences(of: "error: ", with: "")))
+    }
+
+    /// Asked of the ggd this app carries (the Invite step comes before setup installs it, and an older ggd has no --peek).
+    static func look(_ code: String) async -> Result<InvitePeek, PeekError> {
+        read(await Runner.run(Installer.bundled?.path ?? Engine.ggd, ["join", code, "--peek", "--json"], timeout: 60))
+    }
+}
+
+struct PeekError: Error, Equatable { let text: String }
+
 /// The game's GitHub repo, from its checkout's own config (no git needed to read it).
 enum Checkout {
     static func isGit(_ dir: URL) -> Bool { FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) }
@@ -502,6 +554,12 @@ enum SetupLines {
         if t.hasPrefix("Starting the studio's engine") { return "Starting the studio's engine" }
         if t.hasPrefix("Building the studio's image") { return "Building the studio's image (the first time takes a few minutes)" }
         return nil
+    }
+
+    /// The check value setup prints once it has asked the host to let this person in ("your check is 7F3A").
+    static func check(_ line: String) -> String? {
+        guard let r = line.range(of: #"your check is ([0-9A-Z]{4})\."#, options: .regularExpression) else { return nil }
+        return String(line[r].dropFirst("your check is ".count).dropLast())
     }
 
     /// The line to send a co-dev, from the one setup prints after "Send each co-dev this line".

@@ -1425,6 +1425,62 @@ test("ggd join CODE: the code says which studio and repo; setup knocks, shows th
   await assert.rejects(setupCommand(undefined, { code: code, host: true }, h.deps), /for joining a studio/);
 });
 
+test("an invite code is opened once per computer: later runs, status included, don't fetch it again (glassgames.dev forgets a box after 20 fetches)", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const box = sealInvite(code, { v: 1, studio: "glassgames", tailnet: "tail1234.ts.net", repo: "example-org/example-game", token: "m".repeat(32), role: "dev" });
+  const asked: string[] = [];
+  const fetch: Fetch = async (url) => (asked.push(url), { status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } });
+  const h = harness({ fetch, run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(TS_UP) : cmd === "ssh" ? ok("waiting 7F3A\n") : undefined) });
+  h.deps.sleep = async () => undefined;
+  const dir = path.join(h.dir, "clone");
+  await setupCommand(undefined, { code, yes: true, noWait: true, dir }, h.deps);
+  assert.equal(asked.length, 1, h.say());
+  await setupCommand("status", { code, json: true, dir }, h.deps);
+  await setupCommand(undefined, { code, yes: true, noWait: true, dir }, h.deps);
+  assert.equal(asked.length, 1, "the saved invite is used, not a second fetch");
+  // the knock still carries the code's token
+  assert.ok(h.runs.filter((r) => r.cmd === "ssh" && r.args.at(-2) === "join").every((r) => r.args.at(-1) === "m".repeat(32)));
+  // another code is opened afresh
+  const other = "Z7QM2DXR9PFA3HWE";
+  await assert.rejects(setupCommand(undefined, { code: other, yes: true, noWait: true }, h.deps), /doesn't open this invite/);
+  assert.equal(asked.length, 2);
+});
+
+test("review: a host computer switching to a code keeps the code's token, and a second code takes nothing from the first", async () => {
+  const boxes: Record<string, string> = {
+    K7QM2D: sealInvite("K7QM2DXR9PFA3HWE", { v: 1, studio: "studioa", repo: "example-org/example-game", share: "https://login.tailscale.com/admin/invite/AaAa1111", token: "a".repeat(32), role: "dev" }),
+    Z7QM2D: sealInvite("Z7QM2DXR9PFA3HWE", { v: 1, studio: "studiob", token: "b".repeat(32), role: "dev" }),
+  };
+  const fetch: Fetch = async (url) => {
+    const box = boxes[url.slice(-6)];
+    return box ? { status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } } : { status: 404, text: async () => "{}", headers: { get: () => null } };
+  };
+  const h = harness({ fetch, run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(TS_UP) : cmd === "ssh" ? ok("waiting 7F3A\n") : undefined) });
+  h.deps.sleep = async () => undefined;
+  fs.mkdirSync(path.dirname(h.deps.stateFile), { recursive: true });
+  fs.writeFileSync(h.deps.stateFile, JSON.stringify({ mode: "host", answers: { github: "o/r" }, marks: {} }));
+  await setupCommand(undefined, { code: "K7QM2DXR9PFA3HWE", yes: true, noWait: true }, h.deps);
+  assert.equal(JSON.parse(fs.readFileSync(h.deps.stateFile, "utf8")).answers.joinToken, "a".repeat(32), `the switch to join kept the code's token: ${h.say()}`);
+  await setupCommand(undefined, { code: "Z7QM2DXR9PFA3HWE", yes: true, noWait: true }, h.deps);
+  const saved = JSON.parse(fs.readFileSync(h.deps.stateFile, "utf8"));
+  assert.equal(saved.answers.host, "studiob");
+  assert.equal(saved.answers.cloneRepo, undefined, "the first code's repo isn't cloned for the second studio");
+  assert.equal(saved.answers.invite, undefined, "nor its share link kept");
+  assert.equal(saved.answers.joinToken, "b".repeat(32));
+});
+
+test("a code with no repo starts a local workspace, and terminal setup takes the code when asked where to join", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const box = sealInvite(code, { v: 1, studio: "glassgames", token: "n".repeat(32), role: "viewer" });
+  const fetch: Fetch = async () => ({ status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } });
+  const h = harness({ tty: true, answers: ["join", "k7qm 2dxr 9pfa 3hwe"], fetch, run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(TS_UP) : cmd === "ssh" ? ok("waiting 7F3A\n") : undefined) });
+  h.deps.sleep = async () => undefined;
+  await setupCommand(undefined, { noWait: true, noOpen: true }, h.deps);
+  assert.match(h.say(), /Invite code accepted: joining the studio at glassgames, as viewer/);
+  assert.match(h.say(), /your check is 7F3A/);
+  assert.ok(h.runs.some((r) => r.cmd === "ssh" && r.args.at(-1) === "n".repeat(32)), "it knocked with the code's token");
+});
+
 test("a game the studio shares waits for the host's yes before it is cloned through the door", async () => {
   const code = "K7QM2DXR9PFA3HWE";
   const token = "k".repeat(32);

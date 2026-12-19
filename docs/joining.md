@@ -35,6 +35,11 @@ If you don't have GlassGames yet, this installs it and joins in one go: `curl -f
 sh -s -- --code K7QM-2DXR-9PFA-3HWE`. On Windows, in PowerShell:
 `& ([scriptblock]::Create((irm https://glassgames.dev/install.ps1))) --code K7QM-2DXR-9PFA-3HWE`.
 
+In the GlassGames app (Mac or Windows), choose to join a studio and type the code on the Your invite page. The code is
+all you need: the app shows the studio, the game and the role it carries (`ggd join CODE --peek` shows the same in a
+terminal, and does nothing else), then sets everything up and waits for your host's yes. Terminal setup takes the code
+too: when `ggd setup` asks where to join, type the code.
+
 You can also ask your coding agent: "Join my GlassGames studio: follow https://glassgames.dev/ggd-agents-join with
 invite code K7QM-2DXR-9PFA-3HWE". That walkthrough is [ggd-agents-join.md](ggd-agents-join.md).
 

@@ -145,6 +145,30 @@ export function inviteApi(fetchFn: Fetch = realFetch, base = process.env.GLASSGA
   };
 }
 
+/** What a code says, for the joiner to see before they go on: never the join token or the share link itself. */
+export interface InvitePeek {
+  code: string;
+  studio: string;
+  tailnet?: string;
+  repo?: string;
+  game?: string;
+  role: Role;
+  /** The code carries a Tailscale share link: the joiner is on another tailnet and accepts it in their browser. */
+  share: boolean;
+  /** Epoch seconds (0 when glassgames.dev didn't say). */
+  expires: number;
+}
+
+/** Look a code up and open it, to show what it says (`ggd join CODE --peek`). Throws on a malformed, unknown or wrong code. */
+export async function peekCode(input: string, api: InviteApi): Promise<InvitePeek> {
+  const code = parseCode(input);
+  if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
+  const box = await api.get(codeId(code));
+  if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
+  const p = openInvite(code, box.box);
+  return { code: formatCode(code), studio: p.studio, ...(p.tailnet ? { tailnet: p.tailnet } : {}), ...(p.repo ? { repo: p.repo } : {}), ...(p.game ? { game: p.game } : {}), role: p.role, share: Boolean(p.share), expires: box.expires };
+}
+
 // ---------- what the host keeps ----------
 
 export interface CodeInvite {

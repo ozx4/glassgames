@@ -172,11 +172,17 @@ enum Snapshot {
             ]
         }
         m.a.hostLine = m.a.gameKind == "github" ? nil : "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game"
-        m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123"
+        // The joiner's invite: the code alone (GG_INVITE=line shows the older line a host on an older ggd sends).
+        m.a.joinLine = "K7QM-2DXR-9PFA-3HWE"
+        m.a.invitePeek = InvitePeek(code: "K7QM-2DXR-9PFA-3HWE", studio: "glassgames", tailnet: "tail1234.ts.net", repo: "example/my-game", game: "My Game", role: "dev", share: true, expires: nil)
         m.a.cloneDir = Env.home.appendingPathComponent("Developer").path
         if Env.process["GG_LOCAL"] == "1" {
-            // A host without GitHub: its line sends co-devs to a workspace of their own.
-            m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123"
+            // A host without GitHub: its code sends co-devs to a workspace of their own.
+            m.a.invitePeek?.repo = nil
+            m.a.invitePeek?.game = nil
+        }
+        if Env.process["GG_INVITE"] == "line" {
+            m.a.joinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123"
         }
         let step = SetupModel.Step(rawValue: Env.process["GG_STEP"] ?? "welcome") ?? .welcome
         if step == .run || step == .done || manage { m.installedVersion = "ggd 0.3.0"; seedRun(m, side, defaultState: manage ? "complete" : "waiting") }

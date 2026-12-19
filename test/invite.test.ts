@@ -11,7 +11,7 @@ import { startSupervisor } from "../src/host_supervisor.ts";
 import type { Fetch } from "../src/setup_tailscale.ts";
 import { knockHere } from "../src/bridge.ts";
 import { applyPeople } from "../src/host.ts";
-import { hashToken, openInvite, parseCode } from "../src/host_join.ts";
+import { hashToken, openInvite, parseCode, peekCode, sealInvite, type InviteApi } from "../src/host_join.ts";
 
 const KEY = "tskey-api-VERYSECRETKEY999";
 const CODE = "abcDEF123_-xyz";
@@ -666,4 +666,17 @@ test("three wrong check values turn a request down, and a late, stale copy of th
   await hostCommand(["people", "remove", "sam@example.com"], t.o2, deps);
   await applyPeople(deps, t.o2, t.dir, stale, false);
   assert.ok(!Object.hasOwn(JSON.parse(fs.readFileSync(path.join(t.dir, "hub.json"), "utf8")).people, "sam@example.com"), "the studio's config follows the state, not the stale copy");
+});
+
+test("peekCode shows what a code says (studio, repo, role, a share or not) and never its token or share link", async () => {
+  const code = "K7QM2DXR9PFA3HWE";
+  const box = sealInvite(code, { v: 1, studio: "glassgames", tailnet: "tail1234.ts.net", repo: "example-org/example-game", share: "https://login.tailscale.com/admin/invite/AbCd1234", token: "t".repeat(32), role: "dev", game: "Example Game" });
+  const ids: string[] = [];
+  const api: InviteApi = { put: async () => ({ expires: 0 }), get: async (id) => (ids.push(id), id === "K7QM2D" ? { box, expires: 1_900_000_000 } : undefined), revoke: async () => undefined };
+  const p = await peekCode("k7qm-2dxr-9pfa-3hwe", api);
+  assert.deepEqual(p, { code: "K7QM-2DXR-9PFA-3HWE", studio: "glassgames", tailnet: "tail1234.ts.net", repo: "example-org/example-game", game: "Example Game", role: "dev", share: true, expires: 1_900_000_000 });
+  assert.doesNotMatch(JSON.stringify(p), /tttt|AbCd1234/);
+  assert.deepEqual(ids, ["K7QM2D"]);
+  await assert.rejects(peekCode("ZZZZ-2DXR-9PFA-3HWE", api), /isn't known/);
+  await assert.rejects(peekCode("nope", api), /isn't an invite code/);
 });

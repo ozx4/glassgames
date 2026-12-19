@@ -23,6 +23,37 @@ internal static class Setup
         T.Check(studio is { FromStudio: "workspace-1a2b3c4d", NewWorkspace: false }, "a line that clones through the studio");
         T.Check(JoinLine.Parse("--join glassgames --repo studio:../x")?.FromStudio is null, "a studio repo name with a path in it is refused");
         T.Check(JoinLine.Parse("hello there") is null, "words that aren't a line");
+
+        // An invite code is all a joiner types: any case, spaces or dashes, O for 0 and I or L for 1 (src/host_join.ts parseCode).
+        T.Check(InviteCode.Parse("k7qm 2dxr 9pfa 3hwe") == "K7QM-2DXR-9PFA-3HWE" && InviteCode.Parse(" K7QM2DXR9PFA3HWE\n") == "K7QM-2DXR-9PFA-3HWE", "a code as typed");
+        T.Check(InviteCode.Parse("O7QM-2DXR-9PFA-3HWI") == "07QM-2DXR-9PFA-3HW1", "O reads as 0, I as 1");
+        T.Check(InviteCode.Parse("K7QM-2DXR-9PFA-3HW") is null && InviteCode.Parse("K7QM-2DXR-9PFA-3HWU") is null && InviteCode.Parse("glassgames") is null, "too short, a letter not in the alphabet, or a name: not a code");
+        var (peeked, _) = InvitePeek.Read(0, "noise\n{\"ok\":true,\"invite\":{\"code\":\"K7QM-2DXR-9PFA-3HWE\",\"studio\":\"glassgames\",\"repo\":\"example/my-game\",\"role\":\"dev\",\"share\":true,\"expires\":0}}\n", "");
+        T.Check(peeked is { Studio: "glassgames", IsGitHub: true, Share: true, Role: "dev" }, "ggd's peek answer is read");
+        var (none, why) = InvitePeek.Read(1, "{\"ok\":false,\"error\":\"That code isn't known: ask your host for a new one.\"}\n", "");
+        T.Check(none is null && why!.StartsWith("That code isn't known"), "a code ggd can't open says ggd's own words");
+        T.Check(InvitePeek.Read(1, "", "error: boom\n").Error == "boom", "no JSON: the last line of stderr");
+        T.Check(new InvitePeek("K", "s", null, "studio:star-fall", null, "dev", false).FromStudio == "star-fall" && new InvitePeek("K", "s", null, null, null, "dev", false).NewWorkspace, "a studio-shared game, or none: a local workspace");
+        T.Check(SetupLines.Check("Asked your host to let you in. If they ask, your check is 7F3A.") == "7F3A" && SetupLines.Check("hello") is null, "the check value setup shows is read");
+
+        // The code's flags: ggd opens the code; the app adds only where a GitHub repo is cloned, once ggd has said what the code holds.
+        var cm = new SetupModel(AppSettings.Memory());
+        cm.A.Side = Side.Join; cm.A.CloneDir = @"C:\Dev"; cm.A.JoinLine = "k7qm-2dxr-9pfa-3hwe";
+        T.Check(cm.AnswerFlags.Count == 0 && cm.Join is null, "a code not yet opened: no flags, and it is never read as a line");
+        cm.CurrentStep = SetupModel.Step.Invite;
+        T.Check(!cm.CanContinue, "no Continue before the code is opened");
+        var asked = 0;
+        cm.LookUpCodeAsync(c => { asked++; return Task.FromResult<(InvitePeek?, string?)>((new InvitePeek(c, "glassgames", "tail1234.ts.net", "example/my-game", null, "dev", false), null)); }).GetAwaiter().GetResult();
+        T.Check(cm.AnswerFlags.SequenceEqual(["--code", "K7QM-2DXR-9PFA-3HWE", "--dir", System.IO.Path.Combine(@"C:\Dev", "my-game")]), "an opened code: --code and where the repo goes");
+        T.Check(cm.CanContinue && cm.JoinStudio == "glassgames", "Continue once the code is opened");
+        cm.LookUpCodeAsync(c => { asked++; return Task.FromResult<(InvitePeek?, string?)>((null, "x")); }).GetAwaiter().GetResult();
+        T.Check(asked == 1, "an opened code isn't looked up again");
+        cm.A.InvitePeek = cm.A.InvitePeek! with { Repo = "studio:star-fall" };
+        T.Check(cm.AnswerFlags.SequenceEqual(["--code", "K7QM-2DXR-9PFA-3HWE"]), "a game the studio shares: the code alone");
+        cm.A.JoinLine = "Z7QM-2DXR-9PFA-3HWE";
+        T.Check(cm.Peek is null && cm.AnswerFlags.Count == 0 && !cm.CanContinue, "another code: what the first said doesn't carry over");
+        cm.LookUpCodeAsync(c => Task.FromResult<(InvitePeek?, string?)>((null, "That code isn't known."))).GetAwaiter().GetResult();
+        T.Check(cm.PeekError == "That code isn't known." && !cm.CanContinue, "a code ggd can't open: its words, and no Continue");
         T.Check(JoinLine.Parse("--join glassgames --invite https://evil.example/x")?.InviteOK == false, "an invite that isn't Tailscale's is refused");
 
         // The card's headline comes from the step that holds setup, never from the log's last line.

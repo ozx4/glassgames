@@ -1446,6 +1446,29 @@ test("an invite code is opened once per computer: later runs, status included, d
   assert.equal(asked.length, 2);
 });
 
+test("review: a host computer switching to a code keeps the code's token, and a second code takes nothing from the first", async () => {
+  const boxes: Record<string, string> = {
+    K7QM2D: sealInvite("K7QM2DXR9PFA3HWE", { v: 1, studio: "studioa", repo: "example-org/example-game", share: "https://login.tailscale.com/admin/invite/AaAa1111", token: "a".repeat(32), role: "dev" }),
+    Z7QM2D: sealInvite("Z7QM2DXR9PFA3HWE", { v: 1, studio: "studiob", token: "b".repeat(32), role: "dev" }),
+  };
+  const fetch: Fetch = async (url) => {
+    const box = boxes[url.slice(-6)];
+    return box ? { status: 200, text: async () => JSON.stringify({ box, expires: 0 }), headers: { get: () => null } } : { status: 404, text: async () => "{}", headers: { get: () => null } };
+  };
+  const h = harness({ fetch, run: (cmd, a) => (cmd === "tailscale" && a[0] === "status" ? ok(TS_UP) : cmd === "ssh" ? ok("waiting 7F3A\n") : undefined) });
+  h.deps.sleep = async () => undefined;
+  fs.mkdirSync(path.dirname(h.deps.stateFile), { recursive: true });
+  fs.writeFileSync(h.deps.stateFile, JSON.stringify({ mode: "host", answers: { github: "o/r" }, marks: {} }));
+  await setupCommand(undefined, { code: "K7QM2DXR9PFA3HWE", yes: true, noWait: true }, h.deps);
+  assert.equal(JSON.parse(fs.readFileSync(h.deps.stateFile, "utf8")).answers.joinToken, "a".repeat(32), `the switch to join kept the code's token: ${h.say()}`);
+  await setupCommand(undefined, { code: "Z7QM2DXR9PFA3HWE", yes: true, noWait: true }, h.deps);
+  const saved = JSON.parse(fs.readFileSync(h.deps.stateFile, "utf8"));
+  assert.equal(saved.answers.host, "studiob");
+  assert.equal(saved.answers.cloneRepo, undefined, "the first code's repo isn't cloned for the second studio");
+  assert.equal(saved.answers.invite, undefined, "nor its share link kept");
+  assert.equal(saved.answers.joinToken, "b".repeat(32));
+});
+
 test("a code with no repo starts a local workspace, and terminal setup takes the code when asked where to join", async () => {
   const code = "K7QM2DXR9PFA3HWE";
   const box = sealInvite(code, { v: 1, studio: "glassgames", token: "n".repeat(32), role: "viewer" });

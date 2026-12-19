@@ -1247,17 +1247,33 @@ async function openCode(o: SetupOptions, st: State, d: SetupDeps, say: (t: strin
   if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
   const rest: SetupOptions = { ...o };
   delete rest.code;
+  // A computer set up to host switches to joining here, before the code's token is kept (the later switch would drop it).
+  if (st.mode && st.mode !== "join") {
+    say(`Switching this computer's setup from ${st.mode} to join: the earlier answers are set aside.`);
+    st.answers = {};
+    st.marks = {};
+    st.mode = "join";
+  }
   const a = st.answers;
   // A code with no repo: the host has no game to clone yet, so the joiner starts a local workspace (as the line's --new-workspace).
   const local = (repo: string | undefined): SetupOptions => (repo === undefined && rest.dir === undefined && !a.cloneRepo && !a.dir ? { newWorkspace: true } : {});
-  if (st.mode === "join" && a.codeId === codeId(code) && a.host) return { ...rest, ...local(rest.repo) };
+  // The same code again: what it said is kept, while it still has a knock to make or has let this person in. A token the
+  // host turned down or that expired is gone, so the code is looked up again, and glassgames.dev says it's gone.
+  if (st.mode === "join" && a.codeId === codeId(code) && a.host && (a.joinToken || st.marks.approval === "ok")) return { ...rest, ...local(rest.repo) };
   const box = await inviteApi(d.fetch).get(codeId(code));
   if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
   const p = openInvite(code, box.box);
+  // Another code: nothing the last one said carries over (its repo, folder, share link, or the steps it got through);
+  // this run's own flags set them again below.
+  if (a.codeId !== codeId(code)) {
+    delete a.cloneRepo;
+    delete a.dir;
+    delete a.invite;
+    for (const m of ["approval", "clone", "ssh-check", "finish"]) delete st.marks[m];
+  }
   // The studio's full name on its tailnet when the code says it: ssh then trusts the name the host gave, not a short one.
   const repo = rest.repo ?? p.repo;
   const next: SetupOptions = { ...rest, join: p.tailnet ? `${p.studio}.${p.tailnet}` : p.studio, ...(repo !== undefined ? { repo } : {}), ...(rest.invite === undefined && p.share ? { invite: p.share } : {}), ...local(repo) };
-  if (a.codeId !== codeId(code)) delete st.marks.approval;
   a.joinToken = p.token;
   a.codeId = codeId(code);
   say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);

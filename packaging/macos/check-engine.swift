@@ -659,6 +659,35 @@ struct CheckEngine {
         // A real signature check: this test binary's own app isn't Drycraf's.
         check(AppUpdate.verify(app: URL(fileURLWithPath: "/System/Applications/Calculator.app")) != nil, "an app signed by Apple, not Drycraf, is refused by the same check")
 
+        // The studio's tailnet: ggd host tailnet --json is read, Allow asks as the brief says, and a move waits for the new tailnet.
+        let tailJSON = "{\"tailnet\":{\"name\":\"tail1234.ts.net\",\"studio\":\"glassgames.tail1234.ts.net\",\"hostTailnet\":\"tailhost.ts.net\",\"sameTailnet\":false,\"entries\":["
+            + "{\"key\":\"ada@example.com\",\"kind\":\"person\",\"name\":\"ada@example.com\",\"login\":\"ada@example.com\",\"devices\":[{\"name\":\"adas-studio\",\"os\":\"macOS\",\"online\":true}],\"online\":true,\"access\":\"allowed\",\"role\":\"owner\",\"studioOwner\":true},"
+            + "{\"key\":\"sam@example.com\",\"kind\":\"person\",\"name\":\"sam@example.com\",\"login\":\"sam@example.com\",\"devices\":[{\"name\":\"sams-laptop\",\"online\":true},{\"name\":\"sams-phone\",\"online\":false}],\"online\":true,\"access\":\"denied\"},"
+            + "{\"key\":\"machine:build-box\",\"kind\":\"machine\",\"name\":\"build-box\",\"tags\":[\"tag:buildbox\"],\"os\":\"linux\",\"devices\":[],\"online\":false,\"access\":\"default\"},"
+            + "{\"key\":\"machine:sams-mini\",\"kind\":\"machine\",\"name\":\"sams-mini\",\"tags\":[\"tag:sams-mini\"],\"devices\":[],\"online\":true,\"access\":\"allowed\",\"role\":\"dev\",\"claimedBy\":\"sam@example.com\"}]}}"
+        let tn = try? Manage.decode(Manage.Tailnet.self, GgdReply.object(tailJSON) ?? [:], key: "tailnet")
+        check(tn?.entries.count == 4 && tn?.name == "tail1234.ts.net" && tn?.line == "The studio is on tail1234.ts.net as glassgames.tail1234.ts.net.", "ggd host tailnet --json is read: its rows and the 'on TAILNET as DNSNAME' line")
+        check(tn?.warning == "This computer is on tailhost.ts.net, so its devices can't reach the studio." && Manage.Tailnet(name: "a.ts.net", studio: nil, hostTailnet: "a.ts.net", sameTailnet: true, entries: []).warning == nil && Manage.Tailnet(name: "a.ts.net", studio: nil, entries: []).warning == nil, "the other-tailnet warning shows only when sameTailnet is false (not when it is true or absent)")
+        if let e = tn?.entries {
+            check(e[0].lockedLabel == "Owner: change in People" && e[3].lockedLabel == "Comes in as sam@example.com" && e[1].lockedLabel == nil && e[2].lockedLabel == nil, "an owner row and a claimed machine show their label; others have Allow and Deny")
+            check(e[1].detail == "sams-laptop, sams-phone" && e[2].detail == "tag:buildbox · Linux" && e[0].studioOwner == true && e[1].studioOwner == nil, "a person's second line is their devices, a machine's its tags and OS")
+            check(e[1].denyCaption == "you set it" && e[2].denyCaption == nil && e[3].denyCaption == nil && e[0].denyCaption == nil, "a Deny the host set is captioned 'you set it'; a default Deny and an allowed row are not")
+            let denied = TailnetAllow.steps(e[1], role: "dev")
+            check(denied.map(\.text) == ["You set sam@example.com to Deny. Allow them anyway?", "Are you sure? sam@example.com gets into the studio as dev."], "a row set to Deny asks exactly twice in all (no third, usual question), with the brief's words")
+            let fresh = TailnetAllow.steps(e[2], role: "viewer")
+            check(fresh.map(\.text) == ["Allow build-box as viewer? Only this machine comes in; others with its tags don't."], "a default row asks once, and a machine's question says only this machine comes in")
+            check(TailnetAllow.args(e[1], role: "dev") == ["host", "tailnet", "allow", "sam@example.com", "--role", "dev", "--after-deny"] && TailnetAllow.args(e[2], role: "viewer") == ["host", "tailnet", "allow", "machine:build-box", "--role", "viewer"] && TailnetAllow.args(e[2], role: "owner").contains("dev") && !TailnetAllow.args(e[2], role: "owner").contains("owner"), "--after-deny only for a denied row, and a role is never owner")
+        } else { check(false, "the tailnet rows") }
+        let mv = TailnetMove.Reply(["move": ["from": "tail1234.ts.net", "state": "sign-in", "url": "https://login.tailscale.com/a/abc123", "notes": ["one", "two"]]])
+        check(mv?.state == "sign-in" && mv?.url == "https://login.tailscale.com/a/abc123" && mv?.from == "tail1234.ts.net" && mv?.notes == ["one", "two"], "a move's sign-in answer is read")
+        check(TailnetMove.Reply(["move": ["from": NSNull(), "state": "sign-in", "url": "https://evil.example/a/abc"]])?.url == nil && TailnetMove.Reply(["move": ["state": "sign-in", "url": "http://login.tailscale.com/a/x"]])?.url == nil && TailnetMove.Reply(["move": ["state": "sign-in", "url": "https://login.tailscale.com.evil.example/a"]])?.url == nil && TailnetMove.Reply(["nothing": 1]) == nil, "a sign-in link off login.tailscale.com is never opened, and an answer without a move is refused")
+        let was = "tail1234.ts.net"
+        func status(_ online: Bool, _ t: String?) -> [String: Any] { ["tailscale": ["online": online, "tailnet": t as Any]] }
+        check(TailnetMove.decide(from: was, status: status(true, "tailhost.ts.net"), elapsed: 10) == .done(tailnet: "tailhost.ts.net"), "the move is done when the studio is online on another tailnet")
+        check(TailnetMove.decide(from: was, status: status(true, was), elapsed: 10) == .keepWaiting && TailnetMove.decide(from: was, status: status(false, "tailhost.ts.net"), elapsed: 10) == .keepWaiting && TailnetMove.decide(from: was, status: nil, elapsed: 10) == .keepWaiting && TailnetMove.decide(from: was, status: ["tailscale": NSNull()], elapsed: 10) == .keepWaiting, "still the old tailnet, offline, or no answer: keep waiting")
+        check(TailnetMove.decide(from: nil, status: status(true, "tailhost.ts.net"), elapsed: 1) == .done(tailnet: "tailhost.ts.net") && TailnetMove.decide(from: was, status: status(false, nil), elapsed: 15 * 60) == .giveUp && TailnetMove.decide(from: was, status: status(false, nil), elapsed: 15 * 60 - 1) == .keepWaiting && TailnetMove.pollEvery == 3, "from nothing, any tailnet counts; it gives up at 15 minutes; it polls every 3 seconds")
+        check(TailnetMove.confirmBody(from: was) == "The studio signs out of tail1234.ts.net and signs in again with the account you choose. Everyone in the studio is disconnected; machines allowed on tail1234.ts.net and open invite codes are removed.", "the move's confirmation says what is removed")
+
         print(failures == 0 ? "all passed" : "\(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }

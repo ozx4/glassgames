@@ -82,6 +82,8 @@ internal sealed class MainWindow : Window
         _updates.Changed += Schedule;
         _upgrade.Changed += () => { _purchase.Update(); Schedule(); };
         _setup.ChooseFolder = ChooseFolderAsync;
+        _manage.ChooseFile = ChooseFileAsync;
+        _manage.OpenLink = u => _ = Windows.System.Launcher.LaunchUriAsync(new Uri(u));
 
         // Coming forward checks the saved licenses again, renews a membership near its end, and asks about a purchase still waiting on its key.
         Activated += (_, e) =>
@@ -172,6 +174,14 @@ internal sealed class MainWindow : Window
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    private async Task<string?> ChooseFileAsync(string message)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker { SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary, CommitButtonText = "Choose" };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, _hwnd);
+        return (await picker.PickSingleFileAsync())?.Path;
+    }
 
     private async Task<string?> ChooseFolderAsync(string message, string start)
     {

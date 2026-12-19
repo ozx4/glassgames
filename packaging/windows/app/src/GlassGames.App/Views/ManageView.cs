@@ -78,7 +78,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
             Section.Invites => Invites(),
             Section.Requests => Requests(),
             Section.People => People(root),
-            Section.Studio => Studio(),
+            Section.Studio => Studio(root),
             _ => SettingsPane(),
         };
         Grid.SetRow(section, 1);
@@ -404,7 +404,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
 
     // MARK: Studio
 
-    private FrameworkElement Studio()
+    private FrameworkElement Studio(XamlRoot root)
     {
         var s = new StackPanel { Spacing = 16 };
         if (!Joined && setup.AgentCardOpen) s.Children.Add(GamesView.ConnectAgentCard(setup));
@@ -425,7 +425,114 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         keys.Children.Add(G.Key(Joined ? "Open the workspace" : "Open the studio", setup.OpenStudio, G.KeyKind.Silver));
         if (!Joined) keys.Children.Add(G.Key("Check again", () => _ = mm.RefreshAsync(Section.Studio), G.KeyKind.Graphite));
         s.Children.Add(keys);
+        if (!Joined)
+        {
+            s.Children.Add(TailscaleCard(root));
+            s.Children.Add(TailnetListCard(root));
+        }
         return Pane(Section.Studio, Joined ? "Your workspace on the shared studio." : "How the shared studio is doing, from ggd host status.", Scroll(s), fill: true);
+    }
+
+    // MARK: Tailscale and the studio's tailnet
+
+    private FrameworkElement TailscaleCard(XamlRoot root)
+    {
+        var col = new StackPanel { Spacing = 10 };
+        col.Children.Add(G.Text("Tailscale", 14, G.Ink, semibold: true));
+        var t = mm.Tailnet;
+        if (t is not null) col.Children.Add(DotLine(G.Text(Tailnet.OnLine(t.Name, t.Studio), 13, G.Ink, wrap: true), false));
+        else if (mm.TailnetError is { } err) col.Children.Add(Parts.Warn(err));
+        if (t is { Mismatch: true }) col.Children.Add(DotLine(G.Text(Tailnet.MismatchLine(t.HostTailnet), 13, G.Amber, wrap: true), true));
+        switch (mm.Move)
+        {
+            case MoveStage.Waiting:
+                col.Children.Add(Parts.Cols("auto *", new ProgressRing { Width = 16, Height = 16, IsActive = true, Margin = new Thickness(0, 0, 10, 0) }, G.Text(Tailnet.Waiting, 13, G.Ink, wrap: true)));
+                var wk = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                if (mm.MoveUrl is not null) wk.Children.Add(G.Key("Open the sign-in page again", mm.ReopenSignIn, G.KeyKind.Graphite));
+                wk.Children.Add(G.Key("Cancel", mm.CancelMove, G.KeyKind.Graphite));
+                col.Children.Add(wk);
+                break;
+            case MoveStage.Done:
+                col.Children.Add(DotLine(G.Text(Tailnet.DoneLine(mm.MoveTailnet), 13, G.Ink, wrap: true), false));
+                foreach (var n in mm.MoveNotes) col.Children.Add(G.Text(n, 12, G.Ink2, wrap: true));
+                break;
+        }
+        if (mm.Move != MoveStage.Waiting)
+            col.Children.Add(G.Key("Move to another tailnet…", () => ConfirmMove(root), G.KeyKind.Graphite, !mm.Working.Contains("tailnet-move")));
+        return G.Raised(col, 14, pad: new Thickness(16));
+    }
+
+    private async void ConfirmMove(XamlRoot root)
+    {
+        var d = new ContentDialog
+        {
+            XamlRoot = root, Title = Tailnet.MoveTitle, Content = new TextBlock { Text = Tailnet.MoveBody(mm.Tailnet?.Name), TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = "Sign in with the browser", SecondaryButtonText = "Use an auth key file…", CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary, RequestedTheme = ElementTheme.Dark,
+        };
+        var r = await d.ShowAsync();
+        if (r == ContentDialogResult.Primary) _ = mm.StartMoveAsync(null);
+        else if (r == ContentDialogResult.Secondary && mm.ChooseFile is { } pick && await pick("Choose the auth key file.") is { Length: > 0 } path) _ = mm.StartMoveAsync(path);
+    }
+
+    private FrameworkElement TailnetListCard(XamlRoot root)
+    {
+        var col = new StackPanel { Spacing = 8 };
+        col.Children.Add(G.Text("Who's on the studio's tailnet", 14, G.Ink, semibold: true));
+        col.Children.Add(G.Text(Tailnet.ListLine, 12.5, G.Ink2, wrap: true));
+        if (mm.Tailnet is { } t)
+        {
+            if (t.Entries.Count == 0) col.Children.Add(G.Text(Tailnet.Empty, 13, G.Ink2, wrap: true));
+            foreach (var e in t.Entries) col.Children.Add(TailnetRow(root, e));
+        }
+        else if (mm.TailnetError is { } err) col.Children.Add(Parts.Warn(err));
+        else col.Children.Add(Spinner());
+        return G.Raised(col, 14, pad: new Thickness(16));
+    }
+
+    private FrameworkElement TailnetRow(XamlRoot root, TailnetEntry e)
+    {
+        var busy = mm.Working.Contains($"tailnet-{e.Key}");
+        var dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = e.Online ? G.Sage : G.Br(0x74737d), VerticalAlignment = VerticalAlignment.Center };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { G.Text(e.Name, 13, G.Ink, semibold: true) } };
+        if (e.StudioOwner) head.Children.Add(G.Text("signed the studio in", 11.5, G.Ink3));
+        var texts = Parts.VStack(3, head);
+        if (e.Detail.Length > 0) texts.Children.Add(G.Text(e.Detail, 12, G.Ink2, wrap: true));
+        texts.VerticalAlignment = VerticalAlignment.Center;
+        texts.Margin = new Thickness(10, 0, 8, 0);
+        FrameworkElement control;
+        if (e.FixedLabel is { } label) control = G.Text(label, 12, G.Ink2);
+        else
+        {
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            if (e.Allowed) actions.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Center, Child = G.Text(Text.RoleName(e.Role ?? "dev"), 12, G.Ink2) });
+            else if (e.DenyCaption is { } cap) actions.Children.Add(new Border { VerticalAlignment = VerticalAlignment.Center, Child = G.Text(cap, 11.5, G.Amber) });
+            if (!e.Allowed) actions.Children.Add(Parts.Picker(Roles, mm.RoleFor(e), v => mm.TailnetRoles[e.Key] = v));
+            actions.Children.Add(Parts.Segmented([("allow", "Allow"), ("deny", "Deny")], e.Allowed ? "allow" : "deny",
+                v => { if (v == "allow") ConfirmAllow(root, e); else _ = mm.DenyEntryAsync(e); }, 150));
+            actions.IsHitTestVisible = !busy;
+            actions.Opacity = busy ? 0.5 : 1;
+            control = actions;
+        }
+        control.VerticalAlignment = VerticalAlignment.Center;
+        return G.Raised(new Border { MinHeight = 52, Padding = new Thickness(14, 6, 14, 6), Child = Parts.Cols("12 * auto", dot, texts, control) }, 11, shadow: false);
+    }
+
+    /// <summary>Every yes in turn; the allow runs only after the last one, and Cancel on any of them does nothing.</summary>
+    private async void ConfirmAllow(XamlRoot root, TailnetEntry e)
+    {
+        var role = mm.RoleFor(e);
+        foreach (var step in Tailnet.AllowSteps(e, role))
+        {
+            var d = new ContentDialog
+            {
+                XamlRoot = root, Title = step.Title, PrimaryButtonText = step.Yes, CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close, RequestedTheme = ElementTheme.Dark,
+            };
+            if (step.Body.Length > 0) d.Content = new TextBlock { Text = step.Body, TextWrapping = TextWrapping.Wrap };
+            if (await d.ShowAsync() != ContentDialogResult.Primary) return;
+        }
+        _ = mm.AllowAsync(e, role);
     }
 
     private static FrameworkElement DotLine(UIElement text, bool warn)

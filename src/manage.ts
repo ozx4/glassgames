@@ -477,7 +477,7 @@ export function tailnetCards(s: ManageState, d: Data, w: number, room: number): 
   all.slice(first, first + seen).forEach((e, j) => {
     const i = first + j;
     const lock = tailnetLock(e);
-    const access = lock ?? (e.access === "allowed" ? `Allow (${e.role ?? "dev"})` : "Deny");
+    const access = lock ?? (e.access === "allowed" ? `Allow (${e.role ?? "dev"})` : e.access === "denied" ? "Deny (you set it)" : "Deny");
     out.push(fit(`${i === s.index ? "▸" : " "} ${e.online ? "●" : "○"} ${tailnetWho(e)}${e.studioOwner ? "  signed the studio in" : ""}  ·  ${access}`, w));
     const sub = e.kind === "person" ? e.devices.map((x) => cleanText(x.name)).join(", ") : [...(e.tags ?? []).map(cleanText), ...(e.os ? [cleanText(e.os)] : [])].join(", ");
     out.push(fit(`      ${sub}`, w));

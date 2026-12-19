@@ -430,7 +430,7 @@ test("the Studio tab draws the Tailscale card and every tailnet row with its acc
   assert.match(text, /m Move to another tailnet…/);
   assert.match(text, /Nobody gets in by being on the tailnet: everyone starts at Deny\./);
   assert.match(text, /● owner@example\.com {2}signed the studio in {2}·  Owner: change in People/);
-  assert.match(text, /▸ ● sam@example\.com {2}·  Deny\n {6}sams-laptop, sams-phone/);
+  assert.match(text, /▸ ● sam@example\.com {2}·  Deny \(you set it\)\n {6}sams-laptop, sams-phone/, "a Deny the host set reads apart from the default");
   assert.match(text, /○ build-box {2}·  Allow \(dev\)\n {6}tag:ci, linux/);
   assert.match(text, /kim@example\.com {2}·  Comes in as kim-github/);
   assert.match(text, /a allow · x deny · m move to another tailnet/);

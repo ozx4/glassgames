@@ -508,6 +508,20 @@ test("a missing Podman program is a clear 'isn't installed yet', not a crash (th
   assert.match(r.err, /Podman \(GlassGames' own engine\).*isn't installed yet/);
 });
 
+test("the Run of a Podman engine passes the engine's words: its machine named, and podman's info format (ggd 0.3.0 left them out, so host up never saw the engine answer)", { skip: process.platform === "win32" && "the fake podman is a shell script" }, async () => {
+  const dir = tmp();
+  const cli = path.join(dir, "podman");
+  // A fake podman that prints what it was given.
+  fs.writeFileSync(cli, '#!/bin/sh\necho "args=$*"\n', { mode: 0o755 });
+  const engine = { ...resolveEngine({ kind: "podman", machine: "glassgames" }, { platform: "win32", home: dir, env: {}, arch: "x64" }), cli };
+  const run = makeRun(() => engine);
+  const info = await run("docker", ["info", "--format", "{{.ServerVersion}}"]);
+  assert.ok(info.ok, info.err);
+  assert.equal(info.out.trim(), "args=--connection glassgames info --format {{.Version.Version}}");
+  const ps = await run("docker", ["ps", "-a"]);
+  assert.equal(ps.out.trim(), "args=--connection glassgames ps -a");
+});
+
 test("a large installer is streamed to disk and its hash is checked before it is kept: a different file leaves nothing behind", async () => {
   const { ensureTool, installed, sha256 } = await import("../src/tools.ts");
   const root = tmp();

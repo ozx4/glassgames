@@ -34,6 +34,7 @@ internal static class Program
         Messages.Run();
         JsonWords.Run();
         Setup.Run();
+        TailnetTests.Run();
         await Store.RunAsync();
         await EngineTabTests.RunAsync();
         await GitHub.RunAsync();

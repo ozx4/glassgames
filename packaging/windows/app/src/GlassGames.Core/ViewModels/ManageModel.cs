@@ -66,6 +66,7 @@ public sealed partial class ManageModel
         if (!Fake) return;
         Seed();
         SeedGames();
+        SeedTailnet();
         if (GgEnv.Get("GG_MANAGE_FRESH") == "1")
         {
             var now = Mode.Now().ToUnixTimeSeconds();
@@ -101,6 +102,7 @@ public sealed partial class ManageModel
                     var o = await Ggd.CallAsync("host", "status");
                     StatusOK = o.TryGetProperty("ok", out var ok) && ok.ValueKind is JsonValueKind.True or JsonValueKind.False ? ok.GetBoolean() : null;
                     Status = ManageJson.Lines(o);
+                    await ReadTailnetAsync();
                     break;
                 case Section.Games:
                     await RefreshGamesAsync();

@@ -35,6 +35,8 @@
 //   ggd host devices add TAG LOGIN|remove TAG|list       tagged devices that count as a person (a tailnet that tags them)
 //   ggd host invite ROLE [--email ADDR] [--github USER] [--tailscale-api-key-file F]
 //                      bring a co-dev in: a one-use Tailscale share invite (and a GitHub repo invite with --github), and the one line to send them
+//   ggd host tailnet [list] | allow KEY --role R [--after-deny] | deny KEY    who is on the studio's tailnet: Allow or Deny (Deny is the default)
+//   ggd host tailscale move [--auth-key-file F] [--no-wait]    sign the studio's machine out of its tailnet and in to another
 //   ggd host invite list|revoke ID                       invites waiting (accepted ones are let in with their role); revoke one
 //   ggd open                                             the studio: your workspace, after setting up first if this computer isn't yet
 //   ggd join CODE [--peek] [--json] [--popout]           join a studio with the invite code your host sent: the code is all you need (--peek: what it says, nothing done)
@@ -87,7 +89,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "peek", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline", "if-mine"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "peek", "after-deny", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline", "if-mine"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -333,7 +335,7 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "host") {
     // Hosting the shared studio on this computer: the background service, its Docker container, its Tailscale sign-in.
     const { hostCommand } = await import("./host.ts");
-    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), engine: str(opt.engine), allowWsl: opt["allow-wsl"] === true, noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), game: str(opt.game), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), check: str(opt.check), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true });
+    return hostCommand(pos, { config: path.resolve(str(opt.config) ?? defaultConfig()), people: str(opt.people), devices: str(opt.devices), authKeyFile: str(opt["auth-key-file"]), hostname: str(opt.hostname), tags: str(opt.tags), engine: str(opt.engine), allowWsl: opt["allow-wsl"] === true, noOpen: opt["no-open"] === true, json: opt.json === true, follow: opt.follow === true, purge: opt.purge === true, email: str(opt.email), github: str(opt.github), game: str(opt.game), tailscaleApiKeyFile: str(opt["tailscale-api-key-file"]), role: str(opt.role), check: str(opt.check), ...(str(opt.hours) !== undefined ? { hours: Number(str(opt.hours)) } : {}), link: opt.link === true, afterDeny: opt["after-deny"] === true, noWait: opt["no-wait"] === true });
   }
   // `ggd open` is setup that ends in the studio: what the Start menu's GlassGames and the installers' last page run.
   // `ggd manage [--popout]`: the host's management screen; in Rex, --popout floats it over the workspace.

@@ -79,6 +79,23 @@ last stdout line that begins with `{` and parse that whole line. Never search fo
 objects (`mcpConfig`), and a parse from the innermost one fails. That is how "ggd didn't answer." showed after Claude Code
 had in fact been connected (found live, 2026-12-14).
 
+### The Studio tab's tailnet cards (host only)
+
+Below the studio's status, two cards (owner, 2026-12-18: "I need to be able to move the tailscale in studio … see who is
+in my tailnet in the studio and Allow or Deny (default is deny, setting Deny should ensure a double confirmation to
+allow)").
+
+- **Tailscale**: "The studio is on TAILNET as DNSNAME." When this computer is on another tailnet: "This computer is on
+  HOSTTAILNET, so its devices can't reach the studio." **Move to another tailnet…** asks "Move the studio to another
+  tailnet?" (sign in with the browser, or an auth key file; the terminal says to use `--auth-key-file` instead), runs
+  `ggd host tailscale move --no-wait --json`, opens the login.tailscale.com link, and waits on `ggd host status --json`
+  until the studio is online on another tailnet.
+- **Who's on the studio's tailnet**: "Nobody gets in by being on the tailnet: everyone starts at Deny." One row per
+  entry of `ggd host tailnet --json`, with Allow / Deny. Allow picks Dev or Viewer and asks once ("Allow NAME as
+  ROLE? …"); a row the host set to Deny asks twice ("You set NAME to Deny. Allow them anyway?", then "Are you sure? NAME
+  gets into the studio as ROLE.") and passes `--after-deny`. Deny acts at once. Owner rows ("Owner: change in People")
+  and rows that come in through a claimed tag ("Comes in as LOGIN") have no control.
+
 ## Where the faces differ, on purpose
 
 - **The terminal** can't tell someone who joined a studio from a computer with no studio, and its Studio tab shows only a

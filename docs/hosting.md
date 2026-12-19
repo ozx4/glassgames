@@ -222,6 +222,30 @@ machine's Tailscale state, so they survive restarts and rebuilds.
 a co-dev on the same tailnet reaches it directly. A co-dev on another tailnet needs the machine shared with them in Tailscale (the invite
 link below does that).
 
+**Which tailnet.** The studio's machine joins the tailnet of whichever account approves its sign-in: the account the
+browser was signed in to at the time, which may not be the tailnet your own computer is on. When the two differ,
+`ggd host status` says so ("the studio is on A, this computer on B"), and devices on your computer's tailnet can't
+reach the studio. To move it, run `ggd host tailscale move` (or press **Move to another tailnet…** on the Studio
+Manager's Studio tab) and approve the new sign-in with the right account; `--auth-key-file F` signs it in with an auth
+key from that tailnet instead. Moving keeps the game, its mirror and its people, and drops what only meant something on
+the old tailnet: machines let in by their node ID, and open invite codes (make new ones).
+
+**Who is on the studio's tailnet.** `ggd host tailnet` lists everyone the studio's machine can see: each person once,
+with their devices, and each tagged machine on its own. Being on the tailnet lets nobody in: everyone starts at Deny.
+
+```sh
+ggd host tailnet                                   # who is there, and Allow or Deny for each
+ggd host tailnet allow sam@example.com --role dev  # let them in as dev (or viewer)
+ggd host tailnet deny sam@example.com              # take them out, and remember the Deny
+ggd host tailnet allow sam@example.com --role dev --after-deny   # undo a Deny: a second yes
+```
+
+A person is allowed by their login, so any device signed in as them comes in; a tagged machine is allowed by its own
+node ID, never by its tags. Allow gives viewer or dev; owners are changed with `ggd host people`. Undoing a Deny you set
+takes `--after-deny`, and the Studio Manager asks twice. A join request from someone you denied isn't approved until you
+allow them here. The Studio Manager's Studio tab shows the same list with Allow and Deny for each row; no MCP tool can
+allow anyone.
+
 ### By hand
 
 The same steps without `ggd setup`. One command does the core, and it is safe to run again: `ggd host up` makes sure everything is running.

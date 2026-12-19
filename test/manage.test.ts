@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { act, addArgs, afterUnlock, engineLines, footLine, HOST_SECTIONS, JOINED_SECTIONS, loadData, manageKey, manageScreen, nextGameValue, nextSetting, parseAnswer, parseManageKeys, promptShown, spawnAnswer, timeoutFor, waited, type Data, type EngineStatus, type GameEdit, type ManageDeps, type ManageState } from "../src/manage.ts";
+import { act, addArgs, afterUnlock, engineLines, footLine, HOST_SECTIONS, JOINED_SECTIONS, loadData, manageKey, manageScreen, tickMove, nextGameValue, nextSetting, parseAnswer, parseManageKeys, promptShown, spawnAnswer, timeoutFor, waited, type Data, type TailnetEntry, type EngineStatus, type GameEdit, type ManageDeps, type ManageState } from "../src/manage.ts";
 import { settingsCommand } from "../src/workspace/saved.ts";
 
 const NOW = 1_765_800_000;
@@ -398,4 +398,122 @@ test("pasting the key that is already saved installs nothing", async () => {
   const r = await act(deps, { kind: "engine-unlock", key: "gge1.eyJ2IjoxfQ.c2ln" });
   assert.deepEqual(calls.map((c) => c[1]), ["unlock", "status"]);
   assert.match(r.message, /already saved here, so nothing was installed/);
+});
+
+// ---------- the Studio tab's tailnet card ----------
+
+const entry = (o: Partial<TailnetEntry>): TailnetEntry => ({ key: "k", kind: "person", name: "x", devices: [], online: false, access: "default", ...o });
+const tailnetData = (): Data => data({
+  tailnet: {
+    name: "tail1234.ts.net", studio: "glassgames.tail1234.ts.net", hostTailnet: "tailhost.ts.net", sameTailnet: false,
+    entries: [
+      entry({ key: "owner@example.com", login: "owner@example.com", name: "Owner", role: "owner", online: true, studioOwner: true, devices: [{ name: "owner-mac", online: true }] }),
+      entry({ key: "sam@example.com", login: "sam@example.com", name: "Sam", access: "denied", online: true, devices: [{ name: "sams-laptop", os: "macOS", online: true }, { name: "sams-phone", online: false }] }),
+      entry({ key: "node:n1", kind: "machine", name: "build-box", tags: ["tag:ci"], os: "linux", access: "allowed", role: "dev" }),
+      entry({ key: "kim@example.com", login: "kim@example.com", name: "Kim", claimedBy: "kim-github", devices: [] }),
+      entry({ key: "lee@example.com", login: "lee@example.com", name: "Lee", devices: [{ name: "lees-pc", online: false }] }),
+    ],
+  },
+});
+const studio: ManageState = { section: "studio", index: 0, role: "dev", message: "" };
+const press = (s: ManageState, d: Data, ...keys: string[]) => {
+  let state = s;
+  let act: ReturnType<typeof manageKey>["act"];
+  for (const k of keys) ({ state, act } = manageKey(state, d, k.length === 1 ? { char: k } : (k as "enter")));
+  return { state, act };
+};
+
+test("the Studio tab draws the Tailscale card and every tailnet row with its access", () => {
+  const text = manageScreen({ ...studio, index: 1 }, tailnetData(), { w: 110, h: 40, now: NOW }).join("\n");
+  assert.match(text, /The studio is on tail1234\.ts\.net as glassgames\.tail1234\.ts\.net\./);
+  assert.match(text, /This computer is on tailhost\.ts\.net, so its devices can't reach the studio\./);
+  assert.match(text, /m Move to another tailnet…/);
+  assert.match(text, /Nobody gets in by being on the tailnet: everyone starts at Deny\./);
+  assert.match(text, /● owner@example\.com {2}signed the studio in {2}·  Owner: change in People/);
+  assert.match(text, /▸ ● sam@example\.com {2}·  Deny \(you set it\)\n {6}sams-laptop, sams-phone/, "a Deny the host set reads apart from the default");
+  assert.match(text, /○ build-box {2}·  Allow \(dev\)\n {6}tag:ci, linux/);
+  assert.match(text, /kim@example\.com {2}·  Comes in as kim-github/);
+  assert.match(text, /a allow · x deny · m move to another tailnet/);
+  assert.match(manageScreen(studio, data({ tailnet: { ...tailnetData().tailnet!, entries: [] } }), { w: 110, h: 40, now: NOW }).join("\n"), /Nobody else is on the studio's tailnet\./);
+  assert.match(manageScreen(studio, data({ tailnetError: "the studio isn't running" }), { w: 110, h: 40, now: NOW }).join("\n"), /the studio isn't running/);
+  const small = manageScreen({ ...studio, index: 4 }, tailnetData(), { w: 50, h: 14, now: NOW });
+  for (const l of small) assert.ok([...l].length <= 50);
+  assert.equal(small.length, 14);
+});
+
+test("Allow on a Deny row asks twice and passes afterDeny; a default row asks once; Deny acts at once", () => {
+  const d = tailnetData();
+  const lee = press({ ...studio, index: 4 }, d, "a", "v");
+  assert.match(lee.state.confirm!.what, /^Allow lee@example\.com as viewer\? They can join the studio from any device signed in as them\./);
+  assert.deepEqual(press(lee.state, d, "y").act, { kind: "tailnet-allow", key: "lee@example.com", name: "lee@example.com", role: "viewer", afterDeny: false });
+  assert.equal(press(lee.state, d, "n").act, undefined);
+  const sam = press({ ...studio, index: 1 }, d, "a", "d");
+  assert.equal(sam.act, undefined);
+  assert.match(sam.state.confirm!.what, /^You set sam@example\.com to Deny\. Allow them anyway\?/);
+  const second = press(sam.state, d, "y");
+  assert.equal(second.act, undefined, "one yes is not enough");
+  assert.match(second.state.confirm!.what, /^Are you sure\? sam@example\.com gets into the studio as dev\./);
+  assert.deepEqual(press(second.state, d, "y").act, { kind: "tailnet-allow", key: "sam@example.com", name: "sam@example.com", role: "dev", afterDeny: true });
+  assert.equal(press(second.state, d, "n").act, undefined, "cancel on the second does nothing");
+  assert.equal(press(sam.state, d, "x").act, undefined, "cancel on the first does nothing");
+  assert.equal(press({ ...studio, index: 1 }, d, "a", "z").act, undefined, "a role other than d or v leaves it");
+  assert.match(press({ ...studio, index: 2 }, d, "a", "d").state.confirm!.what, /Only this machine comes in; others with its tags don't\./);
+  assert.deepEqual(press({ ...studio, index: 2 }, d, "x").act, { kind: "tailnet-deny", key: "node:n1", name: "build-box" });
+  assert.equal(press({ ...studio, index: 1 }, d, "x").act, undefined);
+});
+
+test("owner and claimed rows can't be changed here", () => {
+  const d = tailnetData();
+  for (const [index, words] of [[0, /Owner: change in People/], [3, /Comes in as kim-github/]] as const) {
+    for (const k of ["a", "x"]) {
+      const r = press({ ...studio, index }, d, k);
+      assert.equal(r.act, undefined);
+      assert.equal(r.state.pick, undefined);
+      assert.equal(r.state.confirm, undefined);
+      assert.match(r.state.message, words);
+    }
+  }
+});
+
+test("the tailnet actions call ggd host with the role and afterDeny, and a failure shows its words", async () => {
+  const calls: [string[], Record<string, unknown> | undefined][] = [];
+  const deps: ManageDeps = { ...extras, settings: () => ({}), hosting: () => true, host: async (p, o) => {
+    calls.push([p, o]);
+    if (p[1] === "deny") throw new Error("no such row\nmore");
+    return {};
+  } };
+  assert.match((await act(deps, { kind: "tailnet-allow", key: "sam@example.com", name: "sam@example.com", role: "dev", afterDeny: true })).message, /sam@example\.com may come in as dev/);
+  assert.deepEqual(calls[0], [["tailnet", "allow", "sam@example.com"], { role: "dev", afterDeny: true }]);
+  await act(deps, { kind: "tailnet-allow", key: "k", name: "k", role: "viewer", afterDeny: false });
+  assert.deepEqual(calls[1], [["tailnet", "allow", "k"], { role: "viewer" }]);
+  assert.equal((await act(deps, { kind: "tailnet-deny", key: "k", name: "k" })).message, "Couldn't do that: no such row");
+  const loaded = await loadData({ ...deps, host: async (p) => { if (p[0] === "tailnet") throw new Error("the studio isn't running"); return {}; } }, undefined, { games: false, engine: false, tailnet: true });
+  assert.equal(loaded.tailnetError, "the studio isn't running");
+});
+
+test("moving to another tailnet: a confirmation that names the CLI route, the link as text, and watching until the studio is on a new tailnet", async () => {
+  const d = tailnetData();
+  const asked = press(studio, d, "m");
+  assert.match(asked.state.confirm!.what, /^Move the studio to another tailnet\? It signs out of tail1234\.ts\.net and signs in again with the account you choose\. Everyone in the studio is disconnected; machines allowed on tail1234\.ts\.net and open invite codes are removed\./);
+  assert.match(asked.state.confirm!.what, /ggd host tailscale move --auth-key-file/);
+  assert.deepEqual(press(asked.state, d, "y").act, { kind: "tailnet-move" });
+  assert.equal(press(asked.state, d, "n").act, undefined);
+  const calls: [string[], Record<string, unknown> | undefined][] = [];
+  const answer = (move: unknown): ManageDeps => ({ ...extras, settings: () => ({}), hosting: () => true, host: async (p, o) => (calls.push([p, o]), { move }) });
+  const r = await act(answer({ from: "tail1234.ts.net", state: "sign-in", url: "https://login.tailscale.com/a/abc", notes: ["1 machine removed."] }), { kind: "tailnet-move" });
+  assert.deepEqual(calls[0], [["tailscale", "move"], { noWait: true }]);
+  assert.equal(r.move!.url, "https://login.tailscale.com/a/abc");
+  const link = manageScreen({ ...studio, move: r.move }, d, { w: 110, h: 40, now: NOW }).join("\n");
+  assert.match(link, /Waiting for the studio's sign-in/);
+  assert.match(link, /Open this in a browser: https:\/\/login\.tailscale\.com\/a\/abc/);
+  assert.equal((await act(answer({ from: null, state: "sign-in", url: "https://evil.example.com/x", notes: [] }), { kind: "tailnet-move" })).move!.url, undefined, "a link that isn't Tailscale's is never shown");
+  const waiting = { ...studio, move: { ...r.move!, since: 1000 } };
+  assert.equal(tickMove(waiting, data({ tailscale: { online: true, tailnet: "tail1234.ts.net" } }), 1010).state.move!.done, undefined);
+  assert.equal(tickMove(waiting, data({ tailscale: { online: false } }), 1010).finished, false);
+  const done = tickMove(waiting, data({ tailscale: { online: true, tailnet: "tail9.ts.net" } }), 1010);
+  assert.equal(done.finished, true);
+  assert.match(manageScreen(done.state, d, { w: 110, h: 40, now: NOW }).join("\n"), /The studio is on tail9\.ts\.net now\.\n {2}1 machine removed\./);
+  assert.equal(tickMove(waiting, data(), 1000 + 15 * 60 + 1).state.move, undefined, "gives up after 15 minutes");
+  assert.equal(press(waiting, d, "esc").state.move, undefined);
+  assert.equal(press(waiting, d, "esc").act, undefined, "esc stops waiting, it doesn't close the screen");
 });

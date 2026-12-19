@@ -85,6 +85,33 @@ final class ManageModel {
     var statusOK: Bool?
     var settings: Manage.Settings?
 
+    // The studio's tailnet (Studio tab): who is on it, the Allow or Deny asked about, and a move in progress.
+    enum Move: Equatable {
+        case idle
+        /// ggd is signing the studio out and asking Tailscale for the sign-in link.
+        case starting
+        /// The sign-in page is open; the studio is polled until it is online on another tailnet.
+        case waiting(url: String?)
+        case done(tailnet: String, notes: [String])
+    }
+    /// The tailnet the move leaves, for the confirmation's words and for the end of the wait.
+    var tailnet: Manage.Tailnet?
+    var tailnetError: String?
+    var tailnetRoles: [String: String] = [:]
+    var move: Move = .idle
+    var confirmingMove = false
+    /// The Allow being confirmed: the row, the role chosen, and which of its confirmations is showing.
+    struct AllowAsk: Identifiable, Equatable {
+        let id = UUID()
+        let entry: Manage.Tailnet.Entry
+        let role: String
+        var step = 0
+        var steps: [TailnetAllow.Step] { TailnetAllow.steps(entry, role: role) }
+        var current: TailnetAllow.Step { steps[min(step, steps.count - 1)] }
+    }
+    var allowAsk: AllowAsk?
+    private var moveTask: Task<Void, Never>?
+
     // The games (Games.swift): what ggd lists, what a settings sheet offers, and which panel is open.
     var games: [Manage.Game] = []
     var gamesLoaded = false
@@ -118,6 +145,7 @@ final class ManageModel {
         if fake { inviteGitHub = Env.process["GG_INVITE_GH"] ?? "" }
         // GG_CONFIRM=1: the GitHub confirmation, drawn inline in a snapshot (an alert sheet isn't part of the window's picture).
         if fake, Env.process["GG_CONFIRM"] == "1", let g = currentGame, let repo = g.github { confirming = GitHubConfirm(kind: .invite, user: "sam-dev", role: "dev", repo: repo, game: g.id) }
+        if fake { seedTailnet() }
         if let s = Env.process["GG_MANAGE"].flatMap(Section.init(rawValue:)) { section = s }
     }
 
@@ -160,6 +188,7 @@ final class ManageModel {
                 let o = try await Manage.call(["host", "status"])
                 statusOK = o["ok"] as? Bool
                 status = Manage.statusLines(o).map { StatusLine(text: $0.text, warn: $0.warn) }
+                await refreshTailnet()
             case .engine:
                 break
             case .settings:
@@ -304,7 +333,147 @@ final class ManageModel {
         if errors[.settings] != nil { await refresh(.settings) }
     }
 
+
+    // MARK: The studio's tailnet
+
+    /// Who is on the studio's tailnet. A failure is told in the tailnet card, not as a failure of the whole Studio tab.
+    func refreshTailnet() async {
+        if fake { return }
+        do {
+            tailnet = try Manage.decode(Manage.Tailnet.self, try await Manage.call(["host", "tailnet"]), key: "tailnet")
+            for e in tailnet?.entries ?? [] where tailnetRoles[e.key] == nil { tailnetRoles[e.key] = e.role == "viewer" ? "viewer" : "dev" }
+            tailnetError = nil
+        } catch { tailnetError = "Couldn't read the studio's tailnet: \(error.localizedDescription)" }
+    }
+
+    /// Allow was chosen on a row: the first confirmation. Nothing is allowed until the last one is said yes to.
+    func askAllow(_ e: Manage.Tailnet.Entry) {
+        tailnetError = nil
+        allowAsk = AllowAsk(entry: e, role: tailnetRoles[e.key] ?? "dev")
+    }
+
+    func confirmAllow() async {
+        guard var a = allowAsk else { return }
+        if a.step + 1 < a.steps.count { a.step += 1; allowAsk = a; return }
+        allowAsk = nil
+        await setTailnet(a.entry, key: "tailnet-\(a.entry.key)") {
+            if !fake { _ = try await Manage.call(TailnetAllow.args(a.entry, role: a.role)) }
+            return { $0.access = "allowed"; $0.role = a.role }
+        }
+    }
+
+    /// Deny is the safe direction: it needs no confirmation.
+    func deny(_ e: Manage.Tailnet.Entry) async {
+        await setTailnet(e, key: "tailnet-\(e.key)") {
+            if !fake { _ = try await Manage.call(TailnetAllow.denyArgs(e)) }
+            return { $0.access = "denied"; $0.role = nil }
+        }
+    }
+
+    private func setTailnet(_ e: Manage.Tailnet.Entry, key: String, _ body: () async throws -> (inout Manage.Tailnet.Entry) -> Void) async {
+        guard !working.contains(key) else { return }
+        working.insert(key)
+        defer { working.remove(key) }
+        do {
+            let change = try await body()
+            if let i = tailnet?.entries.firstIndex(where: { $0.key == e.key }) { change(&tailnet!.entries[i]) }
+            tailnetError = nil
+            await refreshTailnet()
+        } catch { tailnetError = error.localizedDescription }
+    }
+
+    /// The person said yes to moving. `authKeyFile` is a file they picked (an absolute path), or nil for the browser.
+    func startMove(authKeyFile: String? = nil) async {
+        confirmingMove = false
+        tailnetError = nil
+        move = .starting
+        let from = tailnet?.name
+        if fake { move = .waiting(url: "https://login.tailscale.com/a/abc123def456"); return }
+        do {
+            let o = try await Manage.call(["host", "tailscale", "move", "--no-wait"] + (authKeyFile.map { ["--auth-key-file", $0] } ?? []))
+            guard let r = TailnetMove.Reply(o) else { throw EngineError.failed("ggd gave an answer this app can't read") }
+            if r.state == "done", let t = r.tailnet { await finishMove(t, notes: r.notes); return }
+            if let u = r.url, let url = URL(string: u) { NSWorkspace.shared.open(url) }
+            move = .waiting(url: r.url)
+            moveTask?.cancel()
+            let was = r.from ?? from
+            moveTask = Task { await self.pollMove(from: was, notes: r.notes) }
+        } catch {
+            move = .idle
+            tailnetError = "Couldn't move the studio: \(error.localizedDescription)"
+            await refreshTailnet()
+        }
+    }
+
+    /// Every 3 seconds, for up to 15 minutes: until the studio is online on another tailnet, or the person cancels.
+    private func pollMove(from: String?, notes: [String]) async {
+        let began = Date()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(TailnetMove.pollEvery))
+            if Task.isCancelled { return }
+            let o = try? await Manage.call(["host", "status"])
+            switch TailnetMove.decide(from: from, status: o, elapsed: Date().timeIntervalSince(began)) {
+            case .done(let t): await finishMove(t, notes: notes); return
+            case .giveUp:
+                move = .idle
+                tailnetError = "The studio wasn't signed in after 15 minutes. Move it again to try again."
+                return
+            case .keepWaiting: break
+            }
+        }
+    }
+
+    private func finishMove(_ tailnet: String, notes: [String]) async {
+        move = .done(tailnet: tailnet, notes: notes)
+        await refreshTailnet()
+    }
+
+    func openMovePage() {
+        if case .waiting(let u?) = move, let url = URL(string: u) { NSWorkspace.shared.open(url) }
+    }
+
+    func cancelMove() {
+        moveTask?.cancel(); moveTask = nil
+        move = .idle
+    }
+
+    /// A file of the person's choosing: its absolute path.
+    func chooseAuthKeyFile() -> String? {
+        let p = NSOpenPanel()
+        p.canChooseFiles = true; p.canChooseDirectories = false; p.allowsMultipleSelection = false
+        p.message = "Choose the file that holds a Tailscale auth key."
+        p.prompt = "Use this key"
+        return p.runModal() == .OK ? p.url?.path : nil
+    }
+
     // MARK: Sample data
+
+    /// GG_TAILNET=list|denied|other|moving|done|empty: the Studio tab's tailnet cards with sample data. `denied` also draws the
+    /// first confirmation of allowing someone the host set to Deny; `other` the warning for a computer on another tailnet.
+    private func seedTailnet() {
+        let kind = Env.process["GG_TAILNET"] ?? "list"
+        let laptop = Manage.Tailnet.Device(name: "sams-laptop", os: "macOS", online: true)
+        let phone = Manage.Tailnet.Device(name: "sams-phone", os: "iOS", online: false)
+        var rows = [
+            Manage.Tailnet.Entry(key: "ada@example.com", name: "ada@example.com", login: "ada@example.com", devices: [.init(name: "adas-studio", os: "macOS", online: true)], access: "allowed", role: "owner", studioOwner: true),
+            Manage.Tailnet.Entry(key: "sam@example.com", name: "sam@example.com", login: "sam@example.com", devices: [laptop, phone], access: "allowed", role: "dev"),
+            Manage.Tailnet.Entry(key: "kim@example.com", name: "kim@example.com", login: "kim@example.com", devices: [.init(name: "kims-pc", os: "windows", online: true)]),
+            Manage.Tailnet.Entry(key: "lee@example.com", name: "lee@example.com", login: "lee@example.com", devices: [.init(name: "lees-desktop", os: "linux", online: false)], online: false, access: "denied"),
+            Manage.Tailnet.Entry(key: "machine:build-box", kind: "machine", name: "build-box", tags: ["tag:buildbox"], os: "linux", access: "allowed", role: "viewer"),
+            Manage.Tailnet.Entry(key: "machine:render-box", kind: "machine", name: "render-box", tags: ["tag:render"], os: "windows", online: false),
+            Manage.Tailnet.Entry(key: "machine:sams-mini", kind: "machine", name: "sams-mini", tags: ["tag:sams-mini"], os: "macOS", access: "allowed", role: "dev", claimedBy: "sam@example.com"),
+        ]
+        if kind == "empty" { rows = [] }
+        tailnet = Manage.Tailnet(name: "tail1234.ts.net", studio: "glassgames.tail1234.ts.net", hostTailnet: kind == "other" ? "tailhost.ts.net" : "tail1234.ts.net", sameTailnet: kind != "other", entries: rows)
+        for e in rows { tailnetRoles[e.key] = e.role == "viewer" ? "viewer" : "dev" }
+        switch kind {
+        case "denied": allowAsk = AllowAsk(entry: rows[3], role: "dev")
+        case "confirm": confirmingMove = true
+        case "moving": move = .waiting(url: "https://login.tailscale.com/a/abc123def456")
+        case "done": move = .done(tailnet: "tailhost.ts.net", notes: ["1 machine let in on the old tailnet was removed: machines are known by their node ID there.", "1 open invite code pointed at the old tailnet and was revoked: make new ones."])
+        default: break
+        }
+    }
 
     private func seed() {
         let now = Date().timeIntervalSince1970
@@ -504,15 +673,7 @@ private struct RolePicker: View {
 
 private func roleName(_ r: String) -> String { r.prefix(1).uppercased() + r.dropFirst() }
 
-private func osName(_ s: String?) -> String? {
-    guard let s, !s.isEmpty else { return nil }
-    switch s.lowercased() {
-    case "macos", "darwin": return "macOS"
-    case "windows": return "Windows"
-    case "linux": return "Linux"
-    default: return s
-    }
-}
+private func osName(_ s: String?) -> String? { Manage.osLabel(s) }
 
 struct Empty: View {
     var symbol: String
@@ -797,6 +958,8 @@ private struct StudioSection: View {
 
     var body: some View {
         Pane(section: .studio, line: joined ? "Your workspace on the shared studio." : "How the shared studio is doing, from ggd host status.") {
+            ScrollViewReader { proxy in
+            ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if !joined, setup.agentCardOpen { ConnectAgentCard() }
                 // A new game is empty until the person's agent builds it with them.
@@ -832,7 +995,179 @@ private struct StudioSection: View {
                     }.buttonStyle(SilverKey())
                     if !joined { Button("Check again") { Task { await mm.refresh(.studio) } }.buttonStyle(GraphiteKey()) }
                 }
+                if !joined {
+                    TailscaleCard().id("tailscale")
+                    TailnetListCard().id("tailnet-list")
+                }
             }
+            .padding(.vertical, 6).padding(.horizontal, 6)
+            }
+            .padding(.horizontal, -6)
+            // GG_TAILNET=...: the picture starts at the Tailscale card; GG_TAILNET_SCROLL=end at the foot of the list.
+            .task {
+                guard Snapshot.active, !joined, Env.process["GG_TAILNET"] != nil else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                if Env.process["GG_TAILNET_SCROLL"] == "end" { proxy.scrollTo("tailnet-list", anchor: .bottom) }
+                else { proxy.scrollTo("tailscale", anchor: .top) }
+            }
+            }
+        }
+        .overlay {
+            if Snapshot.active, !joined { TailnetSnapshotConfirm() }
+        }
+    }
+}
+
+// MARK: The studio's tailnet
+
+/// The card "Tailscale": which tailnet the studio is on, and moving it to another.
+private struct TailscaleCard: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        @Bindable var mm = mm
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Tailscale").font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink)
+            if let t = mm.tailnet {
+                Text(t.line).font(.system(size: 13)).foregroundStyle(GG.ink).fixedSize(horizontal: false, vertical: true)
+                if let w = t.warning {
+                    Label(w, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12.5)).foregroundStyle(GG.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            switch mm.move {
+            case .idle:
+                HStack { Button("Move to another tailnet…") { mm.confirmingMove = true }.buttonStyle(GraphiteKey(compact: true)); Spacer() }
+            case .starting:
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Signing the studio out…").font(.system(size: 13)).foregroundStyle(GG.ink2) }
+            case .waiting(let url):
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Waiting for the studio's sign-in").font(.system(size: 13)).foregroundStyle(GG.ink) }
+                HStack(spacing: 10) {
+                    if url != nil { Button("Open the sign-in page again") { mm.openMovePage() }.buttonStyle(GraphiteKey(compact: true)) }
+                    Button("Cancel") { mm.cancelMove() }.buttonStyle(QuietKey())
+                    Spacer()
+                }
+            case .done(let t, let notes):
+                Label(TailnetMove.doneLine(t), systemImage: "checkmark.circle").font(.system(size: 13)).foregroundStyle(GG.ink)
+                ForEach(notes, id: \.self) { n in
+                    Text(n).font(.system(size: 12)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack { Button("Done") { mm.move = .idle }.buttonStyle(QuietKey()); Spacer() }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(16).raised()
+        .alert(TailnetMove.confirmTitle, isPresented: $mm.confirmingMove) {
+            Button("Sign in with the browser") { Task { await mm.startMove() } }
+            Button("Use an auth key file…") {
+                if let f = mm.chooseAuthKeyFile() { Task { await mm.startMove(authKeyFile: f) } } else { mm.confirmingMove = false }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text(TailnetMove.confirmBody(from: mm.tailnet?.name)) }
+    }
+}
+
+/// The card "Who's on the studio's tailnet": everyone the studio's machine sees, each at Deny until the host says Allow.
+private struct TailnetListCard: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        @Bindable var mm = mm
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Who's on the studio's tailnet").font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink)
+                Text("Nobody gets in by being on the tailnet: everyone starts at Deny.").font(.system(size: 12.5)).foregroundStyle(GG.ink2)
+            }
+            if let e = mm.tailnetError {
+                Label(e, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12.5)).foregroundStyle(GG.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let t = mm.tailnet {
+                if t.entries.isEmpty {
+                    Text("Nobody else is on the studio's tailnet.").font(.system(size: 13)).foregroundStyle(GG.ink2).padding(.vertical, 6)
+                } else {
+                    VStack(spacing: 8) { ForEach(t.entries) { e in TailnetRow(entry: e) } }
+                }
+            } else if mm.tailnetError == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(16).raised()
+        .alert(mm.allowAsk?.current.text ?? "", isPresented: Binding(get: { mm.allowAsk != nil }, set: { if !$0 { mm.allowAsk = nil } })) {
+            Button(mm.allowAsk?.current.button ?? "Allow") { Task { await mm.confirmAllow() } }
+            Button("Cancel", role: .cancel) { mm.allowAsk = nil }
+        }
+    }
+}
+
+private struct TailnetRow: View {
+    @Environment(ManageModel.self) private var mm
+    var entry: Manage.Tailnet.Entry
+
+    var body: some View {
+        let role = Binding(get: { mm.tailnetRoles[entry.key] ?? "dev" }, set: { mm.tailnetRoles[entry.key] = $0 })
+        let choice = Binding<String>(get: { entry.isAllowed ? "allow" : "deny" }, set: { new in
+            if new == "allow", !entry.isAllowed { mm.askAllow(entry) }
+            else if new == "deny", entry.isAllowed { Task { await mm.deny(entry) } }
+        })
+        HStack(spacing: 12) {
+            Image(systemName: entry.isMachine ? "desktopcomputer" : "person.fill")
+                .font(.system(size: 14)).foregroundStyle(GG.ink2).frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Circle().fill(entry.online ? GG.sage : GG.ink3.opacity(0.6)).frame(width: 7, height: 7)
+                        .help(entry.online ? "Online" : "Offline")
+                    Text(entry.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(GG.ink).lineLimit(1).truncationMode(.middle)
+                    if entry.studioOwner == true {
+                        Text("signed the studio in").font(.system(size: 11)).foregroundStyle(GG.ink3).lineLimit(1).fixedSize()
+                    }
+                }
+                if !entry.detail.isEmpty {
+                    Text(entry.detail).font(.system(size: 12)).foregroundStyle(GG.ink2).lineLimit(1).truncationMode(.tail)
+                }
+            }
+            Spacer(minLength: 8)
+            if let label = entry.lockedLabel {
+                Text(label).font(.system(size: 12)).foregroundStyle(GG.ink2).lineLimit(1).fixedSize()
+            } else {
+                if entry.isAllowed {
+                    Text(roleName(entry.role ?? "dev")).font(.system(size: 12)).foregroundStyle(GG.ink2)
+                } else {
+                    RolePicker(role: role)
+                }
+                VStack(alignment: .trailing, spacing: 3) {
+                    Picker("Access", selection: choice) {
+                        Text("Allow").tag("allow"); Text("Deny").tag("deny")
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 128)
+                    if let c = entry.denyCaption { Text(c).font(.system(size: 10.5)).foregroundStyle(GG.amber) }
+                }
+            }
+        }
+        .disabled(mm.working.contains("tailnet-\(entry.key)"))
+        .padding(.horizontal, 14).frame(minHeight: 52)
+        .raised(radius: 11)
+    }
+}
+
+/// A snapshot has no alert sheets: the first confirmation of an Allow, and the move's, drawn inline (GG_TAILNET=denied).
+private struct TailnetSnapshotConfirm: View {
+    @Environment(ManageModel.self) private var mm
+
+    var body: some View {
+        if let a = mm.allowAsk {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(a.current.text).font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink).fixedSize(horizontal: false, vertical: true)
+                Text("Step \(a.step + 1) of \(a.steps.count)").font(.system(size: 11.5)).foregroundStyle(GG.ink3)
+                HStack { Spacer(); Text("Cancel").foregroundStyle(GG.ink2); Text(a.current.button).foregroundStyle(GG.sage) }.font(.system(size: 12.5, weight: .medium))
+            }
+            .padding(18).frame(width: 420).raised()
+        } else if mm.confirmingMove {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(TailnetMove.confirmTitle).font(.system(size: 14, weight: .semibold)).foregroundStyle(GG.ink)
+                Text(TailnetMove.confirmBody(from: mm.tailnet?.name)).font(.system(size: 12.5)).foregroundStyle(GG.ink2).fixedSize(horizontal: false, vertical: true)
+                HStack { Spacer(); Text("Cancel").foregroundStyle(GG.ink2); Text("Use an auth key file…").foregroundStyle(GG.ink); Text("Sign in with the browser").foregroundStyle(GG.sage) }.font(.system(size: 12.5, weight: .medium))
+            }
+            .padding(18).frame(width: 440).raised()
         }
     }
 }

@@ -8,6 +8,8 @@
 //   ggd host people    add LOGIN ROLE | remove LOGIN | list
 //   ggd host devices   add TAG LOGIN | remove TAG | list    (a tailnet that tags its people's devices)
 //   ggd host invite    ROLE [--email A] [--github U] [--tailscale-api-key-file F] | list | revoke ID    (a one-line invite for a co-dev)
+//   ggd host tailnet   [list] | allow KEY --role viewer|dev [--after-deny] | deny KEY    (everyone on the studio's tailnet; Deny by default)
+//   ggd host tailscale move [--auth-key-file F] [--no-wait]    (sign the studio's machine in to another tailnet)
 //   ggd host approve   ID [--role R] [--github U]    (--github: also invite them to the game's GitHub repo, push for a dev, pull for a viewer)
 //
 // Docker stays the isolation boundary (SECURITY.md); this only drives it, so hosting is one command. Every call to
@@ -33,6 +35,7 @@ import { findGame, gamesOf } from "./games.ts";
 import { GH_USER, githubPermission, inviteCollaborator } from "./github_invite.ts";
 import { approve as approveRequest, codeId, deny as denyRequest, formatCode, hashToken, inviteApi, newCode, newRevoke, newToken, sealInvite, waiting, type InviteApi, type JoinRequest } from "./host_join.ts";
 import { realFetch, type Fetch } from "./setup_tailscale.ts";
+import { allow as allowRow, deny as denyRow, entries as tailnetEntries, ownTailnet, parseTailnet, type TailnetEntry } from "./host_tailnet.ts";
 import { contextFiles, contextHash, CONTEXT_ASSET, decodeContext, extractContext, type ContextFile } from "./host_context.ts";
 import { HUB_ROOT, packaged, readAsset, version } from "./self.ts";
 import { cachedAvailability, dirsFor } from "./update.ts";
@@ -73,6 +76,10 @@ export interface HostOptions {
   allowWsl?: boolean;
   /** `ggd host invite ROLE --link`: the older Tailscale link that adds whoever accepts it, instead of a code. */
   link?: boolean;
+  /** `ggd host tailnet allow KEY --after-deny`: the second yes, for someone the host set to Deny. */
+  afterDeny?: boolean;
+  /** `ggd host tailscale move --no-wait`: answer once the sign-in link is there, instead of waiting for the sign-in. */
+  noWait?: boolean;
 }
 
 export interface HostDeps {
@@ -452,6 +459,7 @@ async function gather(d: HostDeps, dir: string): Promise<StatusReport> {
   const container = docker ? await inspect(d) : ({ state: "missing" } as Inspected);
   let tailscale: TailscaleView | undefined;
   if (container.state === "running") tailscale = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+  const hostTailnet = tailscale?.tailnet ? await thisTailnet(d) : undefined;
   const sv = await d.service.probe();
   const mirror = readMirror(dir);
   let contextHash: string | undefined;
@@ -468,7 +476,7 @@ async function gather(d: HostDeps, dir: string): Promise<StatusReport> {
   } catch {
     // The cache is a nicety.
   }
-  return buildStatus({ ggd: { version: d.version, ...(latest ? { latest } : {}) }, ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker, ...(d.engine ? { engine: d.engine.engine().label } : {}) }, container, ...(tailscale ? { tailscale } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
+  return buildStatus({ ggd: { version: d.version, ...(latest ? { latest } : {}) }, ...(contextHash ? { contextHash } : {}), ...(contextMissing ? { contextMissing } : {}), service: sv, docker: { up: docker, ...(d.engine ? { engine: d.engine.engine().label } : {}) }, container, ...(tailscale ? { tailscale } : {}), ...(hostTailnet ? { hostTailnet } : {}), ...(mirror ? { mirror } : {}), people: Object.keys(state.people).length, enabled: state.enabled, now: d.now() });
 }
 
 async function printStatus(d: HostDeps, o: HostOptions, dir: string, extra: string[] = []): Promise<number> {
@@ -1007,6 +1015,142 @@ async function answer(what: "approve" | "deny", id: string | undefined, o: HostO
   return 0;
 }
 
+// ---------- the studio's tailnet: who is on it, and moving the studio to another ----------
+
+/** This computer's own tailnet, from its Tailscale (wherever its CLI is); undefined when it has none signed in. */
+async function thisTailnet(d: HostDeps): Promise<string | undefined> {
+  const bins = [d.env.TAILSCALE_BIN, "tailscale", ...(d.platform === "darwin" ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"] : d.platform === "win32" ? [path.win32.join(d.env.ProgramFiles || "C:\\Program Files", "Tailscale", "tailscale.exe")] : [])].filter((b): b is string => !!b);
+  for (const bin of bins) {
+    const r = await d.run(bin, ["status", "--json"], { timeoutMs: 10_000 });
+    if (r.missing) continue;
+    return ownTailnet(r.out);
+  }
+  return undefined;
+}
+
+/** The studio's own `tailscale status --json`: it needs the container running. */
+async function studioTailscale(d: HostDeps): Promise<string> {
+  if (!(await dockerUp(d)) || (await inspect(d)).state !== "running") throw new Error("The studio isn't running: ggd host up starts it.");
+  const r = await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 });
+  if (!r.ok) throw new Error(`The studio's Tailscale didn't answer (${firstLine(r.err) || "no answer"}).`);
+  return r.out;
+}
+
+/**
+ * `ggd host tailnet [list] | allow KEY --role viewer|dev [--after-deny] | deny KEY`: everyone on the studio's tailnet, as
+ * its own Tailscale sees them, and Allow or Deny for each. Nobody is let in by being listed; Deny is the default.
+ */
+export async function tailnet(sub: string, pos: string[], o: HostOptions, d: HostDeps): Promise<number> {
+  const usage = "ggd host tailnet [list] | allow KEY --role viewer|dev [--after-deny] | deny KEY";
+  const dir = hostDir(d.env, d.home);
+  ensureDir(dir);
+  const view = parseTailnet(await studioTailscale(d));
+  if (!view) throw new Error("The studio's Tailscale answered with something unexpected.");
+  if (sub === "list") {
+    const rows = tailnetEntries(view, readState(dir));
+    const hostTailnet = await thisTailnet(d);
+    say(d, o, { tailnet: { ...(view.tailnet ? { name: view.tailnet } : {}), ...(view.studio ? { studio: view.studio } : {}), ...(hostTailnet ? { hostTailnet, sameTailnet: hostTailnet === view.tailnet } : {}), entries: rows } }, [
+      `The studio is ${view.studio ?? "signed in"}${view.tailnet ? ` on ${view.tailnet}` : ""}.`,
+      ...(rows.length ? rows.map((e) => `${e.key}\t${e.access === "allowed" ? `allowed as ${e.role}${e.claimedBy ? ` (as ${e.claimedBy})` : ""}` : e.access === "denied" ? "denied (you set it)" : "deny (default)"}\t${e.kind === "machine" ? `${e.tags?.join(",")}${e.os ? `, ${e.os}` : ""}` : e.devices.map((x) => x.name).join(", ")}${e.online ? "" : "\toffline"}${e.studioOwner ? "\tsigned the studio in" : ""}`) : ["Nobody else is on the studio's tailnet."]),
+    ]);
+    return 0;
+  }
+  if (sub !== "allow" && sub !== "deny") throw new Error(usage);
+  const key = (pos[0] ?? "").toLowerCase();
+  if (!key) throw new Error(usage);
+  // Only someone the studio sees on its tailnet right now: a key typed from memory could name anyone.
+  let row: TailnetEntry | undefined;
+  const next = withStateLock(dir, () => {
+    const st = readState(dir);
+    row = tailnetEntries(view, st).find((e) => e.key === key);
+    if (!row) throw new Error(`${key.slice(0, 80)} isn't on the studio's tailnet now (ggd host tailnet lists who is).`);
+    const n = sub === "allow" ? allowRow(st, row, validRole(o.role ?? ""), o.afterDeny === true) : denyRow(st, row, Math.floor(d.now() / 1000));
+    writeState(dir, n);
+    return n;
+  });
+  const quiet: HostDeps = o.json ? { ...d, out: () => undefined } : d;
+  if (!o.json) d.out(sub === "allow" ? `${row!.name} may join as ${o.role}.${row!.kind === "machine" ? " Only this machine comes in; others with its tags don't." : ""}` : `${row!.name} is set to Deny: they can't come in, and allowing them again takes a second yes.`);
+  await applyPeople(quiet, o, dir, next, false);
+  if (o.json) d.out(JSON.stringify(sub === "allow" ? { allowed: { key, role: o.role } } : { denied: { key } }));
+  return 0;
+}
+
+/**
+ * `ggd host tailscale move [--auth-key-file F] [--no-wait]`: sign the studio's machine out of its tailnet and in to another
+ * (owner, 2026-12-18: "I need to be able to move the tailscale in studio"). Its game, mirror and settings stay. What
+ * belonged to the old tailnet goes: machines let in by their node ID there, and invite codes that point there.
+ */
+export async function moveTailscale(o: HostOptions, d: HostDeps): Promise<number> {
+  const dir = hostDir(d.env, d.home);
+  const s = readState(dir);
+  if (!s.run) throw new Error("This computer doesn't host a studio yet: ggd host up makes one.");
+  const before = parseTailscale(await studioTailscale(d));
+  let key: Buffer | undefined;
+  if (o.authKeyFile) {
+    key = fs.readFileSync(path.resolve(o.authKeyFile));
+    if (!/^tskey-[A-Za-z0-9-]{10,200}\s*$/.test(key.toString("utf8"))) throw new Error("--auth-key-file: that file doesn't hold a Tailscale auth key (tskey-...)");
+  }
+  // Signed out first: if that fails, nothing here has changed and the studio is still on its tailnet.
+  must(await d.run("docker", ["exec", CONTAINER, "tailscale", "logout"], { timeoutMs: 30_000 }), "tailscale logout");
+  // The old tailnet's machines (by node ID) and codes (they name the old tailnet) mean nothing on the new one.
+  const dropped = withStateLock(dir, () => {
+    const f = readState(dir);
+    const machineKeys = new Set(Object.values(f.machines ?? {}));
+    const people = Object.fromEntries(Object.entries(f.people).filter(([k]) => !machineKeys.has(k)));
+    const nowS = Math.floor(d.now() / 1000);
+    const open = (f.codes ?? []).filter((c) => !c.used && c.expires > nowS);
+    const next: HostState = { ...f, people, codes: (f.codes ?? []).filter((c) => c.used || c.expires <= nowS), requests: (f.requests ?? []).filter((r) => r.status !== "waiting") };
+    delete next.machines;
+    writeState(dir, next);
+    return { machines: machineKeys.size, codes: open };
+  });
+  for (const c of dropped.codes) await inviteBox(d).revoke(c.id, c.revokeToken).catch(() => undefined);
+  // The key the container was made with would sign it back in to the old tailnet if the container were made again: the
+  // new one takes its place, or it is emptied (the entrypoint uses it only when it isn't empty).
+  if (fs.existsSync(files(dir).authKey)) writePrivate(files(dir).authKey, key ?? "");
+  // The studio's own list follows at once, so machines dropped here stop getting in now, not at the next restart.
+  await applyPeople(o.json ? { ...d, out: () => undefined } : d, o, dir, readState(dir), false);
+  const upArgs = ["--reset", `--hostname=${s.run.hostname}`, ...(s.run.tags.length ? [`--advertise-tags=${s.run.tags.join(",")}`] : [])];
+  if (key) {
+    // The key goes in a file only root can read, for this one sign-in, and is removed after.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ggd-ts-"));
+    const file = path.join(tmp, "key");
+    try {
+      writePrivate(file, key);
+      must(await d.run("docker", ["cp", file, `${CONTAINER}:/root/ts-move-key`], { timeoutMs: 30_000 }), "docker cp");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    const up = await d.run("docker", ["exec", CONTAINER, "tailscale", "up", ...upArgs, "--auth-key=file:/root/ts-move-key"], { timeoutMs: 60_000 });
+    await d.run("docker", ["exec", CONTAINER, "rm", "-f", "/root/ts-move-key"], { timeoutMs: 20_000 });
+    must(up, "tailscale up");
+  } else {
+    // Without a key `tailscale up` waits for the sign-in in the browser: it runs on its own, and its link is read back.
+    must(await d.run("docker", ["exec", "-d", CONTAINER, "tailscale", "up", ...upArgs], { timeoutMs: 30_000 }), "tailscale up");
+  }
+  const kept = Object.keys(readState(dir).people).length;
+  const notes = [
+    ...(kept ? [`The ${kept === 1 ? "person you allowed stays" : `${kept} people you allowed stay`} allowed: a person is known by their login, so they get in from the new tailnet once they are on it (ggd host tailnet deny LOGIN takes someone out).`] : []),
+    ...(dropped.machines ? [`${dropped.machines} machine${dropped.machines === 1 ? "" : "s"} let in on the old tailnet ${dropped.machines === 1 ? "was" : "were"} removed: machines are known by their node ID there.`] : []),
+    ...(dropped.codes.length ? [`${dropped.codes.length} open invite code${dropped.codes.length === 1 ? "" : "s"} pointed at the old tailnet and ${dropped.codes.length === 1 ? "was" : "were"} revoked: make new ones.`] : []),
+  ];
+  if (o.noWait) {
+    let ts = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+    for (let i = 0; i < 10 && !ts?.online && !ts?.authUrl; i++) {
+      await d.sleep(d.wait.poll);
+      ts = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+    }
+    if (ts?.authUrl && !o.json) d.out(`Sign the studio's machine in to your tailnet: ${ts.authUrl}`);
+    say(d, o, { move: { from: before?.tailnet ?? null, state: ts?.online ? "done" : ts?.authUrl ? "sign-in" : "waiting", ...(ts?.authUrl ? { url: ts.authUrl } : {}), ...(ts?.online && ts.tailnet ? { tailnet: ts.tailnet, dnsName: ts.dnsName } : {}), notes } }, ts?.online ? [`The studio is on ${ts.tailnet} now, as ${ts.dnsName}.`, ...notes] : notes);
+    return 0;
+  }
+  await signIn(d, o);
+  const after = parseTailscale((await d.run("docker", ["exec", CONTAINER, "tailscale", "status", "--json"], { timeoutMs: 20_000 })).out);
+  say(d, o, { move: { from: before?.tailnet ?? null, state: after?.online ? "done" : "waiting", ...(after?.tailnet ? { tailnet: after.tailnet } : {}), ...(after?.dnsName ? { dnsName: after.dnsName } : {}), notes } },
+    [after?.online ? `The studio is on ${after.tailnet} now, as ${after.dnsName}. Invite people again from there (ggd host invite, or the Studio Manager).` : "The studio isn't signed in yet: ggd host status shows its sign-in link.", ...notes]);
+  return 0;
+}
+
 // ---------- ggd doctor's line ----------
 
 /** One line for `ggd doctor`: whether host mode is set up and what the container is doing. Reads only. */
@@ -1035,6 +1179,10 @@ export async function hostCommand(pos: string[], o: HostOptions, d: HostDeps = r
     case "requests": return requests(o, d);
     case "approve": return answer("approve", pos[1], o, d);
     case "deny": return answer("deny", pos[1], o, d);
-    default: throw new Error("ggd host up | status | down | logs | context | remove | people | devices | invite | requests | approve | deny");
+    case "tailnet": return tailnet(pos[1] ?? "list", pos.slice(2), o, d);
+    case "tailscale":
+      if (pos[1] !== "move") throw new Error("ggd host tailscale move [--auth-key-file F] [--no-wait]");
+      return moveTailscale(o, d);
+    default: throw new Error("ggd host up | status | down | logs | context | remove | people | devices | invite | requests | approve | deny | tailnet | tailscale move");
   }
 }

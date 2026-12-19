@@ -55,8 +55,8 @@ internal static class TailnetTests
         T.Check(one.Count == 1 && one[0].Title == "Allow sam@example.com as Dev?" && one[0].Body == "They can join the studio from any device signed in as them.", "allowing a person asks once");
         var machine = Tailnet.AllowSteps(v.Entries[3], "viewer");
         T.Check(machine.Count == 1 && machine[0].Title == "Allow build-box as Viewer?" && machine[0].Body == "Only this machine comes in; others with its tags don't.", "allowing a machine says only this machine comes in");
-        var three = Tailnet.AllowSteps(v.Entries[2], "dev");
-        T.Check(three.Count == 3 && three[0].Title == "You set lee@example.com to Deny. Allow them anyway?" && three[1].Title == "Are you sure? lee@example.com gets into the studio as Dev." && three[2].Title == "Allow lee@example.com as Dev?", "allowing a denied row asks three times, in order");
+        var two = Tailnet.AllowSteps(v.Entries[2], "dev");
+        T.Check(two.Count == 2 && two[0].Title == "You set lee@example.com to Deny. Allow them anyway?" && two[1].Title == "Are you sure? lee@example.com gets into the studio as Dev.", "allowing a denied row asks exactly twice, in order, with no third");
 
         T.Check(Tailnet.AllowArgs(sam, "viewer").SequenceEqual(["host", "tailnet", "allow", "--role", "viewer", "--", "sam@example.com"]), "an allow has no --after-deny for a row never denied");
         T.Check(Tailnet.AllowArgs(v.Entries[2], "dev").SequenceEqual(["host", "tailnet", "allow", "--role", "dev", "--after-deny", "--", "lee@example.com"]), "an allow after a Deny carries --after-deny");

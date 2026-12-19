@@ -449,7 +449,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
                 col.Children.Add(Parts.Cols("auto *", new ProgressRing { Width = 16, Height = 16, IsActive = true, Margin = new Thickness(0, 0, 10, 0) }, G.Text(Tailnet.Waiting, 13, G.Ink, wrap: true)));
                 var wk = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 if (mm.MoveUrl is not null) wk.Children.Add(G.Key("Open the sign-in page again", mm.ReopenSignIn, G.KeyKind.Graphite));
-                wk.Children.Add(G.Key("Cancel", mm.CancelMove, G.KeyKind.Compact));
+                wk.Children.Add(G.Key("Cancel", mm.CancelMove, G.KeyKind.Graphite));
                 col.Children.Add(wk);
                 break;
             case MoveStage.Done:

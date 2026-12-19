@@ -101,7 +101,7 @@ public static class Tailnet
     public static string? NewTailnet(JsonElement status) =>
         status.TryGetProperty("tailscale", out var t) && t.ValueKind == JsonValueKind.Object ? S(t, "tailnet") : null;
 
-    /// <summary>The confirmations before an Allow, in order. A row the host set to Deny has two more first; only after all of them does the allow run (with --after-deny).</summary>
+    /// <summary>The confirmations before an Allow, in order. A default row asks once; a row the host set to Deny asks exactly twice (never a third), and only after both does the allow run (with --after-deny).</summary>
     public static IReadOnlyList<Confirm> AllowSteps(TailnetEntry e, string role)
     {
         var steps = new List<Confirm>();
@@ -110,6 +110,7 @@ public static class Tailnet
         {
             steps.Add(new Confirm($"You set {e.Name} to Deny. Allow them anyway?", "", "Allow anyway"));
             steps.Add(new Confirm($"Are you sure? {e.Name} gets into the studio as {roleName}.", "", "Yes, allow"));
+            return steps;
         }
         steps.Add(new Confirm($"Allow {e.Name} as {roleName}?",
             e.IsMachine ? "Only this machine comes in; others with its tags don't." : "They can join the studio from any device signed in as them.", "Allow"));

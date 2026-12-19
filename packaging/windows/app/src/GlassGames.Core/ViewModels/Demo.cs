@@ -51,10 +51,13 @@ public static class Demo
             if (gh == "missing") m.GhNote = null;
         }
         m.A.HostLine = m.A.GameKind == "github" ? null : "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo studio:my-game";
-        m.A.JoinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123";
+        // The joiner's invite: the code alone (GG_INVITE=line shows the older line a host on an older ggd sends).
+        m.A.JoinLine = "K7QM-2DXR-9PFA-3HWE";
+        m.A.InvitePeek = new InvitePeek("K7QM-2DXR-9PFA-3HWE", "glassgames", "tail1234.ts.net", "example/my-game", "My Game", "dev", true);
         m.A.CloneDir = Path.Combine(GgEnv.Home, "Developer");
-        if (GgEnv.Get("GG_LOCAL") == "1")
-            m.A.JoinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --new-workspace --invite https://login.tailscale.com/admin/invite/AbCdEf123";
+        if (GgEnv.Get("GG_LOCAL") == "1") m.A.InvitePeek = m.A.InvitePeek with { Repo = null, Game = null };
+        if (GgEnv.Get("GG_INVITE") == "line")
+            m.A.JoinLine = "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join glassgames --repo example/my-game --invite https://login.tailscale.com/admin/invite/AbCdEf123";
         var step = Enum.TryParse<SetupModel.Step>(GgEnv.Get("GG_STEP") ?? "welcome", ignoreCase: true, out var st) ? st : SetupModel.Step.Welcome;
         var manage = Manage;
         if (step is SetupModel.Step.Run or SetupModel.Step.Done || manage)

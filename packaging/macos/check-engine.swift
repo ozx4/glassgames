@@ -86,6 +86,17 @@ struct CheckEngine {
         check(JoinLine.parse("hello there") == nil, "words that aren't a line")
         check(JoinLine.parse("--join glassgames --invite https://evil.example/x")?.inviteOK == false, "an invite that isn't Tailscale's is refused")
 
+        // An invite code is all a joiner types: any case, spaces or dashes, O for 0 and I or L for 1 (src/host_join.ts parseCode).
+        check(InviteCode.parse("k7qm 2dxr 9pfa 3hwe") == "K7QM-2DXR-9PFA-3HWE" && InviteCode.parse(" K7QM2DXR9PFA3HWE\n") == "K7QM-2DXR-9PFA-3HWE", "a code as typed")
+        check(InviteCode.parse("O7QM-2DXR-9PFA-3HWI") == "07QM-2DXR-9PFA-3HW1", "O reads as 0, I as 1")
+        check(InviteCode.parse("K7QM-2DXR-9PFA-3HW") == nil && InviteCode.parse("K7QM-2DXR-9PFA-3HWU") == nil && InviteCode.parse("glassgames") == nil, "too short, a letter not in the alphabet, or a name: not a code")
+        let peeked = InvitePeek.read(RunResult(code: 0, out: "{\"ok\":true,\"invite\":{\"code\":\"K7QM-2DXR-9PFA-3HWE\",\"studio\":\"glassgames\",\"repo\":\"example/my-game\",\"role\":\"dev\",\"share\":false,\"expires\":0}}\n", err: ""))
+        check((try? peeked.get())?.isGitHub == true && (try? peeked.get())?.studio == "glassgames", "ggd's peek answer is read")
+        let unknown = InvitePeek.read(RunResult(code: 1, out: "{\"ok\":false,\"error\":\"That code isn't known: ask your host for a new one.\"}\n", err: ""))
+        if case .failure(let e) = unknown { check(e.text.hasPrefix("That code isn't known"), "a code ggd can't open says ggd's own words") } else { check(false, "an unknown code fails") }
+        check(InvitePeek(code: "K", studio: "s", repo: "studio:star-fall", role: "dev", share: false).fromStudio == "star-fall" && InvitePeek(code: "K", studio: "s", role: "dev", share: false).newWorkspace, "a studio-shared game, or none: a local workspace")
+        check(SetupLines.check("Asked your host to let you in. If they ask, your check is 7F3A.") == "7F3A" && SetupLines.check("hello") == nil, "the check value setup shows is read")
+
         // The host's two choices: a folder name from what was typed, a repo as owner/name.
         check(GameName.folder("  My Game! ") == "My-Game", "a game's folder name from what was typed")
         check(GameName.folder("my-game") == "my-game" && GameName.folder("!!!") == "" && GameName.folder("..a..") == "a", "a folder name keeps letters, digits, dots, dashes; empty stays empty")

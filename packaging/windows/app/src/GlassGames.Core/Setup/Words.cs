@@ -48,6 +48,54 @@ public sealed record JoinLine(string Host = "", string Repo = "", string Invite 
     public bool RepoOK => GameName.IsRepo(Repo);
 }
 
+/// <summary>
+/// An invite code as a person typed it (src/host_join.ts, parseCode): any case, dashes or spaces anywhere, O for 0 and I
+/// or L for 1. The code is all a joiner needs: ggd opens it into the studio, the repo and the share link.
+/// </summary>
+public static class InviteCode
+{
+    private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+    /// <summary>The code as XXXX-XXXX-XXXX-XXXX, or null when the text isn't one.</summary>
+    public static string? Parse(string text)
+    {
+        var c = new string(text.ToUpperInvariant().Where(ch => !char.IsWhiteSpace(ch) && ch != '-').ToArray()).Replace('O', '0').Replace('I', '1').Replace('L', '1');
+        if (c.Length != 16 || !c.All(ch => Alphabet.Contains(ch))) return null;
+        return string.Join("-", Enumerable.Range(0, 4).Select(i => c.Substring(i * 4, 4)));
+    }
+}
+
+/// <summary>What a code says (<c>ggd join CODE --peek --json</c>): never its join token or share link, which stay with ggd.</summary>
+public sealed record InvitePeek(string Code, string Studio, string? Tailnet, string? Repo, string? Game, string Role, bool Share, double? Expires = null)
+{
+    /// <summary>The game is shared through the studio (a host without GitHub): cloned into ~\GlassGames\NAME.</summary>
+    public string? FromStudio => Repo is null ? null : new JoinLine(Studio, Repo).FromStudio;
+    public bool IsGitHub => Repo is not null && GameName.IsRepo(Repo);
+    /// <summary>No repo: the joiner starts a local workspace of their own.</summary>
+    public bool NewWorkspace => Repo is null;
+
+    /// <summary>ggd's answer: {"ok":true,"invite":{…}} or {"ok":false,"error":"…"}, on the last stdout line starting with {.</summary>
+    public static (InvitePeek? Peek, string? Error) Read(int code, string stdout, string stderr)
+    {
+        var line = stdout.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith('{'));
+        if (line is not null)
+        {
+            try
+            {
+                var o = System.Text.Json.JsonDocument.Parse(line).RootElement;
+                string? S(System.Text.Json.JsonElement e, string k) => e.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : null;
+                if (o.TryGetProperty("ok", out var ok) && ok.ValueKind == System.Text.Json.JsonValueKind.True && o.TryGetProperty("invite", out var i) && S(i, "code") is { } c && S(i, "studio") is { } st && S(i, "role") is { } role)
+                    return (new InvitePeek(c, st, S(i, "tailnet"), S(i, "repo"), S(i, "game"), role, i.TryGetProperty("share", out var sh) && sh.ValueKind == System.Text.Json.JsonValueKind.True,
+                        i.TryGetProperty("expires", out var ex) && ex.ValueKind == System.Text.Json.JsonValueKind.Number ? ex.GetDouble() : null), null);
+                if (S(o, "error") is { } err) return (null, err);
+            }
+            catch (System.Text.Json.JsonException) { }
+        }
+        var why = stderr.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0);
+        return (null, (why ?? "ggd couldn't read that code.").Replace("error: ", ""));
+    }
+}
+
 /// <summary>A game's folder name from what a person typed (src/setup.ts, gameFolderName): letters, digits, dots, dashes and underscores; "" when nothing is left.</summary>
 public static class GameName
 {
@@ -67,6 +115,9 @@ public static class GameName
 public static class SetupLines
 {
     public const string TailnetPrefix = "Sign the studio's machine in to your tailnet: ";
+
+    /// <summary>The check value setup prints once it has asked the host to let this person in ("your check is 7F3A").</summary>
+    public static string? Check(string line) => Regex.Match(line, "your check is ([0-9A-Z]{4})\\.") is { Success: true } m ? m.Groups[1].Value : null;
 
     /// <summary>The studio's Tailscale sign-in link, from the line setup prints for it (only Tailscale's own login address).</summary>
     public static string? SignInUrl(string line)

@@ -21,6 +21,8 @@ public sealed class Answers
     public bool? NewRepoPublic { get; set; }
     /// <summary>The line setup printed for co-devs, when this window ran it.</summary>
     public string? HostLine { get; set; }
+    /// <summary>What the invite code in <see cref="JoinLine"/> says (ggd join CODE --peek), kept so the window doesn't ask glassgames.dev again.</summary>
+    public InvitePeek? InvitePeek { get; set; }
 }
 
 /// <summary>The setup flow: welcome, host or join, the game or the invite, then Setting up (the Mac's SetupModel).</summary>
@@ -151,7 +153,37 @@ public sealed class SetupModel
 
     public int At => Math.Max(0, Flow.ToList().IndexOf(CurrentStep));
 
-    public JoinLine? Join => JoinLine.Parse(A.JoinLine);
+    /// <summary>An invite code typed in the Invite step: the code is all a joiner needs (owner, 2026-12-18: "I dont want them
+    /// to have to exchange anything but the invite code"). Anything else there is read as the older line a host sent.</summary>
+    public string? Code => InviteCode.Parse(A.JoinLine);
+    /// <summary>What the typed code says, once ggd has opened it.</summary>
+    public InvitePeek? Peek => Code is { } c && A.InvitePeek?.Code == c ? A.InvitePeek : null;
+    public bool Peeking { get; private set; }
+    public string? PeekError { get; private set; }
+    /// <summary>The check value setup showed once it asked the host to let this person in.</summary>
+    public string? JoinCheck { get; private set; }
+    public JoinLine? Join => Code is null ? JoinLine.Parse(A.JoinLine) : null;
+    /// <summary>The studio's Tailscale share to accept: the line's, or (for a code, which ggd keeps) the one setup reported.</summary>
+    public string? InviteLink => Join?.Invite is { Length: > 0 } i ? i : Report?.Urls.FirstOrDefault(u => u.StartsWith(JoinLine.InvitePrefix, StringComparison.Ordinal));
+    /// <summary>The studio this PC joins, from the code or the line.</summary>
+    public string? JoinStudio => Peek?.Studio ?? Join?.Host;
+
+    /// <summary>Open the typed code with ggd (<c>ggd join CODE --peek --json</c>): the studio, the game and the role, shown before going on.</summary>
+    public async Task LookUpCodeAsync(Func<string, Task<(InvitePeek? Peek, string? Error)>>? peek = null)
+    {
+        PeekError = null;
+        if (Code is not { } c || Peek is not null || Peeking || (Fake && peek is null)) return;
+        Peeking = true;
+        Ui.Post(() => Edited?.Invoke());
+        try
+        {
+            var (p, err) = await (peek ?? Ggd.PeekAsync)(c);
+            if (Code != c) return;
+            if (p is not null) { A.InvitePeek = p; Save(); }
+            else PeekError = err;
+        }
+        finally { Peeking = false; Ui.Post(() => Edited?.Invoke()); }
+    }
 
     // MARK: Moving
 
@@ -326,6 +358,7 @@ public sealed class SetupModel
                 case Step.Side: return A.Side is not null;
                 case Step.Game: return GameOK;
                 case Step.Invite:
+                    if (Code is not null) return Peek is { } p && (!p.IsGitHub || A.CloneDir.Length > 0);
                     return Join is { InviteOK: true } j && (j.NewWorkspace || j.FromStudio is not null || (j.RepoOK && A.CloneDir.Length > 0));
                 default: return true;
             }
@@ -392,7 +425,7 @@ public sealed class SetupModel
     /// </summary>
     public IReadOnlyList<string> AnswerFlags => Guard(BuildFlags());
 
-    private static readonly string[] ValueOptions = ["--name", "--github", "--new-github", "--join", "--repo", "--dir", "--invite", "--only"];
+    private static readonly string[] ValueOptions = ["--name", "--github", "--new-github", "--join", "--repo", "--dir", "--invite", "--only", "--code"];
 
     public static IReadOnlyList<string> Guard(IReadOnlyList<string> f)
     {
@@ -418,6 +451,18 @@ public sealed class SetupModel
             }
             case Side.Join:
             {
+                if (Code is { } c)
+                {
+                    // ggd opens the code itself (once per computer): only where a GitHub repo is cloned comes from here.
+                    if (Peek is not { } p) return [];
+                    var fc = new List<string> { "--code", c };
+                    if (p.IsGitHub)
+                    {
+                        if (!(A.CloneDir.Length > 2 && char.IsAsciiLetter(A.CloneDir[0]) && A.CloneDir[1] == ':' && A.CloneDir[2] is '\\' or '/')) return [];
+                        fc.AddRange(["--dir", Path.Combine(A.CloneDir, p.Repo!.Split('/').Last())]);
+                    }
+                    return fc;
+                }
                 if (Join is not { } j || !j.InviteOK) return [];
                 var f = new List<string> { "--join", j.Host };
                 if (j.NewWorkspace) f.Add("--new-workspace");
@@ -509,6 +554,7 @@ public sealed class SetupModel
                 "host-up" => "Starting your studio",
                 "agent" => "Finishing up",
                 "finish" => "Checking everything",
+                "approval" => JoinCheck is { } check ? $"Waiting for your host to let you in (your check is {check})" : "Asking your host to let you in",
                 "tailscale" => "Checking Tailscale",
                 "host-reachable" => "Finding the studio on your tailnet",
                 "clone" => "Getting your copy of the game",
@@ -591,6 +637,7 @@ public sealed class SetupModel
             if (_openedUrls.Add(u)) Opener.Url(u);
         }
         else if (SetupLines.JoinLine(line) is { } l) A.HostLine = l;
+        else if (SetupLines.Check(line) is { } check) JoinCheck = check;
     }
 
     public void OpenSignInAgain()

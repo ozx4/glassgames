@@ -67,6 +67,10 @@ export const FLAGS: { flag: string; text: string }[] = [
 export interface Answers {
   /** Join: an invite code's join token (src/host_join.ts), for knocking on the studio's door until the host answers. */
   joinToken?: string;
+  /** Join: the id (first 6 characters) of the invite code opened on this computer. Opening it again with the same
+   * code reuses what it said, so the box at glassgames.dev (gone after 20 fetches, and once the host approves) is
+   * fetched once, not on every run. */
+  codeId?: string;
   repo?: string;
   github?: string;
   tasks?: "list" | "glasswitness";

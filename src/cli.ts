@@ -37,6 +37,7 @@
 //                      bring a co-dev in: a one-use Tailscale share invite (and a GitHub repo invite with --github), and the one line to send them
 //   ggd host invite list|revoke ID                       invites waiting (accepted ones are let in with their role); revoke one
 //   ggd open                                             the studio: your workspace, after setting up first if this computer isn't yet
+//   ggd join CODE [--peek] [--json] [--popout]           join a studio with the invite code your host sent: the code is all you need (--peek: what it says, nothing done)
 //   ggd setup [--host | --join HOST] [--invite URL] [--yes] [--json] [--open-studio]    the one setup: host a studio or join one; resumable; see ggd skill show for the flags
 //   ggd setup status [--json]                            each setup step: done, needed, blocked, and the command that does it
 //   ggd skill show                                       a guide for coding agents: setting up and using GlassGames
@@ -86,7 +87,7 @@ async function rexPopout(command: string[], label: string): Promise<number> {
 export function parseArgs(argv: string[]): { pos: string[]; opt: Record<string, string | true> } {
   const pos: string[] = [];
   const opt: Record<string, string | true> = {};
-  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline", "if-mine"]);
+  const flags = new Set(["all", "mirror", "strip", "json", "show", "help", "full", "start", "reset", "setup", "reopen", "local", "version", "force", "no-open", "follow", "purge", "allow-wsl", "host", "yes", "no-agent", "invite-github", "apply-tailscale-policy", "add-claude-mcp", "claim-devices", "new-workspace", "open-studio", "public", "quiet", "link", "no-wait", "popout", "peek", "refresh", "new", "no-auto-start", "mcp", "stats", "no-cache", "screenshot", "dry-run", "offline", "if-mine"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     // After "--" every word is plain text (a comment that starts with "--").
@@ -401,6 +402,20 @@ export async function main(argv: string[]): Promise<number> {
   // `ggd join CODE`: setup for joining, with the studio, the repo and the share link taken from an invite code.
   if (cmd === "join") {
     if (pos.length !== 1) throw new Error("ggd join CODE: the invite code your host sent (XXXX-XXXX-XXXX-XXXX)");
+    // --peek: what the code says (the studio, the game, the role), for the setup windows to show before the person goes on.
+    if (opt.peek === true) {
+      const { inviteApi, peekCode } = await import("./host_join.ts");
+      try {
+        const p = await peekCode(pos[0], inviteApi());
+        if (opt.json === true) console.log(JSON.stringify({ ok: true, invite: p }));
+        else console.log([`Invite code ${p.code}: ${p.game ?? "a game"} at ${p.studio}, as ${p.role} once your host approves you.`, p.repo ? `  repo: ${p.repo}` : "  no repo: you start a local workspace", p.share ? "  it carries a Tailscale share: accept it in your browser when setup opens it" : ""].filter(Boolean).join("\n"));
+        return 0;
+      } catch (e) {
+        if (opt.json !== true) throw e;
+        console.log(JSON.stringify({ ok: false, error: (e as Error).message.split("\n")[0] }));
+        return 1;
+      }
+    }
     // In Rex, --popout runs the join in a floating window over the agent, where the person sees it wait for the host.
     if (opt.popout === true && process.env.REX_BLOCK) {
       const { formatCode, parseCode } = await import("./host_join.ts");

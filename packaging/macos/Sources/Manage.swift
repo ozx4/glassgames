@@ -804,7 +804,7 @@ private struct StudioSection: View {
                 if joined {
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
                         Circle().fill(GG.sage).frame(width: 6, height: 6).offset(y: -1)
-                        Text("You're in. Your workspace opens the studio on \(setup.join?.host ?? "the shared studio") beside your copy of the game.")
+                        Text("You're in. Your workspace opens the studio on \(setup.joinStudio ?? "the shared studio") beside your copy of the game.")
                             .font(.system(size: 13)).foregroundStyle(GG.ink).fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(16).raised()

@@ -364,27 +364,57 @@ internal sealed class SetupView
 
     private FrameworkElement Invite()
     {
-        var line = Parts.Field(_m.A.JoinLine, "curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join …", v => _m.Edit(() => _m.A.JoinLine = v), mono: true, size: 12, fg: G.Sage, multiline: true);
-        line.Height = 64;
+        var code = Parts.Field(_m.A.JoinLine, "XXXX-XXXX-XXXX-XXXX", v => { _m.Edit(() => _m.A.JoinLine = v); _ = _m.LookUpCodeAsync(); }, mono: true, size: 20, fg: G.Sage);
+        code.TextAlignment = TextAlignment.Center;
+        code.HorizontalAlignment = HorizontalAlignment.Stretch;
         _joinTable = new Border { Child = JoinRows() };
         var s = new StackPanel { Spacing = 14, Margin = new Thickness(44, 0, 44, 0) };
-        s.Children.Add(G.Well(line, 10, new Thickness(10)));
+        s.Children.Add(G.Well(code, 10, new Thickness(12, 14, 12, 14)));
         s.Children.Add(_joinTable);
-        return Parts.VStack(0, Head("", "Your invite", "Paste the line your host sent you. It's read here, not run."), s);
+        var note = G.Text("Your host approves you before you're in. The code works once.", 11.5, G.Ink3);
+        note.HorizontalAlignment = HorizontalAlignment.Center;
+        s.Children.Add(note);
+        // A code saved from an earlier launch, not yet opened here.
+        _ = _m.LookUpCodeAsync();
+        return Parts.VStack(0, Head("", "Your invite", "Type the invite code your host sent you. It's all you need."), s);
     }
 
     private FrameworkElement JoinRows()
     {
-        var j = _m.Join;
         var rows = new StackPanel();
-        rows.Children.Add(Row("Studio", j?.Host, j is not null, "the studio's machine name (--join)"));
-        rows.Children.Add(G.Divider(0.05));
-        var game = j?.FromStudio is { } fs ? $"{fs}, shared through the studio" : j?.NewWorkspace == true ? "a new local workspace in ~\\GlassGames" : j?.Repo is { Length: > 0 } r ? r : null;
-        rows.Children.Add(Row("Game", game, j?.FromStudio is not null || j?.NewWorkspace == true || j?.RepoOK == true, "the game's repo (--repo owner/name): ask your host"));
-        rows.Children.Add(G.Divider(0.05));
-        rows.Children.Add(Row("Invite", j is { Invite.Length: > 0 } ? "Tailscale invite link" : null, j is { InviteOK: true, Invite.Length: > 0 },
-            j?.InviteOK == false ? "that isn't a Tailscale invite link" : "none: your host may share the machine by email instead", optional: j?.InviteOK != false));
-        if (j?.NewWorkspace != true && j?.FromStudio is null)
+        bool clone;
+        if (_m.Code is not null || _m.Join is null)
+        {
+            // What the code says, once ggd has opened it.
+            var p = _m.Peek;
+            var waiting = _m.Code is null ? "the code your host sent" : _m.Peeking ? "looking up the code…" : _m.PeekError ?? "looking up the code…";
+            rows.Children.Add(Row("Studio", p is null ? null : p.Game is { } g ? $"{g} at {p.Studio}" : p.Studio, p is not null, waiting));
+            rows.Children.Add(G.Divider(0.05));
+            var game = p is null ? null : p.FromStudio is { } fs ? $"{fs}, shared through the studio" : p.NewWorkspace ? "a new local workspace in ~\\GlassGames" : p.Repo;
+            rows.Children.Add(Row("Game", game, p is not null, "comes with the code"));
+            rows.Children.Add(G.Divider(0.05));
+            rows.Children.Add(Row("Joins as", p is null ? null : $"{p.Role}, once your host approves you", p is not null, "comes with the code"));
+            if (p?.Share == true)
+            {
+                rows.Children.Add(G.Divider(0.05));
+                rows.Children.Add(Row("Tailscale", "accept the studio's share when it opens", true, ""));
+            }
+            clone = p?.IsGitHub == true;
+        }
+        else
+        {
+            // The older line a host sent (an older ggd): read for its flags, never run.
+            var j = _m.Join!;
+            rows.Children.Add(Row("Studio", j.Host, true, "the studio's machine name (--join)"));
+            rows.Children.Add(G.Divider(0.05));
+            var game = j.FromStudio is { } fs ? $"{fs}, shared through the studio" : j.NewWorkspace ? "a new local workspace in ~\\GlassGames" : j.Repo is { Length: > 0 } r ? r : null;
+            rows.Children.Add(Row("Game", game, j.FromStudio is not null || j.NewWorkspace || j.RepoOK, "the game's repo (--repo owner/name): ask your host"));
+            rows.Children.Add(G.Divider(0.05));
+            rows.Children.Add(Row("Invite", j.Invite.Length > 0 ? "Tailscale invite link" : null, j is { InviteOK: true, Invite.Length: > 0 },
+                !j.InviteOK ? "that isn't a Tailscale invite link" : "none: your host may share the machine by email instead", optional: j.InviteOK));
+            clone = !j.NewWorkspace && j.FromStudio is null;
+        }
+        if (clone)
         {
             rows.Children.Add(G.Divider(0.05));
             var path = G.Text(_m.A.CloneDir, 12, G.Sage, mono: true);
@@ -535,7 +565,7 @@ internal sealed class SetupView
         texts.VerticalAlignment = VerticalAlignment.Center;
         FrameworkElement key = new Border();
         if (ts) key = G.Key("Open Tailscale", () => Opener.Url("https://tailscale.com/download/windows"), G.KeyKind.Compact);
-        else if (_m.Join?.Invite is { Length: > 0 } invite) key = G.Key("Open Invite", () => Opener.Url(invite), G.KeyKind.Compact);
+        else if (_m.InviteLink is { } invite) key = G.Key("Open Invite", () => Opener.Url(invite), G.KeyKind.Compact);
         return G.Raised(Parts.Cols("auto * auto", G.MetalTile(ts ? "" : "", 36), texts, key), 14, pad: new Thickness(16));
     }
 
@@ -616,7 +646,7 @@ internal sealed class SetupView
                 return b;
             case (Setup.Side.Join, "tailscale"):
                 return G.Key("Open Tailscale", () => Opener.Url("https://tailscale.com/download/windows"), G.KeyKind.Compact, idle);
-            case (Setup.Side.Join, "host-reachable") when _m.Join?.Invite is { Length: > 0 } invite:
+            case (Setup.Side.Join, "host-reachable") when _m.InviteLink is { } invite:
                 return G.Key("Accept Invite", () => Opener.Url(invite), G.KeyKind.Compact, idle);
             default: return null;
         }

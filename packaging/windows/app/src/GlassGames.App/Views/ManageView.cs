@@ -411,7 +411,7 @@ internal sealed class ManageView(ManageModel mm, SetupModel setup, UpgradeModel 
         if (!Joined && setup.Report?.StandUp == true) s.Children.Add(BuildWithAgent());
         if (Joined)
         {
-            var t = G.Text($"You're in. Your workspace opens the studio on {setup.Join?.Host ?? "the shared studio"} beside your copy of the game.", 13, G.Ink, wrap: true);
+            var t = G.Text($"You're in. Your workspace opens the studio on {setup.JoinStudio ?? "the shared studio"} beside your copy of the game.", 13, G.Ink, wrap: true);
             s.Children.Add(G.Raised(DotLine(t, false), 14, pad: new Thickness(16)));
         }
         else if (mm.Status is { } lines)

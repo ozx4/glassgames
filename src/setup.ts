@@ -257,19 +257,7 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   const urls: string[] = [];
   const noteUrls = (text: string): void => void urls.push(...urlsIn(text).filter((u) => !urls.includes(u)));
   // An invite code: where the studio is, the repo and (for another tailnet) a share link, opened here with the code.
-  if (o.code !== undefined) {
-    if (o.host) throw new Error("an invite code is for joining a studio, not hosting one");
-    const code = parseCode(o.code);
-    if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
-    const box = await inviteApi(d.fetch).get(codeId(code));
-    if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
-    const p = openInvite(code, box.box);
-    // The studio's full name on its tailnet when the code says it: ssh then trusts the name the host gave, not a short one.
-    o = { ...o, join: p.tailnet ? `${p.studio}.${p.tailnet}` : p.studio, ...(o.repo === undefined && p.repo ? { repo: p.repo } : {}), ...(o.invite === undefined && p.share ? { invite: p.share } : {}) };
-    st.answers.joinToken = p.token;
-    say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);
-  }
-
+  if (o.code !== undefined) o = await openCode(o, st, d, say);
   // The mode: a flag, else the last run's, else ask. Hosting needs a Mac, Linux or Windows computer (the bridge runs as
   // a launchd agent, a systemd unit or a scheduled task there); on any other, a computer saved as a host (found when the
   // Windows installer's "Open when installed" carried on hosting into "the bridge service is for a Mac or Linux",
@@ -311,9 +299,13 @@ export async function setupCommand(sub: string | undefined, o: SetupOptions, d: 
   if (o.join !== undefined && !HOST_NAME.test(o.join)) throw new Error(`--join: "${o.join.slice(0, 60)}" isn't a machine name like glassgames`);
   if (mode === "join" && o.join === undefined && !st.answers.host && sub !== "status") {
     if (!interactive) throw new Error("ggd setup --join HOST: the studio's machine name on your tailnet (the host sends it to you)");
-    const h = (await d.ask("The studio's machine name on your tailnet (the host sends it to you): ")).trim().toLowerCase().replace(/\.$/, "");
-    if (!HOST_NAME.test(h)) throw new Error(`"${h.slice(0, 60)}" isn't a machine name like glassgames`);
-    o = { ...o, join: h };
+    const typed = (await d.ask("Your invite code from your host (XXXX-XXXX-XXXX-XXXX), or the studio's machine name: ")).trim();
+    if (parseCode(typed)) o = await openCode({ ...o, code: typed }, st, d, say);
+    else {
+      const h = typed.toLowerCase().replace(/\.$/, "");
+      if (!HOST_NAME.test(h)) throw new Error(`"${h.slice(0, 60)}" isn't an invite code (XXXX-XXXX-XXXX-XXXX) or a machine name like glassgames`);
+      o = { ...o, join: h };
+    }
   }
   if (st.mode && st.mode !== mode && sub !== "status") {
     say(`Switching this computer's setup from ${st.mode} to ${mode}: the earlier answers are set aside.`);
@@ -1242,6 +1234,34 @@ async function agentStep(c: Ctx): Promise<void> {
   if (!approved) return say(c.interactive ? "Not added." : "Not added: this step is optional, and changes your own Claude config, so it waits for your yes (--add-claude-mcp, or the Studio Manager's \"Connect your coding agent\" card).");
   const r = await d.run("claude", argv, { timeoutMs: 30_000 });
   say(r.ok ? "Added the glassgames MCP server to Claude Code." : `claude mcp add failed (${firstLine(r.err) || "error"}).`);
+}
+
+/**
+ * Open an invite code into this run's options: the studio (by its full tailnet name when the code says it), the repo,
+ * the share link, and the join token kept in the state. A code already opened on this computer (its id is saved, with
+ * what it said) isn't fetched again: glassgames.dev forgets a box after 20 fetches, and once the host approves.
+ */
+async function openCode(o: SetupOptions, st: State, d: SetupDeps, say: (t: string) => void): Promise<SetupOptions> {
+  if (o.host) throw new Error("an invite code is for joining a studio, not hosting one");
+  const code = parseCode(o.code ?? "");
+  if (!code) throw new Error("That isn't an invite code: it looks like XXXX-XXXX-XXXX-XXXX (16 letters and digits).");
+  const rest: SetupOptions = { ...o };
+  delete rest.code;
+  const a = st.answers;
+  // A code with no repo: the host has no game to clone yet, so the joiner starts a local workspace (as the line's --new-workspace).
+  const local = (repo: string | undefined): SetupOptions => (repo === undefined && rest.dir === undefined && !a.cloneRepo && !a.dir ? { newWorkspace: true } : {});
+  if (st.mode === "join" && a.codeId === codeId(code) && a.host) return { ...rest, ...local(rest.repo) };
+  const box = await inviteApi(d.fetch).get(codeId(code));
+  if (!box) throw new Error("That code isn't known: it may have expired, been used or been revoked. Ask your host for a new one.");
+  const p = openInvite(code, box.box);
+  // The studio's full name on its tailnet when the code says it: ssh then trusts the name the host gave, not a short one.
+  const repo = rest.repo ?? p.repo;
+  const next: SetupOptions = { ...rest, join: p.tailnet ? `${p.studio}.${p.tailnet}` : p.studio, ...(repo !== undefined ? { repo } : {}), ...(rest.invite === undefined && p.share ? { invite: p.share } : {}), ...local(repo) };
+  if (a.codeId !== codeId(code)) delete st.marks.approval;
+  a.joinToken = p.token;
+  a.codeId = codeId(code);
+  say(`Invite code accepted: joining ${p.game ?? "the studio"} at ${p.studio}, as ${p.role} once your host approves you.`);
+  return next;
 }
 
 // ---------- the joiner's steps ----------

@@ -325,53 +325,78 @@ private struct InviteStep: View {
 
     var body: some View {
         @Bindable var m = m
-        let j = m.join
         VStack(spacing: 0) {
-            StepHead(step: .invite, title: "Your invite", line: "Paste the line your host sent you. It's read here, not run.")
+            StepHead(step: .invite, title: "Your invite", line: "Type the invite code your host sent you. It's all you need.")
             VStack(alignment: .leading, spacing: 14) {
-                ZStack(alignment: .topLeading) {
-                    if m.a.joinLine.isEmpty {
-                        Text("curl -fsSL https://glassgames.dev/install.sh | sh -s -- --join …")
-                            .font(GG.mono).foregroundStyle(GG.ink3.opacity(0.7))
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .allowsHitTesting(false)
-                    }
-                    TextEditor(text: $m.a.joinLine)
-                        .font(GG.mono)
-                        .foregroundStyle(GG.sage)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: 64)
-                }
-                .padding(10)
-                .well()
+                TextField("", text: $m.a.joinLine, prompt: Text("XXXX-XXXX-XXXX-XXXX").foregroundStyle(GG.ink3.opacity(0.7)), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 20, weight: .medium, design: .monospaced))
+                    .foregroundStyle(GG.sage)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(1...3)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12).padding(.vertical, 14)
+                    .well()
 
                 VStack(spacing: 0) {
-                    row("Studio", j?.host, ok: j != nil, missing: "the studio's machine name (--join)")
-                    Divider().overlay(Color.white.opacity(0.05))
-                    row("Game", j?.fromStudio.map { "\($0), shared through the studio" } ?? (j?.newWorkspace == true ? "a new local workspace in ~/GlassGames" : (j?.repo.isEmpty == false ? j?.repo : nil)), ok: j?.fromStudio != nil || j?.newWorkspace == true || j?.repoOK == true, missing: "the game's repo (--repo owner/name): ask your host")
-                    Divider().overlay(Color.white.opacity(0.05))
-                    row("Invite", j.flatMap { $0.invite.isEmpty ? nil : "Tailscale invite link" }, ok: j?.inviteOK == true && j?.invite.isEmpty == false,
-                        missing: j?.inviteOK == false ? "that isn't a Tailscale invite link" : "none: your host may share the machine by email instead", optional: j?.inviteOK != false)
-                    if j?.newWorkspace != true && j?.fromStudio == nil {
-                    Divider().overlay(Color.white.opacity(0.05))
-                    HStack(spacing: 12) {
-                        Image(systemName: "folder.fill").foregroundStyle(GG.ink3).frame(width: 20)
-                        Text("Clone into").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(GG.ink2).frame(width: 76, alignment: .leading)
-                        Text(tilde(m.a.cloneDir)).font(GG.mono).foregroundStyle(GG.sage).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button("Choose…") {
-                            if let p = m.chooseFolder("Choose where the game's repo is cloned.", start: m.a.cloneDir) { m.a.cloneDir = p }
+                    if m.code != nil || m.join == nil { codeRows } else { lineRows }
+                    if cloneShown {
+                        Divider().overlay(Color.white.opacity(0.05))
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder.fill").foregroundStyle(GG.ink3).frame(width: 20)
+                            Text("Clone into").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(GG.ink2).frame(width: 76, alignment: .leading)
+                            Text(tilde(m.a.cloneDir)).font(GG.mono).foregroundStyle(GG.sage).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Choose…") {
+                                if let p = m.chooseFolder("Choose where the game's repo is cloned.", start: m.a.cloneDir) { m.a.cloneDir = p }
+                            }
+                            .buttonStyle(GraphiteKey(compact: true))
                         }
-                        .buttonStyle(GraphiteKey(compact: true))
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
                     }
                 }
                 .raised()
+                Text("Your host approves you before you're in. The code works once.")
+                    .font(.system(size: 11.5)).foregroundStyle(GG.ink3)
+                    .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, 44)
             Spacer(minLength: 0)
         }
+        .task(id: m.a.joinLine) { await m.lookUpCode() }
+    }
+
+    /// The Clone into row: only for a game cloned from GitHub.
+    private var cloneShown: Bool {
+        if m.code != nil { return m.peek?.isGitHub == true }
+        guard let j = m.join else { return false }
+        return !j.newWorkspace && j.fromStudio == nil
+    }
+
+    /// What the code says, once ggd has opened it.
+    @ViewBuilder private var codeRows: some View {
+        let p = m.peek
+        let waiting = m.code == nil ? "the code your host sent" : (m.peeking ? "looking up the code…" : (m.peekError ?? "looking up the code…"))
+        row("Studio", p.map { $0.game.map { g in "\(g) at \(p!.studio)" } ?? $0.studio }, ok: p != nil, missing: waiting)
+        Divider().overlay(Color.white.opacity(0.05))
+        row("Game", p.map { p in p.fromStudio.map { "\($0), shared through the studio" } ?? (p.newWorkspace ? "a new local workspace in ~/GlassGames" : (p.repo ?? "")) }, ok: p != nil, missing: "comes with the code")
+        Divider().overlay(Color.white.opacity(0.05))
+        row("Joins as", p.map { "\($0.role), once your host approves you" }, ok: p != nil, missing: "comes with the code")
+        if p?.share == true {
+            Divider().overlay(Color.white.opacity(0.05))
+            row("Tailscale", "accept the studio's share when it opens", ok: true, missing: "")
+        }
+    }
+
+    /// The older line a host sent (an older ggd): read for its flags, never run.
+    @ViewBuilder private var lineRows: some View {
+        let j = m.join
+        row("Studio", j?.host, ok: j != nil, missing: "the studio's machine name (--join)")
+        Divider().overlay(Color.white.opacity(0.05))
+        row("Game", j?.fromStudio.map { "\($0), shared through the studio" } ?? (j?.newWorkspace == true ? "a new local workspace in ~/GlassGames" : (j?.repo.isEmpty == false ? j?.repo : nil)), ok: j?.fromStudio != nil || j?.newWorkspace == true || j?.repoOK == true, missing: "the game's repo (--repo owner/name): ask your host")
+        Divider().overlay(Color.white.opacity(0.05))
+        row("Invite", j.flatMap { $0.invite.isEmpty ? nil : "Tailscale invite link" }, ok: j?.inviteOK == true && j?.invite.isEmpty == false,
+            missing: j?.inviteOK == false ? "that isn't a Tailscale invite link" : "none: your host may share the machine by email instead", optional: j?.inviteOK != false)
     }
 
     private func row(_ label: String, _ value: String?, ok: Bool, missing: String, optional: Bool = false) -> some View {
@@ -516,7 +541,7 @@ private struct JoinCard: View {
                     NSWorkspace.shared.open(FileManager.default.fileExists(atPath: app.path) ? app : URL(string: "https://tailscale.com/download/mac")!)
                 }
                 .buttonStyle(GraphiteKey(compact: true))
-            } else if let invite = m.join?.invite, !invite.isEmpty, let u = URL(string: invite) {
+            } else if let invite = m.inviteLink, let u = URL(string: invite) {
                 Button("Open Invite") { NSWorkspace.shared.open(u) }.buttonStyle(GraphiteKey(compact: true))
             }
         }
@@ -631,7 +656,7 @@ private struct StepRow: View {
             }
             .buttonStyle(key)
         case (.join, "host-reachable"):
-            if let invite = m.join?.invite, !invite.isEmpty, let u = URL(string: invite) {
+            if let invite = m.inviteLink, let u = URL(string: invite) {
                 Button("Accept Invite") { NSWorkspace.shared.open(u) }.buttonStyle(key)
             }
         default:

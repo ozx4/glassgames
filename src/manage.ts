@@ -64,7 +64,35 @@ export interface EngineStatus {
   mcp: boolean;
   message?: string;
 }
+/** One row of `ggd host tailnet --json`: someone (or some machine) on the studio's tailnet, and whether it may come in. */
+export interface TailnetEntry {
+  key: string;
+  kind: "person" | "machine";
+  name: string;
+  login?: string;
+  tags?: string[];
+  os?: string;
+  devices: { name: string; os?: string; online: boolean }[];
+  online: boolean;
+  access: "allowed" | "denied" | "default";
+  role?: string;
+  claimedBy?: string;
+  studioOwner?: boolean;
+}
+export interface TailnetInfo {
+  name: string;
+  studio: string;
+  hostTailnet?: string;
+  sameTailnet?: boolean;
+  entries: TailnetEntry[];
+}
 export interface Data {
+  /** The studio's tailnet list (host only; read on the Studio tab). */
+  tailnet?: TailnetInfo;
+  /** Why the list couldn't be read: ggd's own words. */
+  tailnetError?: string;
+  /** `ggd host status --json`'s tailscale object, for watching a move. */
+  tailscale?: { online?: boolean; tailnet?: string };
   requests: Request[];
   invites: Invite[];
   people: Record<string, string>;
@@ -102,15 +130,31 @@ export interface ManageState {
   role: "dev" | "viewer";
   message: string;
   /** Asking before a removal or a denial: the key that confirms. */
-  confirm?: { what: string; act: Action };
+  confirm?: { what: string; act: Action; /** A second question that follows a yes (no action until it is answered too). */ then?: { what: string; act: Action } };
   /** A one-line question being typed: a game to add, or a pasted license. */
   prompt?: { kind: "add" | "paste"; text: string };
   /** One game's settings, open on the Games tab. */
   edit?: GameEdit;
   engine?: EngineUi;
+  /** Allow was pressed on a row: waiting for d (dev) or v (viewer). */
+  pick?: { key: string };
+  /** A move to another tailnet under way (or just done), shown on the Tailscale card. */
+  move?: MoveUi;
+}
+export interface MoveUi {
+  from: string | null;
+  /** The sign-in link (always on login.tailscale.com), shown as text. */
+  url?: string;
+  /** Seconds, when the wait began. */
+  since: number;
+  notes: string[];
+  done?: { tailnet: string; dnsName?: string };
 }
 
 export type Action =
+  | { kind: "tailnet-allow"; key: string; name: string; role: string; afterDeny: boolean }
+  | { kind: "tailnet-deny"; key: string; name: string }
+  | { kind: "tailnet-move" }
   | { kind: "approve"; id: string; role: string }
   | { kind: "deny"; id: string }
   | { kind: "invite"; role: string }
@@ -193,6 +237,7 @@ const rows = (s: ManageState, d: Data): number => {
     case "invites": return d.invites.length;
     case "people": return Object.keys(d.people).length;
     case "settings": return SETTING_KEYS.length;
+    case "studio": return d.hosting ? (d.tailnet?.entries ?? []).length : 0;
     default: return 0;
   }
 };
@@ -228,10 +273,25 @@ export function manageKey(s0: ManageState, d: Data, k: Key): { state: ManageStat
     if (typeof k === "object" && !/[\x00-\x1f\x7f]/.test(k.char) && p.text.length < MAX_PROMPT) return { state: { ...s, prompt: { ...p, text: p.text + k.char } } };
     return { state: s };
   }
+  if (s.pick) {
+    const e = (d.tailnet?.entries ?? []).find((x) => x.key === s.pick!.key);
+    const c = typeof k === "object" ? k.char.toLowerCase() : "";
+    if (!e || (c !== "d" && c !== "v")) return { state: { ...s, pick: undefined, message: "Left as it was." } };
+    const role = c === "d" ? "dev" : "viewer";
+    const who = tailnetWho(e);
+    const act: Action = { kind: "tailnet-allow", key: e.key, name: who, role, afterDeny: e.access === "denied" };
+    if (e.access === "denied") return { state: { ...s, pick: undefined, confirm: { what: `You set ${who} to Deny. Allow them anyway?`, act, then: { what: `Are you sure? ${who} gets into the studio as ${role}.`, act } } } };
+    const tail = e.kind === "machine" ? "Only this machine comes in; others with its tags don't." : "They can join the studio from any device signed in as them.";
+    return { state: { ...s, pick: undefined, confirm: { what: `Allow ${who} as ${role}? ${tail}`, act } } };
+  }
   if (s.confirm) {
-    if (typeof k === "object" && (k.char === "y" || k.char === "Y")) return { state: { ...s, confirm: undefined }, act: s.confirm.act };
+    if (typeof k === "object" && (k.char === "y" || k.char === "Y")) {
+      if (s.confirm.then) return { state: { ...s, confirm: { ...s.confirm.then } } };
+      return { state: { ...s, confirm: undefined }, act: s.confirm.act };
+    }
     return { state: { ...s, confirm: undefined, message: "Left as it was." } };
   }
+  if (s.move && k === "esc") return { state: { ...s, move: undefined, message: s.move.done ? "" : "Stopped waiting. The studio keeps trying; ggd host status shows its sign-in link." } };
   const move = (section: Section): ManageState => ({ ...s, section, index: 0, message: "", edit: undefined });
   if (s.edit) {
     const e = s.edit;
@@ -283,6 +343,16 @@ export function manageKey(s0: ManageState, d: Data, k: Key): { state: ManageStat
     }
     return { state: s };
   }
+  if (s.section === "studio") {
+    const e = (d.tailnet?.entries ?? [])[s.index];
+    if (ch === "m") return { state: { ...s, confirm: { what: `Move the studio to another tailnet? It signs out of ${d.tailnet?.name ?? "its tailnet"} and signs in again with the account you choose. Everyone in the studio is disconnected; machines allowed on ${d.tailnet?.name ?? "it"} and open invite codes are removed. To sign in with an auth key file instead, leave this and run: ggd host tailscale move --auth-key-file FILE.`, act: { kind: "tailnet-move" } } } };
+    if (!e || (ch !== "a" && ch !== "x")) return { state: s };
+    const locked = tailnetLock(e);
+    if (locked) return { state: { ...s, message: locked } };
+    if (ch === "a") return { state: { ...s, message: "", pick: { key: e.key } } };
+    if (e.access !== "allowed") return { state: { ...s, message: `${tailnetWho(e)} is already at Deny.` } };
+    return { state: s, act: { kind: "tailnet-deny", key: e.key, name: tailnetWho(e) } };
+  }
   const req = s.section === "requests" ? d.requests[s.index] : undefined;
   if (req && (ch === "a" || ch === "\r")) return { state: s, act: { kind: "approve", id: req.id, role: s.role } };
   if (req && ch === "x") return { state: { ...s, confirm: { what: `Turn down ${req.login ?? req.machine}?`, act: { kind: "deny", id: req.id } } } };
@@ -297,11 +367,39 @@ export function manageKey(s0: ManageState, d: Data, k: Key): { state: ManageStat
   return { state: s };
 }
 
+/** A tailnet row's name as shown: a person's login, or a machine's name. */
+export const tailnetWho = (e: TailnetEntry): string => cleanText(e.kind === "person" ? (e.login ?? e.name) : e.name);
+/** Why a row can't be changed here (its label), or undefined when it can. */
+export const tailnetLock = (e: TailnetEntry): string | undefined => (e.role === "owner" ? "Owner: change in People" : e.claimedBy ? `Comes in as ${cleanText(e.claimedBy)}` : undefined);
+
+/**
+ * Watching a move: done when the studio's Tailscale is online on a tailnet other than the one it left; given up after
+ * 15 minutes. `d` is fresh from `ggd host status`.
+ */
+export function tickMove(s: ManageState, d: Data, now: number): { state: ManageState; finished: boolean } {
+  const m = s.move;
+  if (!m || m.done) return { state: s, finished: false };
+  const ts = d.tailscale;
+  if (ts?.online === true && ts.tailnet && ts.tailnet !== m.from) return { state: { ...s, move: { ...m, done: { tailnet: ts.tailnet } }, message: `The studio is on ${cleanText(ts.tailnet)} now.` }, finished: true };
+  if (now - m.since > 15 * 60) return { state: { ...s, move: undefined, message: "Stopped waiting after 15 minutes. ggd host status shows the studio's sign-in link." }, finished: false };
+  return { state: s, finished: false };
+}
+
 const ago = (now: number, at: number): string => {
   const m = Math.max(0, Math.round((now - at) / 60));
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
 };
 const fit = (t: string, w: number): string => ([...t].length > w ? `${[...t].slice(0, Math.max(0, w - 1)).join("")}…` : t);
+/** Words wrapped to at most `w` columns, one line each. */
+const wrap = (t: string, w: number): string[] => {
+  const out: string[] = [];
+  let line = "";
+  for (const word of t.split(" ")) {
+    if (line && [...line].length + 1 + [...word].length > w) (out.push(line), (line = word));
+    else line = line ? `${line} ${word}` : word;
+  }
+  return [...out, line].map((l) => fit(l, w));
+};
 const day = (sec: number): string => new Date(sec * 1000).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
 
 const SETTING_LABELS: Record<string, string> = { layout: "Layout", window: "Window", agent: "Default agent", bypass: "Bypass permissions", default: "Start the default agent at once", ownWindows: "Keep other tools' panes out" };
@@ -353,6 +451,39 @@ const bar = (progress: string): string => {
   const n = Number.isFinite(pct) ? Math.min(20, Math.round(pct / 5)) : 0;
   return "#".repeat(n) + "-".repeat(20 - n);
 };
+
+/** The Studio tab's two cards (docs/studio-manager.md): the Tailscale card and "Who's on the studio's tailnet". */
+export function tailnetCards(s: ManageState, d: Data, w: number, room: number): string[] {
+  const out: string[] = ["", "Tailscale"];
+  const t = d.tailnet;
+  if (t) {
+    out.push(fit(`  The studio is on ${cleanText(t.name)} as ${cleanText(t.studio)}.`, w));
+    if (t.sameTailnet === false) out.push(fit(`  This computer is on ${cleanText(t.hostTailnet ?? "another tailnet")}, so its devices can't reach the studio.`, w));
+  } else out.push(fit(d.tailnetError ? `  ${cleanText(d.tailnetError)}` : "  Reading the studio's tailnet…", w));
+  const m = s.move;
+  if (m?.done) {
+    out.push(fit(`  The studio is on ${cleanText(m.done.tailnet)} now.`, w));
+    for (const n of m.notes) out.push(fit(`  ${cleanText(n)}`, w));
+  } else if (m) {
+    out.push(fit("  Waiting for the studio's sign-in (esc stops waiting)", w));
+    out.push(fit(m.url ? `  Open this in a browser: ${m.url}` : "  The sign-in link isn't ready yet.", w));
+  }
+  out.push(fit("  m Move to another tailnet…", w), "", "Who's on the studio's tailnet", "  Nobody gets in by being on the tailnet: everyone starts at Deny.");
+  const all = t?.entries ?? [];
+  if (t && !all.length) out.push("  Nobody else is on the studio's tailnet.");
+  // Two lines a row: show the rows around the selected one that fit.
+  const seen = Math.max(1, Math.floor((room - out.length) / 2));
+  const first = Math.max(0, Math.min(s.index - seen + 1, all.length - seen));
+  all.slice(first, first + seen).forEach((e, j) => {
+    const i = first + j;
+    const lock = tailnetLock(e);
+    const access = lock ?? (e.access === "allowed" ? `Allow (${e.role ?? "dev"})` : "Deny");
+    out.push(fit(`${i === s.index ? "▸" : " "} ${e.online ? "●" : "○"} ${tailnetWho(e)}${e.studioOwner ? "  signed the studio in" : ""}  ·  ${access}`, w));
+    const sub = e.kind === "person" ? e.devices.map((x) => cleanText(x.name)).join(", ") : [...(e.tags ?? []).map(cleanText), ...(e.os ? [cleanText(e.os)] : [])].join(", ");
+    out.push(fit(`      ${sub}`, w));
+  });
+  return out;
+}
 
 /** The screen: `h` lines, each at most `w` visible columns, plain text (the runtime adds the colors). */
 export function manageScreen(s0: ManageState, d: Data, o: { w: number; h: number; now: number; site?: string }): string[] {
@@ -409,16 +540,19 @@ export function manageScreen(s0: ManageState, d: Data, o: { w: number; h: number
     out.push("", fit("x remove", w));
   } else if (s.section === "studio") {
     for (const l of d.status.length ? d.status : ["No status yet."]) out.push(fit(cleanText(l), w));
+    if (d.hosting) out.push(...tailnetCards(s, d, w, Math.max(1, o.h) - out.length - 3));
   } else {
     SETTING_KEYS.forEach((k, i) => out.push(fit(`${i === s.index ? "▸" : " "} ${SETTING_LABELS[k].padEnd(32)} ${settingValue(k, d.settings)}`, w)));
     out.push("", fit("↵ change", w));
   }
   out.push("");
   if (s.prompt) out.push(fit(`${s.prompt.kind === "add" ? "Add a game: a folder path or OWNER/NAME" : "Paste your license"} › ${cleanText(promptShown(s.prompt))}▏  (↵ to send, esc to leave)`, w));
-  else if (s.confirm) out.push(fit(`${s.confirm.what} y to confirm, any other key to leave it.`, w));
+  else if (s.confirm) out.push(...wrap(`${s.confirm.what} y to confirm, any other key to leave it.`, w));
   else if (s.message) out.push(fit(cleanText(s.message), w));
-  out.push(fit(`←→ or 1-${list.length} section · ↑↓ choose · q close`, w));
-  return out.slice(0, Math.max(1, o.h));
+  const hint = s.section === "studio" && d.hosting && !s.prompt && !s.confirm ? (s.pick ? `Allow ${tailnetWho((d.tailnet?.entries ?? []).find((x) => x.key === s.pick!.key) ?? { key: "", kind: "person", name: "them", devices: [], online: false, access: "default" })} as: d dev · v viewer · any other key to leave it · ` : "a allow · x deny · m move to another tailnet · ") : "";
+  out.push(fit(`${hint}←→ or 1-${list.length} section · ↑↓ choose · q close`, w));
+  const h = Math.max(1, o.h);
+  return out.length <= h || h < 2 ? out.slice(0, h) : [...out.slice(0, h - 1), out[out.length - 1]];
 }
 
 // ---------- the runtime ----------
@@ -453,7 +587,7 @@ async function call(d: ManageDeps, args: string[], o?: { stdin?: string; onLine?
   return ans;
 }
 
-export async function loadData(d: ManageDeps, fresh?: Data["fresh"], load: { games: boolean; engine: boolean } = { games: true, engine: true }, prev?: Data): Promise<Data> {
+export async function loadData(d: ManageDeps, fresh?: Data["fresh"], load: { games: boolean; engine: boolean; tailnet?: boolean } = { games: true, engine: true }, prev?: Data): Promise<Data> {
   const hosting = d.hosting();
   const get = async (pos: string[]): Promise<Record<string, unknown>> => (hosting ? await d.host(pos).catch(() => ({})) : {});
   const [req, inv, ppl, st] = await Promise.all([get(["requests"]), get(["invite", "list"]), get(["people", "list"]), get(["status"])]);
@@ -462,7 +596,19 @@ export async function loadData(d: ManageDeps, fresh?: Data["fresh"], load: { gam
   if (hosting && load.games) games = await call(d, ["games", "list", "--json"]).then((a) => ((a.games as GameRow[]) ?? []), () => games);
   let engine = prev?.engine;
   if (load.engine) engine = await call(d, ["engine", "status", "--json"]).then((a) => (typeof a.license === "string" ? (a as unknown as EngineStatus) : engine), () => engine);
-  return { hosting, requests: (req.requests as Request[]) ?? [], invites: (inv.invites as Invite[]) ?? [], people: (ppl.people as Record<string, string>) ?? {}, status, settings: d.settings([]), ...(fresh ? { fresh } : {}), ...(games ? { games } : {}), ...(engine ? { engine } : {}) };
+  let tailnet = prev?.tailnet;
+  let tailnetError: string | undefined;
+  if (hosting && load.tailnet) {
+    try {
+      const a = (await d.host(["tailnet"])).tailnet as TailnetInfo | undefined;
+      if (a && Array.isArray(a.entries)) tailnet = a;
+      tailnetError = undefined;
+    } catch (e) {
+      tailnetError = firstLine((e as Error).message);
+    }
+  } else if (hosting && prev?.tailnetError && !load.tailnet) tailnetError = prev.tailnetError;
+  const tsObj = st.tailscale && typeof st.tailscale === "object" ? (st.tailscale as { online?: boolean; tailnet?: string }) : undefined;
+  return { hosting, ...(tailnet ? { tailnet } : {}), ...(tailnetError ? { tailnetError } : {}), ...(tsObj ? { tailscale: tsObj } : {}), requests: (req.requests as Request[]) ?? [], invites: (inv.invites as Invite[]) ?? [], people: (ppl.people as Record<string, string>) ?? {}, status, settings: d.settings([]), ...(fresh ? { fresh } : {}), ...(games ? { games } : {}), ...(engine ? { engine } : {}) };
 }
 
 export interface ActResult {
@@ -472,6 +618,8 @@ export interface ActResult {
   engine?: EngineUi;
   /** The game's settings sheet to show (or none, to close it). */
   edit?: GameEdit | null;
+  /** A move that began: the link to show and what to watch for. */
+  move?: MoveUi;
 }
 export interface ActHooks {
   /** The engine's progress line ("Downloading 40%") as ggd says it. */
@@ -505,6 +653,17 @@ export async function act(d0: ManageDeps, a: Exclude<Action, { kind: "quit" } | 
   const d: ManageDeps = h.signal ? { ...d0, ggd: (args, o) => d0.ggd(args, { ...o, signal: h.signal }) } : d0;
   const ui: EngineUi = h.engine ?? {};
   try {
+    if (a.kind === "tailnet-allow") return (await d.host(["tailnet", "allow", a.key], { role: a.role, ...(a.afterDeny ? { afterDeny: true } : {}) }), { message: `${a.name} may come in as ${a.role}.` });
+    if (a.kind === "tailnet-deny") return (await d.host(["tailnet", "deny", a.key]), { message: `${a.name} is at Deny.` });
+    if (a.kind === "tailnet-move") {
+      const m = (await d.host(["tailscale", "move"], { noWait: true })).move as { from?: string | null; state?: string; url?: unknown; tailnet?: string; notes?: unknown } | undefined;
+      const notes = Array.isArray(m?.notes) ? m!.notes.map(String) : [];
+      const from = m?.from ?? null;
+      const url = typeof m?.url === "string" && /^https:\/\/login\.tailscale\.com\//.test(m.url) ? m.url : undefined;
+      const base = { from, since: Math.floor(Date.now() / 1000), notes };
+      if (m?.state === "done" && m.tailnet) return { message: `The studio is on ${m.tailnet} now.`, move: { ...base, done: { tailnet: m.tailnet } } };
+      return { message: url ? "Open the sign-in link below." : "Waiting for the studio's sign-in link.", move: { ...base, ...(url ? { url } : {}) } };
+    }
     if (a.kind === "approve") return { message: `Approved: ${String(((await d.host(["approve", a.id], { role: a.role })).approved as { key?: string })?.key ?? a.id)} may join as ${a.role}.` };
     if (a.kind === "deny") return (await d.host(["deny", a.id]), { message: "Turned down." });
     if (a.kind === "revoke") return (await d.host(["invite", "revoke", a.id]), { message: `Revoked ${a.id}.` });
@@ -690,9 +849,12 @@ export async function runManage(d: ManageDeps): Promise<number> {
   const refresh = setInterval(async () => {
     if (busy) return;
     const mine = seq;
-    const fresh = await loadData(d, data.fresh, { games: s.section === "games" && !s.edit, engine: false }, data).catch(() => data);
+    const fresh = await loadData(d, data.fresh, { games: s.section === "games" && !s.edit, engine: false, tailnet: s.section === "studio" }, data).catch(() => data);
     if (busy || mine !== seq) return;
     data = fresh;
+    const t = tickMove(s, data, Math.floor(Date.now() / 1000));
+    s = t.state;
+    if (t.finished) data = await loadData(d, data.fresh, { games: false, engine: false, tailnet: true }, data).catch(() => data);
     draw();
   }, 3_000);
   draw();
@@ -758,10 +920,18 @@ export async function runManage(d: ManageDeps): Promise<number> {
             longRunning = false;
             if (closed) return;
             if (res.engine) s = { ...s, engine: res.engine };
+            if (res.move) s = { ...s, move: res.move };
             if (res.edit !== undefined) s = { ...s, edit: res.edit ?? undefined };
             const games = act1.kind === "game-default" || act1.kind === "game-add" || act1.kind === "game-remove";
-            data = await loadData(d, res.fresh ?? data.fresh, { games, engine: engineAct && act1.kind !== "engine-buy" }, data).catch(() => data);
+            data = await loadData(d, res.fresh ?? data.fresh, { games, engine: engineAct && act1.kind !== "engine-buy", tailnet: s.section === "studio" }, data).catch(() => data);
             s = { ...s, message: res.message, index: s.edit ? s.index : Math.min(s.index, Math.max(0, rows(s, data) - 1)) };
+            seq++;
+            busy = false;
+          } else if (s.section === "studio" && was !== "studio") {
+            busy = true;
+            seq++;
+            draw();
+            data = await loadData(d, data.fresh, { games: false, engine: false, tailnet: true }, data).catch(() => data);
             seq++;
             busy = false;
           } else if (s.section === "engine" && was !== "engine") {

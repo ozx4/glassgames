@@ -215,6 +215,8 @@ export interface JoinState {
   machines?: Record<string, string>;
   codes?: CodeInvite[];
   requests?: JoinRequest[];
+  /** Keys the host set to Deny (src/host_tailnet.ts): a code doesn't get them in. */
+  denied?: Record<string, number>;
 }
 
 export const hashToken = (t: string): string => crypto.createHash("sha256").update(t).digest("hex");
@@ -324,6 +326,7 @@ export function approve<S extends JoinState>(s: S, id: string, now: number, role
   // An answer never gives more than the code did: an owner is made by hand (ggd host people add LOGIN owner).
   if (RANK[give] > RANK[r.role]) throw new Error(`The code was for a ${r.role}: approve as ${r.role} or less, then change it by hand if you mean it (ggd host people add LOGIN ROLE).`);
   const key = requestKey(r);
+  if (Object.hasOwn(s.denied ?? {}, key)) throw new Error(`${key} is set to Deny in the studio's tailnet list: allow them there first (it asks twice), then approve.`);
   if (Object.hasOwn(s.people, key) && s.people[key] !== give) throw new Error(`${key} is already a ${s.people[key]}: change that by hand (ggd host people add ${key} ROLE) rather than through a request.`);
   const people = { ...s.people, [key]: give };
   let machines = s.machines;

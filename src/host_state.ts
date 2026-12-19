@@ -29,6 +29,8 @@ export interface HostState {
   codes?: CodeInvite[];
   /** Knocks on the studio's door with a code, waiting for the host, or answered. */
   requests?: JoinRequest[];
+  /** People and machines the host set to Deny in the studio's tailnet list (src/host_tailnet.ts), with when. */
+  denied?: Record<string, number>;
   /** An invite let someone in since the tailnet policy lines were last shown: `ggd host status` shows them once. */
   policyDue?: boolean;
   /** What `docker run` needs, so the service can make the container again without ggd's help. */
@@ -166,7 +168,10 @@ export function readState(dir: string): HostState {
     const codes = cleanCodes(j.codes);
     const requests = cleanRequests(j.requests);
     const engine = cleanEngine(j.engine);
+    // A Deny the host set: a key and when. A malformed one is dropped (it only ever asks for a second yes; it lets nobody in).
+    const denied = j.denied && typeof j.denied === "object" && !Array.isArray(j.denied) ? Object.fromEntries(Object.entries(j.denied as Record<string, unknown>).filter(([k, v]) => /^[\w.@+:-]{1,120}$/.test(k) && Number.isFinite(v)).map(([k, v]) => [k.toLowerCase(), v as number])) : {};
     return {
+      ...(Object.keys(denied).length ? { denied } : {}),
       ...(codes ? { codes } : {}),
       ...(j.machines && typeof j.machines === "object" && !Array.isArray(j.machines) ? { machines: Object.fromEntries(Object.entries(j.machines as Record<string, unknown>).filter(([id, k]) => /^[A-Za-z0-9_-]{1,64}$/.test(id) && typeof k === "string").map(([id, k]) => [id, (k as string).toLowerCase()])) } : {}),
       ...(requests ? { requests } : {}), enabled: j.enabled === true, people: j.people && typeof j.people === "object" ? j.people : {}, ...(devices ? { devices } : {}), ...(typeof j.hostname === "string" ? { hostname: j.hostname } : {}), ...(typeof j.apiKeyFile === "string" && path.isAbsolute(j.apiKeyFile) ? { apiKeyFile: j.apiKeyFile } : {}), ...(invites ? { invites } : {}), ...(j.policyDue === true ? { policyDue: true } : {}), ...(Array.isArray(j.tags) ? { tags: j.tags.map(String) } : {}), ...(j.run && typeof j.run === "object" ? { run: j.run } : {}), ...(engine ? { engine } : {}) };

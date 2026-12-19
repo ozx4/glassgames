@@ -313,6 +313,8 @@ export interface TailscaleView {
   authUrl?: string;
   /** The node's stable ID (`Self.ID`): what Tailscale's device API names it by. */
   selfId?: string;
+  /** The tailnet it is signed in to (its MagicDNS suffix). */
+  tailnet?: string;
 }
 
 /** `tailscale status --json`, read for what the host needs: signed in, the machine's name, a login link. */
@@ -327,7 +329,8 @@ export function parseTailscale(out: string): TailscaleView | undefined {
   const dns = typeof j.Self?.DNSName === "string" ? j.Self.DNSName.replace(/\.$/, "") : undefined;
   const url = typeof j.AuthURL === "string" && SIGN_IN.test(j.AuthURL) ? j.AuthURL : undefined;
   const selfId = typeof j.Self?.ID === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(j.Self.ID) ? j.Self.ID : undefined;
-  return { backend: j.BackendState, online: j.BackendState === "Running" && j.Self?.Online !== false, loginNeeded: j.BackendState === "NeedsLogin", ...(dns ? { dnsName: dns } : {}), ...(url ? { authUrl: url } : {}), ...(selfId ? { selfId } : {}) };
+  const tailnet = typeof j.MagicDNSSuffix === "string" && /^[a-z0-9.-]{3,100}$/.test(j.MagicDNSSuffix) && j.BackendState === "Running" ? j.MagicDNSSuffix : undefined;
+  return { backend: j.BackendState, online: j.BackendState === "Running" && j.Self?.Online !== false, loginNeeded: j.BackendState === "NeedsLogin", ...(dns ? { dnsName: dns } : {}), ...(url ? { authUrl: url } : {}), ...(selfId ? { selfId } : {}), ...(tailnet ? { tailnet } : {}) };
 }
 
 /** The sign-in link in the container's log: `tailscale up` prints "To authenticate, visit:" and the URL. The newest one. */
@@ -380,6 +383,8 @@ export interface StatusInput {
   docker: { up: boolean; /** The engine's name for the person (Colima, Docker). */ engine?: string };
   container: Inspected;
   tailscale?: TailscaleView;
+  /** The tailnet this computer's own Tailscale is on, when it has one signed in. */
+  hostTailnet?: string;
   mirror?: { github: string; sha: string; at: number };
   people: number;
   enabled: boolean;
@@ -457,6 +462,11 @@ export function buildStatus(i: StatusInput): StatusReport {
     problems.push("ggd host up (prints the sign-in link and opens it)");
   } else line("tailscale", t.backend.toLowerCase());
   if (c.state === "running" && t && !t.online && !t.loginNeeded) problems.push("wait a moment and run ggd host status again");
+  // The studio's machine signs in to whichever account the browser had (found live, 2026-12-18: the host's Mac on one
+  // tailnet, the studio on another, so nothing on the host's tailnet could reach it). Said, never counted a problem: a
+  // studio may live on its own tailnet on purpose.
+  const otherTailnet = c.state === "running" && t?.online && t.tailnet && i.hostTailnet && t.tailnet !== i.hostTailnet;
+  if (otherTailnet) line("tailnet", `the studio is on ${t!.tailnet}, this computer on ${i.hostTailnet}: devices on ${i.hostTailnet} can't reach it (ggd host tailscale move signs it in to another tailnet)`);
   if (i.mirror) line("mirror", `${i.mirror.github} at ${i.mirror.sha.slice(0, 7)} (${ago(i.now - i.mirror.at)} ago)`);
   else line("mirror", "no fetch recorded yet");
   // Nobody yet is a studio like any other: its host opens it on their own computer, and co-devs come in later. Counted
@@ -478,7 +488,7 @@ export function buildStatus(i: StatusInput): StatusReport {
       service: { loaded: s.loaded, running: s.running, answering: s.answers, address: s.where },
       docker: { reachable: i.docker.up, ...(i.docker.engine ? { engine: i.docker.engine } : {}) },
       container: { state: c.state, ...(c.startedAt ? { startedAt: c.startedAt } : {}), ...(c.image ? { image: c.image } : {}), ...(version ? { version } : {}), ...(stale ? { stale: true, note: STALE_NOTE } : {}), ...(unknown ? { note: CONTEXT_MISSING_NOTE } : {}) },
-      tailscale: t ? { state: t.backend, online: t.online, loginNeeded: t.loginNeeded, ...(t.dnsName ? { dnsName: t.dnsName } : {}) } : null,
+      tailscale: t ? { state: t.backend, online: t.online, loginNeeded: t.loginNeeded, ...(t.dnsName ? { dnsName: t.dnsName } : {}), ...(t.tailnet ? { tailnet: t.tailnet } : {}), ...(i.hostTailnet ? { hostTailnet: i.hostTailnet } : {}), ...(t.tailnet && i.hostTailnet ? { sameTailnet: t.tailnet === i.hostTailnet } : {}) } : null,
       mirror: i.mirror ?? null,
       people: i.people,
       supervisor: i.enabled,

@@ -1090,6 +1090,8 @@ export async function moveTailscale(o: HostOptions, d: HostDeps): Promise<number
     key = fs.readFileSync(path.resolve(o.authKeyFile));
     if (!/^tskey-[A-Za-z0-9-]{10,200}\s*$/.test(key.toString("utf8"))) throw new Error("--auth-key-file: that file doesn't hold a Tailscale auth key (tskey-...)");
   }
+  // Signed out first: if that fails, nothing here has changed and the studio is still on its tailnet.
+  must(await d.run("docker", ["exec", CONTAINER, "tailscale", "logout"], { timeoutMs: 30_000 }), "tailscale logout");
   // The old tailnet's machines (by node ID) and codes (they name the old tailnet) mean nothing on the new one.
   const dropped = withStateLock(dir, () => {
     const f = readState(dir);
@@ -1106,7 +1108,8 @@ export async function moveTailscale(o: HostOptions, d: HostDeps): Promise<number
   // The key the container was made with would sign it back in to the old tailnet if the container were made again: the
   // new one takes its place, or it is emptied (the entrypoint uses it only when it isn't empty).
   if (fs.existsSync(files(dir).authKey)) writePrivate(files(dir).authKey, key ?? "");
-  must(await d.run("docker", ["exec", CONTAINER, "tailscale", "logout"], { timeoutMs: 30_000 }), "tailscale logout");
+  // The studio's own list follows at once, so machines dropped here stop getting in now, not at the next restart.
+  await applyPeople(o.json ? { ...d, out: () => undefined } : d, o, dir, readState(dir), false);
   const upArgs = ["--reset", `--hostname=${s.run.hostname}`, ...(s.run.tags.length ? [`--advertise-tags=${s.run.tags.join(",")}`] : [])];
   if (key) {
     // The key goes in a file only root can read, for this one sign-in, and is removed after.
@@ -1125,7 +1128,9 @@ export async function moveTailscale(o: HostOptions, d: HostDeps): Promise<number
     // Without a key `tailscale up` waits for the sign-in in the browser: it runs on its own, and its link is read back.
     must(await d.run("docker", ["exec", "-d", CONTAINER, "tailscale", "up", ...upArgs], { timeoutMs: 30_000 }), "tailscale up");
   }
+  const kept = Object.keys(readState(dir).people).length;
   const notes = [
+    ...(kept ? [`The ${kept === 1 ? "person you allowed stays" : `${kept} people you allowed stay`} allowed: a person is known by their login, so they get in from the new tailnet once they are on it (ggd host tailnet deny LOGIN takes someone out).`] : []),
     ...(dropped.machines ? [`${dropped.machines} machine${dropped.machines === 1 ? "" : "s"} let in on the old tailnet ${dropped.machines === 1 ? "was" : "were"} removed: machines are known by their node ID there.`] : []),
     ...(dropped.codes.length ? [`${dropped.codes.length} open invite code${dropped.codes.length === 1 ? "" : "s"} pointed at the old tailnet and ${dropped.codes.length === 1 ? "was" : "were"} revoked: make new ones.`] : []),
   ];

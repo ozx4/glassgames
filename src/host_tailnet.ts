@@ -69,7 +69,11 @@ export function parseTailnet(out: string): TailnetView | undefined {
     const id = typeof p.ID === "string" && NODE.test(p.ID) ? p.ID : undefined;
     const name = typeof p.HostName === "string" && NAME.test(p.HostName) ? p.HostName : typeof p.DNSName === "string" && NAME.test(p.DNSName.split(".")[0]) ? p.DNSName.split(".")[0] : undefined;
     if (!id || !name) continue;
-    const tags = Array.isArray(p.Tags) ? p.Tags.filter((t: unknown): t is string => typeof t === "string" && TAG.test(t)) : [];
+    // The door lowercases tags, so they are lowercased here too. A device with any tag that isn't plain isn't listed: read
+    // as untagged, it would show as its tags' owner account (found in review, 2026-12-18).
+    const rawTags: unknown[] = Array.isArray(p.Tags) ? p.Tags : [];
+    const tags = rawTags.map((t) => (typeof t === "string" ? t.toLowerCase() : "")).filter((t) => TAG.test(t));
+    if (tags.length !== rawTags.length) continue;
     const login = tags.length ? undefined : loginOf(p.UserID);
     // A device with no tags and no login we can read can't be allowed safely: it isn't listed.
     if (!tags.length && !login) continue;
@@ -134,9 +138,13 @@ export function entries(v: TailnetView, s: AccessState): TailnetEntry[] {
   }
   for (const dv of v.devices) {
     if (dv.login) continue;
-    const key = requestKey({ kind: "machine", machine: dv.name, nodeId: dv.id });
+    // A machine already let in keeps the key it was let in by, whatever it calls itself now: its name is its own to
+    // change, and a key made from the new name would show it as Deny while the door still lets it in, and a Deny would
+    // remove nothing (found in review, 2026-12-18).
+    const stored = s.machines && Object.hasOwn(s.machines, dv.id) ? s.machines[dv.id] : undefined;
+    const key = stored ?? requestKey({ kind: "machine", machine: dv.name, nodeId: dv.id });
     const claim = dv.tags.map((t) => s.devices?.[t]).find((l): l is string => !!l);
-    const own = s.machines?.[dv.id] === key ? accessOf(key) : Object.hasOwn(s.denied ?? {}, key) ? { access: "denied" as const } : { access: "default" as const };
+    const own = stored ? accessOf(key) : Object.hasOwn(s.denied ?? {}, key) ? { access: "denied" as const } : { access: "default" as const };
     out.push({
       key, kind: "machine", name: dv.name, nodeId: dv.id, tags: dv.tags, ...(dv.os ? { os: dv.os } : {}),
       devices: [{ name: dv.name, ...(dv.os ? { os: dv.os } : {}), online: dv.online }], online: dv.online,

@@ -195,3 +195,49 @@ test("a move with an auth key signs in with it from a root-only file that is rem
   fs.writeFileSync(keyFile, "not a key");
   await assert.rejects(hostCommand(["tailscale", "move"], { ...t.o, authKeyFile: keyFile }, t.deps), /doesn't hold a Tailscale auth key/);
 });
+
+test("a machine that renamed itself after it was allowed is still shown as allowed, and Deny takes it out (found in review)", () => {
+  const box = entries(view(), state()).find((r) => r.kind === "machine")!;
+  const allowed = allow(state(), box, "dev", false);
+  const renamed: TailnetView = { ...view(), devices: view().devices.map((d) => (d.id === "nBUILD" ? { ...d, name: "renamed-box" } : d)) };
+  const row = entries(renamed, allowed).find((r) => r.kind === "machine")!;
+  assert.equal(row.access, "allowed", "the door still lets it in, so the list says so");
+  assert.equal(row.key, box.key, "it keeps the key it was let in by");
+  assert.equal(row.name, "renamed-box", "under the name it uses now");
+  const after = deny(allowed, row, 5);
+  assert.equal(after.people[box.key], undefined);
+  assert.equal(after.machines, undefined);
+  assert.equal(after.denied?.[box.key], 5);
+});
+
+test("tags are read the way the door reads them, and a device with a tag that isn't plain isn't shown as a person (found in review)", () => {
+  const v = parseTailnet(JSON.stringify({ ...STATUS, User: { ...STATUS.User, "7": { LoginName: "tagged-devices" } }, Peer: {
+    a: { ID: "nUP", HostName: "upper", UserID: 7, Tags: ["tag:Server"], Online: true },
+    b: { ID: "nODDTAG", HostName: "oddtag", UserID: 7, Tags: ["tag:ok", "not a tag"], Online: true },
+  } }))!;
+  assert.deepEqual(v.devices.map((d) => [d.name, d.tags, d.login]), [["upper", ["tag:server"], undefined]]);
+});
+
+test("a move signs out before it changes anything: a failed sign-out leaves the studio's list and codes as they were (found in review)", async () => {
+  const t = studio();
+  const box = requestKey({ kind: "machine", machine: "build-box", nodeId: "nBUILD" });
+  const before = { ...readState(t.dir), people: { [box]: "viewer" as const }, machines: { nBUILD: box }, codes: [{ id: "K7QM2D", role: "dev" as const, tokenHash: "b".repeat(64), revokeToken: "a".repeat(64), created: 0, expires: 9e9 }] };
+  writeState(t.dir, before);
+  const run = t.deps.run;
+  const deps: HostDeps = { ...t.deps, run: async (cmd, args, opts) => (cmd === "docker" && args.includes("logout") ? { ok: false, out: "", err: "boom" } : run(cmd, args, opts)) };
+  await assert.rejects(hostCommand(["tailscale", "move"], { ...t.o, noWait: true }, deps));
+  const s = readState(t.dir);
+  assert.deepEqual(s.machines, before.machines);
+  assert.equal(s.codes?.length, 1);
+});
+
+test("a move puts the shortened list into the running studio at once, and says who stays allowed (found in review)", async () => {
+  const t = studio();
+  const box = requestKey({ kind: "machine", machine: "build-box", nodeId: "nBUILD" });
+  writeState(t.dir, { ...readState(t.dir), people: { "sam@example.com": "dev", [box]: "viewer" }, machines: { nBUILD: box } });
+  await hostCommand(["tailscale", "move"], { ...t.o, json: true, noWait: true }, t.deps);
+  const i = t.calls.findIndex((c) => c[0] === "docker" && c.includes("logout"));
+  const installed = t.calls.findIndex((c, k) => k > i && c[0] === "docker" && c.some((a) => a.includes("/run/hub/hub.json")));
+  assert.ok(installed > i, `hub.json goes into the studio after the sign-out: ${JSON.stringify(t.calls.slice(i))}`);
+  assert.match(JSON.parse(t.out.at(-1)!).move.notes.join(" "), /The person you allowed stays allowed/);
+});

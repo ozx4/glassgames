@@ -1631,7 +1631,7 @@ extension Manage {
     }
 }
 
-/// The confirmations before Allow: one for anyone, and for someone the host set to Deny two more first. Nothing is allowed
+/// The confirmations before Allow: one for anyone, and for someone the host set to Deny two in all. Nothing is allowed
 /// until the last one is said yes to; nothing here ever allows by itself.
 enum TailnetAllow {
     struct Step: Equatable { let text: String; let button: String }
@@ -1640,13 +1640,12 @@ enum TailnetAllow {
     static func steps(_ e: Manage.Tailnet.Entry, role: String) -> [Step] {
         let who = e.title
         let tail = e.isMachine ? "Only this machine comes in; others with its tags don't." : "They can join the studio from any device signed in as them."
-        var out: [Step] = []
+        // Someone the host set to Deny: exactly two yeses in all, the second one naming the role; the usual question is dropped.
         if e.access == "denied" {
-            out.append(Step(text: "You set \(who) to Deny. Allow them anyway?", button: "Allow anyway"))
-            out.append(Step(text: "Are you sure? \(who) gets into the studio as \(role).", button: "Yes, allow"))
+            return [Step(text: "You set \(who) to Deny. Allow them anyway?", button: "Allow anyway"),
+                    Step(text: "Are you sure? \(who) gets into the studio as \(role).", button: "Yes, allow")]
         }
-        out.append(Step(text: "Allow \(who) as \(role)? \(tail)", button: "Allow"))
-        return out
+        return [Step(text: "Allow \(who) as \(role)? \(tail)", button: "Allow")]
     }
 
     /// The ggd arguments once every step is said yes to.

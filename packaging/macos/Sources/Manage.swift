@@ -1130,7 +1130,7 @@ private struct TailnetRow: View {
                 Text(label).font(.system(size: 12)).foregroundStyle(GG.ink2).lineLimit(1).fixedSize()
             } else {
                 if entry.isAllowed {
-                    Text(roleName(entry.role ?? "dev")).font(GG.mono).foregroundStyle(GG.ink3)
+                    Text(roleName(entry.role ?? "dev")).font(.system(size: 12)).foregroundStyle(GG.ink2)
                 } else {
                     RolePicker(role: role)
                 }

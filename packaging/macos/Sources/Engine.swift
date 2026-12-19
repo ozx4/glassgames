@@ -535,6 +535,12 @@ enum SetupLines {
     static func signInURL(_ line: String) -> String? {
         guard let r = line.range(of: tailnetPrefix) else { return nil }
         let u = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
+        return loginURL(u)
+    }
+
+    /// A link that may be opened as Tailscale's sign-in: https on login.tailscale.com, one word (the studio's move gives
+    /// the same kind of link).
+    static func loginURL(_ u: String) -> String? {
         guard u.hasPrefix("https://login.tailscale.com/"), !u.contains(" "), URL(string: u) != nil else { return nil }
         return u
     }
@@ -1512,4 +1518,183 @@ enum GameSource: Equatable {
         default: return nil
         }
     }
+}
+
+
+// MARK: - The studio's tailnet (`ggd host tailnet`, `ggd host tailscale move`)
+
+extension Manage {
+    /// `ggd host tailnet --json`: who the studio's machine sees on its tailnet, and whether each may come in.
+    struct Tailnet: Decodable, Equatable {
+        struct Device: Decodable, Equatable {
+            let name: String
+            let os: String?
+            let online: Bool
+        }
+
+        struct Entry: Decodable, Equatable, Identifiable {
+            let key: String
+            /// "person" or "machine".
+            let kind: String
+            let name: String
+            let login: String?
+            let nodeId: String?
+            let tags: [String]?
+            let os: String?
+            let devices: [Device]
+            let online: Bool
+            /// "allowed", "denied" (the host set Deny) or "default" (nobody has said: it is Deny).
+            var access: String
+            var role: String?
+            let claimedBy: String?
+            let studioOwner: Bool?
+
+            var id: String { key }
+            var isMachine: Bool { kind == "machine" }
+            var isAllowed: Bool { access == "allowed" }
+            /// Who the row is: a person's login, else a machine's name.
+            var title: String { (isMachine ? nil : login) ?? name }
+            /// A person's device names, or a machine's tags and OS.
+            var detail: String {
+                if isMachine { return ((tags ?? []) + [Manage.osLabel(os)].compactMap { $0 }).joined(separator: " · ") }
+                return devices.map(\.name).joined(separator: ", ")
+            }
+            /// A Deny the host set reads apart from the default Deny: "you set it" (allowing it again takes two more yeses).
+            var denyCaption: String? { access == "denied" ? "you set it" : nil }
+            /// Why this row can't be changed here, in a label; nil when Allow and Deny work.
+            var lockedLabel: String? {
+                if role == "owner" { return "Owner: change in People" }
+                if let c = claimedBy, !c.isEmpty { return "Comes in as \(c)" }
+                return nil
+            }
+
+            private enum CodingKeys: String, CodingKey { case key, kind, name, login, nodeId, tags, os, devices, online, access, role, claimedBy, studioOwner }
+            init(from d: Decoder) throws {
+                let c = try d.container(keyedBy: CodingKeys.self)
+                key = try c.decode(String.self, forKey: .key)
+                kind = try c.decode(String.self, forKey: .kind)
+                name = try c.decode(String.self, forKey: .name)
+                login = try c.decodeIfPresent(String.self, forKey: .login)
+                nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
+                tags = try c.decodeIfPresent([String].self, forKey: .tags)
+                os = try c.decodeIfPresent(String.self, forKey: .os)
+                devices = try c.decodeIfPresent([Device].self, forKey: .devices) ?? []
+                online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+                access = try c.decodeIfPresent(String.self, forKey: .access) ?? "default"
+                role = try c.decodeIfPresent(String.self, forKey: .role)
+                claimedBy = try c.decodeIfPresent(String.self, forKey: .claimedBy)
+                studioOwner = try c.decodeIfPresent(Bool.self, forKey: .studioOwner)
+            }
+            init(key: String, kind: String = "person", name: String, login: String? = nil, tags: [String]? = nil, os: String? = nil, devices: [Device] = [], online: Bool = true, access: String = "default", role: String? = nil, claimedBy: String? = nil, studioOwner: Bool? = nil) {
+                self.key = key; self.kind = kind; self.name = name; self.login = login; self.nodeId = nil; self.tags = tags; self.os = os
+                self.devices = devices; self.online = online; self.access = access; self.role = role; self.claimedBy = claimedBy; self.studioOwner = studioOwner
+            }
+        }
+
+        let name: String?
+        let studio: String?
+        /// This computer's own tailnet; absent when it has no Tailscale signed in.
+        let hostTailnet: String?
+        let sameTailnet: Bool?
+        var entries: [Entry]
+
+        init(name: String?, studio: String?, hostTailnet: String? = nil, sameTailnet: Bool? = nil, entries: [Entry]) {
+            self.name = name; self.studio = studio; self.hostTailnet = hostTailnet; self.sameTailnet = sameTailnet; self.entries = entries
+        }
+
+        /// "The studio is on TAILNET as DNSNAME."
+        var line: String {
+            switch (name, studio) {
+            case let (n?, s?): return "The studio is on \(n) as \(s)."
+            case let (n?, nil): return "The studio is on \(n)."
+            case let (nil, s?): return "The studio is \(s)."
+            default: return "The studio is signed in to Tailscale."
+            }
+        }
+
+        /// Shown when this computer is on another tailnet than the studio.
+        var warning: String? {
+            guard sameTailnet == false, let h = hostTailnet else { return nil }
+            return "This computer is on \(h), so its devices can't reach the studio."
+        }
+    }
+
+    /// An OS name as a person reads it; nil for none.
+    static func osLabel(_ s: String?) -> String? {
+        guard let s, !s.isEmpty else { return nil }
+        switch s.lowercased() {
+        case "macos", "darwin": return "macOS"
+        case "windows": return "Windows"
+        case "linux": return "Linux"
+        default: return s
+        }
+    }
+}
+
+/// The confirmations before Allow: one for anyone, and for someone the host set to Deny two more first. Nothing is allowed
+/// until the last one is said yes to; nothing here ever allows by itself.
+enum TailnetAllow {
+    struct Step: Equatable { let text: String; let button: String }
+
+    /// The confirmations for allowing `e` as `role`, in order.
+    static func steps(_ e: Manage.Tailnet.Entry, role: String) -> [Step] {
+        let who = e.title
+        let tail = e.isMachine ? "Only this machine comes in; others with its tags don't." : "They can join the studio from any device signed in as them."
+        var out: [Step] = []
+        if e.access == "denied" {
+            out.append(Step(text: "You set \(who) to Deny. Allow them anyway?", button: "Allow anyway"))
+            out.append(Step(text: "Are you sure? \(who) gets into the studio as \(role).", button: "Yes, allow"))
+        }
+        out.append(Step(text: "Allow \(who) as \(role)? \(tail)", button: "Allow"))
+        return out
+    }
+
+    /// The ggd arguments once every step is said yes to.
+    static func args(_ e: Manage.Tailnet.Entry, role: String) -> [String] {
+        ["host", "tailnet", "allow", e.key, "--role", role == "viewer" ? "viewer" : "dev"] + (e.access == "denied" ? ["--after-deny"] : [])
+    }
+
+    static func denyArgs(_ e: Manage.Tailnet.Entry) -> [String] { ["host", "tailnet", "deny", e.key] }
+}
+
+/// Moving the studio to another tailnet: what `ggd host tailscale move --no-wait --json` says, and when to stop waiting.
+enum TailnetMove {
+    static let confirmTitle = "Move the studio to another tailnet?"
+    static func confirmBody(from tailnet: String?) -> String {
+        "The studio signs out of \(tailnet ?? "its tailnet") and signs in again with the account you choose. Everyone in the studio is disconnected; machines allowed on \(tailnet ?? "its tailnet") and open invite codes are removed."
+    }
+    static let pollEvery: TimeInterval = 3
+    static let giveUpAfter: TimeInterval = 15 * 60
+
+    struct Reply: Equatable {
+        let from: String?
+        /// "sign-in", "done" or "waiting".
+        let state: String
+        /// The sign-in page, only when it is Tailscale's own.
+        let url: String?
+        let tailnet: String?
+        let dnsName: String?
+        let notes: [String]
+
+        init?(_ o: [String: Any]) {
+            guard let m = o["move"] as? [String: Any], let st = m["state"] as? String else { return nil }
+            from = m["from"] as? String
+            state = st
+            url = (m["url"] as? String).flatMap(SetupLines.loginURL)
+            tailnet = m["tailnet"] as? String
+            dnsName = m["dnsName"] as? String
+            notes = ((m["notes"] as? [Any]) ?? []).compactMap { $0 as? String }.map(Manage.plain)
+        }
+    }
+
+    enum Next: Equatable { case keepWaiting, done(tailnet: String), giveUp }
+
+    /// After one `ggd host status --json`: done once the studio is online on a tailnet other than the one it left.
+    static func decide(from: String?, status: [String: Any]?, elapsed: TimeInterval) -> Next {
+        if let t = status?["tailscale"] as? [String: Any], (t["online"] as? Bool) == true,
+           let now = t["tailnet"] as? String, !now.isEmpty, now != from { return .done(tailnet: now) }
+        return elapsed >= giveUpAfter ? .giveUp : .keepWaiting
+    }
+
+    static func doneLine(_ tailnet: String) -> String { "The studio is on \(tailnet) now." }
 }
